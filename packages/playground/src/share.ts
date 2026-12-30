@@ -236,7 +236,10 @@ export function resolveSharedRunTarget(
 	if (target && availableOptions.includes(target)) {
 		return target;
 	}
-	return "*";
+	if (availableOptions.includes("*")) {
+		return "*";
+	}
+	return availableOptions[0] ?? "*";
 }
 
 export interface ShareLoadController {

@@ -48,6 +48,7 @@ pub(crate) struct ObserverSnapshot {
 impl ObserverReads {
     /// Transfer snapshots only at generated-scheduler entry/exit. Inside a
     /// run, generated loads compare and replace these fixed-size words.
+    #[cfg(feature = "host-runtime")]
     pub(crate) fn pack(&self, snapshots: &[ObserverSnapshot], packed: &mut Vec<u64>) {
         packed.clear();
         for (index, reads) in self.observers.iter().enumerate() {
@@ -82,6 +83,7 @@ impl ObserverReads {
         }
     }
 
+    #[cfg(feature = "host-runtime")]
     pub(crate) fn unpack(&self, packed: &[u64], snapshots: &mut Vec<ObserverSnapshot>) {
         snapshots.resize_with(self.observers.len(), Default::default);
         let mut at = 0;
@@ -214,6 +216,7 @@ impl ObserverReads {
     }
 
     /// A snapshot of every observer.
+    #[cfg(feature = "host-runtime")]
     pub(crate) fn take<B: SimBackend>(&self, backend: &B) -> Vec<ObserverSnapshot> {
         let mut snapshots = Vec::new();
         self.snapshot(backend, &mut snapshots);

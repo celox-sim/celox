@@ -1,6 +1,22 @@
 //! Runtime events of a simulation: their public form, rendering, and collection from the backend buffer.
 
-use super::*;
+#[cfg(feature = "host-runtime")]
+use std::sync::Arc;
+#[cfg(feature = "host-runtime")]
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+#[cfg(feature = "host-runtime")]
+use super::host::PendingRuntimeEvents;
+#[cfg(feature = "host-runtime")]
+use crate::backend::RuntimeEventBuffer;
+use crate::backend::{MemoryLayout, SimBackend};
+use celox_design::{
+    AssertionSite, DisplaySizing, ReportLocation, RuntimeEventKind, RuntimeEventSite, Severity,
+};
+use celox_testbench::{
+    DisplayFormatArg, FieldSpec, format_sv_display_arg, format_veryl_display_arg, pad_veryl_field,
+};
+use num_bigint::BigUint;
 
 /// HDL output is an arbitrary sequence of 8-bit character codes.
 /// Message payloads are byte-exact; decode explicitly if text is required.
@@ -93,7 +109,7 @@ pub struct RuntimeFormatContext<'a> {
 // A drain can outlive the simulator. Retain only the ring's record
 // descriptors. Cloning MemoryLayout here would also duplicate the offsets,
 // widths and array layouts of every signal in the design.
-pub(super) struct EventRingLayout<'a> {
+pub(in crate::simulator) struct EventRingLayout<'a> {
     capacity: usize,
     slot_size: usize,
     sites: std::borrow::Cow<'a, [celox_state_layout::RuntimeEventSiteLayout]>,
@@ -110,7 +126,8 @@ impl<'a> From<&'a MemoryLayout> for EventRingLayout<'a> {
 }
 
 impl EventRingLayout<'_> {
-    pub(super) fn into_owned(self) -> EventRingLayout<'static> {
+    #[cfg(feature = "host-runtime")]
+    pub(in crate::simulator) fn into_owned(self) -> EventRingLayout<'static> {
         EventRingLayout {
             capacity: self.capacity,
             slot_size: self.slot_size,
@@ -119,60 +136,63 @@ impl EventRingLayout<'_> {
     }
 }
 
+#[cfg(feature = "host-runtime")]
 pub struct RuntimeEventDrain {
-    pub(super) timed: bool,
-    pub(super) buffer: Arc<RuntimeEventBuffer>,
-    pub(super) layout: EventRingLayout<'static>,
-    pub(super) sites: Vec<RuntimeEventSite>,
+    pub(in crate::simulator) timed: bool,
+    pub(in crate::simulator) buffer: Arc<RuntimeEventBuffer>,
+    pub(in crate::simulator) layout: EventRingLayout<'static>,
+    pub(in crate::simulator) sites: Vec<RuntimeEventSite>,
     #[expect(
         clippy::disallowed_types,
         reason = "cross-thread: the drain handle may run on another thread and locks the queue the simulation thread stashes events into"
     )]
-    pub(super) pending_host_events: Arc<std::sync::Mutex<PendingRuntimeEvents>>,
-    pub(super) read_seq: u64,
+    pub(in crate::simulator) pending_host_events: Arc<std::sync::Mutex<PendingRuntimeEvents>>,
+    pub(in crate::simulator) read_seq: u64,
     #[expect(
         clippy::disallowed_types,
         reason = "cross-thread: the read sequence the drain handle advances on its thread and the simulation thread reads"
     )]
-    pub(super) shared_read_seq: Arc<AtomicU64>,
+    pub(in crate::simulator) shared_read_seq: Arc<AtomicU64>,
     #[expect(
         clippy::disallowed_types,
         reason = "cross-thread: the drain handle clears it on its thread when dropped and the simulation thread checks it"
     )]
-    pub(super) active: Arc<AtomicBool>,
+    pub(in crate::simulator) active: Arc<AtomicBool>,
     #[expect(
         clippy::disallowed_types,
         reason = "cross-thread: the drain handle sets it on its thread and the simulation thread reads it before each step"
     )]
-    pub(super) backpressure: Arc<AtomicBool>,
+    pub(in crate::simulator) backpressure: Arc<AtomicBool>,
     /// Whether a site records heap handles (`sites_record_handles`).
-    pub(super) handles: bool,
-    pub(super) pacing: Arc<DrainPacing>,
+    pub(in crate::simulator) handles: bool,
+    pub(in crate::simulator) pacing: Arc<DrainPacing>,
 }
 
 /// The threads of a simulation and of the drain that paces it, which
 /// wake each other instead of spinning while one waits for the other.
+#[cfg(feature = "host-runtime")]
 #[derive(Default)]
 pub(crate) struct DrainPacing {
     #[expect(
         clippy::disallowed_types,
         reason = "cross-thread: the simulation thread registers itself here and the drain thread unparks it"
     )]
-    pub(super) simulation: std::sync::Mutex<Option<std::thread::Thread>>,
+    pub(in crate::simulator) simulation: std::sync::Mutex<Option<std::thread::Thread>>,
     #[expect(
         clippy::disallowed_types,
         reason = "cross-thread: the drain thread registers itself here and the simulation thread unparks it"
     )]
-    pub(super) drain: std::sync::Mutex<Option<std::thread::Thread>>,
+    pub(in crate::simulator) drain: std::sync::Mutex<Option<std::thread::Thread>>,
 }
 
+#[cfg(feature = "host-runtime")]
 impl DrainPacing {
     /// Make the calling thread the one `slot` wakes.
     #[expect(
         clippy::disallowed_types,
         reason = "cross-thread: the simulation and drain threads register themselves in each other's wake slot"
     )]
-    pub(super) fn register(slot: &std::sync::Mutex<Option<std::thread::Thread>>) {
+    pub(in crate::simulator) fn register(slot: &std::sync::Mutex<Option<std::thread::Thread>>) {
         let current = std::thread::current();
         let mut thread = slot.lock().unwrap();
         if thread
@@ -187,7 +207,7 @@ impl DrainPacing {
         clippy::disallowed_types,
         reason = "cross-thread: the simulation and drain threads unpark each other through these wake slots"
     )]
-    pub(super) fn wake(slot: &std::sync::Mutex<Option<std::thread::Thread>>) {
+    pub(in crate::simulator) fn wake(slot: &std::sync::Mutex<Option<std::thread::Thread>>) {
         if let Some(thread) = slot.lock().unwrap().as_ref() {
             thread.unpark();
         }
@@ -196,12 +216,14 @@ impl DrainPacing {
 
 /// Whether a site of `sites` records heap handles, which only the
 /// simulation's thread can resolve.
-pub(super) fn sites_record_handles(sites: &[RuntimeEventSite]) -> bool {
+#[cfg(feature = "host-runtime")]
+pub(in crate::simulator) fn sites_record_handles(sites: &[RuntimeEventSite]) -> bool {
     sites
         .iter()
         .any(|site| site.arg_is_handle.iter().any(|&handle| handle))
 }
 
+#[cfg(feature = "host-runtime")]
 impl RuntimeEventDrain {
     /// While `enabled`, the simulation waits before each step until
     /// this drain has taken every event, so that none of a step's, up to
@@ -270,6 +292,7 @@ impl RuntimeEventDrain {
     }
 }
 
+#[cfg(feature = "host-runtime")]
 impl Drop for RuntimeEventDrain {
     fn drop(&mut self) {
         self.backpressure.store(false, Ordering::Release);
@@ -534,6 +557,7 @@ pub(super) fn render_raw_runtime_event(
 
 /// Without a scheduler the simulation has no time: a report has the
 /// time the host gives, not the one its site read.
+#[cfg(feature = "host-runtime")]
 pub(super) fn untimed_report(
     event: RuntimeEvent,
     timed: bool,
@@ -960,14 +984,13 @@ fn collect_records(
     events
 }
 
+#[cfg(feature = "host-runtime")]
 fn drain_raw_runtime_events_from_buffer(
     buffer: &RuntimeEventBuffer,
     layout: &EventRingLayout<'_>,
     sites: &[RuntimeEventSite],
     read_seq: &mut u64,
 ) -> Vec<RawRuntimeEvent> {
-    use std::sync::atomic::Ordering;
-
     collect_records(
         layout,
         sites,
@@ -978,10 +1001,13 @@ fn drain_raw_runtime_events_from_buffer(
     )
 }
 
-#[cfg(any(
-    target_arch = "x86_64",
-    feature = "arm64-codegen",
-    target_arch = "aarch64"
+#[cfg(all(
+    feature = "host-runtime",
+    any(
+        target_arch = "x86_64",
+        feature = "arm64-codegen",
+        target_arch = "aarch64"
+    )
 ))]
 pub(crate) fn runtime_event_write_seq_for_backend<B: SimBackend>(backend: &B) -> u64 {
     if let Some(sequence) = backend.runtime_event_sequence() {
@@ -996,19 +1022,15 @@ pub(crate) fn runtime_event_write_seq_for_backend<B: SimBackend>(backend: &B) ->
     }
 }
 
-#[cfg(any(
-    target_arch = "x86_64",
-    feature = "arm64-codegen",
-    target_arch = "aarch64"
-))]
-pub(crate) fn collect_runtime_events_for_backend<B: SimBackend>(
+/// Drain raw runtime event records from `backend`'s event ring buffer starting
+/// at `*read_seq`, advancing `*read_seq` past the drained entries.
+pub(super) fn collect_raw_runtime_events_for_backend<B: SimBackend>(
     backend: &B,
     sites: &[RuntimeEventSite],
     read_seq: &mut u64,
-    context: RuntimeFormatContext<'_>,
-) -> Vec<RuntimeEvent> {
+) -> Vec<RawRuntimeEvent> {
     let layout = backend.layout();
-    let raw = if let Some(buffer) = backend.runtime_event_buffer() {
+    if let Some(buffer) = backend.runtime_event_buffer() {
         collect_runtime_events(
             layout,
             sites,
@@ -1024,8 +1046,20 @@ pub(crate) fn collect_runtime_events_for_backend<B: SimBackend>(
             unsafe { std::ptr::read_volatile(pointer.add(offset).cast::<u64>()) }
         };
         collect_runtime_events(layout, sites, read_seq, size, read_u64, read_u64)
-    };
-    raw.into_iter()
+    }
+}
+
+/// Drain and format runtime events (`$display`, `$write`, severity reports,
+/// `$finish`, `$stop`) from `backend`'s event ring buffer starting at
+/// `*read_seq`, advancing `*read_seq` past the drained entries.
+pub fn collect_runtime_events_for_backend<B: SimBackend>(
+    backend: &B,
+    sites: &[RuntimeEventSite],
+    read_seq: &mut u64,
+    context: RuntimeFormatContext<'_>,
+) -> Vec<RuntimeEvent> {
+    collect_raw_runtime_events_for_backend(backend, sites, read_seq)
+        .into_iter()
         .filter_map(|mut event| {
             event.resolve_handles(backend.heap());
             render_raw_runtime_event(event, sites, context)

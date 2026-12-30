@@ -23,6 +23,11 @@ export type CompiledSimulator = {
 	edgePlans: EdgePlans;
 };
 
+export type TimedTestbenchOptions = {
+	maxSteps?: number;
+	fourState?: boolean;
+};
+
 export type CeloxCompilerRequest =
 	| {
 			id: number;
@@ -35,6 +40,13 @@ export type CeloxCompilerRequest =
 			sources: CeloxSourceFile[];
 			top: string;
 			fourState: boolean;
+	  }
+	| {
+			id: number;
+			type: "runTimedTestbench";
+			sources: CeloxSourceFile[];
+			top: string;
+			options?: TimedTestbenchOptions;
 	  };
 
 export type CeloxCompilerResponse =

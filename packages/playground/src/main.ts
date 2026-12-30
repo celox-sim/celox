@@ -1,6 +1,7 @@
 import { chai, JestAsymmetricMatchers, JestChaiExpect } from "@vitest/expect";
 import * as monaco from "monaco-editor";
 import { CeloxCompilerClient } from "./celox-compiler-client.js";
+import type { TimedTestbenchOptions } from "./celox-compiler-protocol.js";
 import {
 	extractModuleNames,
 	extractSvPortsFromSource,
@@ -26,6 +27,13 @@ import {
 	SHARE_HASH_PREFIX,
 } from "./share.js";
 import { SV_EXAMPLES } from "./sv-examples.js";
+import {
+	collectSvRunTargets,
+	formatSvRunTarget,
+	parseSvRunArgs,
+	parseSvRunTarget,
+} from "./sv-run-target.js";
+import { TB_EXAMPLES } from "./tb-examples.js";
 import { transpileTestbench } from "./testbench-transpile.js";
 import {
 	buildVirtualModuleDts,
@@ -828,7 +836,7 @@ document.getElementById("app")!.innerHTML = `
   .editor-container { flex: 1; }
   .panel-hdr { background: #16213e; padding: 3px 10px; font-size: 0.7rem; font-weight: 600; color: #666; text-transform: uppercase; letter-spacing: 0.05em; flex-shrink: 0; }
   #console { flex: 1; background: #0d1117; color: #c9d1d9; padding: 8px 10px; font-family: 'Fira Code', monospace; font-size: 0.8rem; line-height: 1.4; overflow-y: auto; white-space: pre-wrap; }
-  .log-info { color: #58a6ff; } .log-error { color: #f85149; } .log-success { color: #3fb950; }
+  .log-info { color: #58a6ff; } .log-warn { color: #d29922; } .log-error { color: #f85149; } .log-success { color: #3fb950; }
   .right-tabs { display: flex; background: #16213e; border-bottom: 1px solid #0f3460; flex-shrink: 0; }
   .right-tab { padding: 4px 14px; font-size: 0.7rem; font-weight: 600; color: #666; text-transform: uppercase; letter-spacing: 0.05em; cursor: pointer; user-select: none; border-right: 1px solid #0f3460; }
   .right-tab:hover { color: #999; }
@@ -845,7 +853,7 @@ document.getElementById("app")!.innerHTML = `
 </style>
 <header>
   <h1>Celox Playground</h1>
-  <select id="examples"><option value="">-- Example --</option><option value="adder">Adder</option><option value="counter">Counter (Simulator)</option><option value="counter_sim">Counter (Simulation)</option><option value="counter_vcd">Counter (Waveform)</option><option value="four_state">4-State</option><option value="sv_adder">SV: Adder</option><option value="sv_counter">SV: Counter (Simulation)</option><option value="sv_counter_vcd">SV: Counter (Waveform)</option><option value="sv_alu">SV: ALU</option></select>
+  <select id="examples"><option value="">-- Example --</option><option value="adder">Adder</option><option value="counter">Counter (Simulator)</option><option value="counter_sim">Counter (Simulation)</option><option value="counter_vcd">Counter (Waveform)</option><option value="four_state">4-State</option><option value="sv_adder">SV: Adder</option><option value="sv_counter">SV: Counter (Simulation)</option><option value="sv_counter_vcd">SV: Counter (Waveform)</option><option value="sv_alu">SV: ALU</option><option value="sv_tb_veryl">TB: SV testbench + Veryl Counter</option><option value="sv_tb_standalone">TB: Pure SV Counter (No TS)</option></select>
   <select id="run-target"></select>
   <input id="run-args" type="text" placeholder="vitest args (e.g. --grep &quot;add&quot;)" style="width: 180px; font-size: 0.8rem;" />
   <button id="run" disabled>Run</button>
@@ -1036,6 +1044,7 @@ type PlaygroundTestApi = {
 	setFileContent: (path: string, content: string) => void;
 	getModelMarkers: (path: string) => PlaygroundTestMarker[];
 	getTypeScriptDiagnostics: (path: string) => Promise<PlaygroundTestMarker[]>;
+	getTypeScriptFilePaths: () => string[];
 	getStatusText: () => string;
 };
 
@@ -1175,19 +1184,33 @@ function updateRunTargets() {
 	const prev = runTargetEl.value;
 	runTargetEl.innerHTML = "";
 
-	// "All tests" runs every .test.ts file
-	const allOpt = document.createElement("option");
-	allOpt.value = "*";
-	allOpt.textContent = "All tests";
-	runTargetEl.appendChild(allOpt);
-
+	const testPaths: string[] = [];
 	for (const [path] of files) {
-		if (!isTestFile(path)) continue;
+		if (isTestFile(path)) testPaths.push(path);
+	}
+
+	if (testPaths.length > 0) {
+		// "All tests" runs every .test.ts file
+		const allOpt = document.createElement("option");
+		allOpt.value = "*";
+		allOpt.textContent = "All tests";
+		runTargetEl.appendChild(allOpt);
+
+		for (const path of testPaths) {
+			const opt = document.createElement("option");
+			opt.value = path;
+			opt.textContent = path;
+			runTargetEl.appendChild(opt);
+		}
+	}
+
+	for (const moduleName of collectSvRunTargets(getHdlFiles())) {
 		const opt = document.createElement("option");
-		opt.value = path;
-		opt.textContent = path;
+		opt.value = formatSvRunTarget(moduleName);
+		opt.textContent = `SV TB: ${moduleName}`;
 		runTargetEl.appendChild(opt);
 	}
+
 	// Restore previous selection if still valid
 	if (prev && [...runTargetEl.options].some((o) => o.value === prev)) {
 		runTargetEl.value = prev;
@@ -1332,6 +1355,28 @@ declare module "vitest" {
 }
 `,
 	"file:///vitest.d.ts",
+);
+
+monacoTypeScript.typescriptDefaults.addExtraLib(
+	`
+interface TimedTestbenchOptions {
+  maxSteps?: number;
+  fourState?: boolean;
+}
+interface TimedTestbenchResult {
+  passed: boolean;
+  finished: boolean;
+  time: number;
+  signals: Record<string, string>;
+  signalMasks: Record<string, string>;
+  output: string[];
+  error: string | null;
+}
+declare const TimedTestbench: {
+  run(top: string, options?: TimedTestbenchOptions): Promise<TimedTestbenchResult>;
+};
+`,
+	"file:///timed-testbench.d.ts",
 );
 
 // ── @celox-sim/celox type registration (from real .d.ts) ──
@@ -1553,6 +1598,7 @@ function onHdlChange() {
 	clearTimeout(updateTimer);
 	const revision = ++updateRevision;
 	updateTimer = setTimeout(async () => {
+		updateRunTargets();
 		const primary = getPrimaryHdlFile();
 		const model = primary?.model ?? null;
 		const sources = getHdlSources();
@@ -1682,6 +1728,29 @@ const expect = chai.expect as any;
 
 // ── Run ─────────────────────────────────────────────────
 
+type TimedTestbenchResult = {
+	passed: boolean;
+	finished: boolean;
+	time: number;
+	signals: Record<string, string>;
+	signalMasks: Record<string, string>;
+	output: string[];
+	error: string | null;
+};
+
+function appendTimedTestbenchOutput(lines: string[]) {
+	for (const line of lines) {
+		const cls = /^(?:Error|Fatal):/.test(line)
+			? "log-error"
+			: /^Warning:/.test(line)
+				? "log-warn"
+				: /^Info:/.test(line)
+					? "log-info"
+					: "";
+		appendConsole(line, cls);
+	}
+}
+
 async function run() {
 	clearConsole();
 	runBtn.disabled = true;
@@ -1698,12 +1767,68 @@ async function run() {
 
 	const targetPath = runTargetEl.value;
 	if (!targetPath) {
-		appendConsole("[error] No test file selected", "log-error");
+		appendConsole("[error] No test file or SV module selected", "log-error");
 		statusEl.textContent = "Error";
 		runBtn.disabled = false;
 		return;
 	}
 	const runArgs = runArgsEl.value.trim();
+
+	const svTop = parseSvRunTarget(targetPath);
+	if (svTop !== null) {
+		try {
+			const sources = getHdlSources();
+			if (sources.length === 0) throw new Error("No HDL source file found");
+			const svOptions = parseSvRunArgs(runArgs);
+			statusEl.textContent = "Running…";
+			const t0 = performance.now();
+			const raw = await celoxCompiler.runTimedTestbench(
+				sources,
+				svTop,
+				svOptions,
+			);
+			const t1 = performance.now();
+			const result = JSON.parse(raw) as TimedTestbenchResult;
+			appendConsole(
+				`[sv-tb] ${svTop} (${svOptions.fourState ? "4-state" : "2-state"}) — t=${result.time} (${(t1 - t0).toFixed(0)}ms)`,
+				"log-info",
+			);
+			if (Array.isArray(result.output) && result.output.length > 0) {
+				appendTimedTestbenchOutput(result.output);
+			}
+			const ok = result.passed && !result.error;
+			if (ok) {
+				appendConsole(`   PASS  ${svTop}`, "log-success");
+				appendConsole(
+					`\nTests       1 passed (1)\nTime        ${(t1 - t0).toFixed(0)}ms`,
+					"log-success",
+				);
+				statusEl.textContent = "Done";
+			} else {
+				appendConsole(`   FAIL  ${svTop}`, "log-error");
+				if (result.error) {
+					appendConsole(`         ${result.error}`, "log-error");
+				} else if (!result.finished) {
+					appendConsole(
+						"         Testbench did not reach $finish",
+						"log-error",
+					);
+				}
+				appendConsole(
+					`\nTests       1 failed (1)\nTime        ${(t1 - t0).toFixed(0)}ms`,
+					"log-error",
+				);
+				statusEl.textContent = "1 failed";
+			}
+		} catch (e: any) {
+			appendConsole(`[error] ${e.message}`, "log-error");
+			statusEl.textContent = "Error";
+		} finally {
+			runBtn.disabled = false;
+		}
+		return;
+	}
+
 	const testSources = snapshotTestSources(targetPath);
 	if (testSources.length === 0) {
 		appendConsole("[error] No test files found", "log-error");
@@ -1715,42 +1840,61 @@ async function run() {
 	try {
 		const sources = getHdlSources();
 		if (sources.length === 0) throw new Error("No HDL source file found");
-		const topName = getTopModuleName();
-		if (!topName) throw new Error("No module found in HDL source");
-
-		const t0 = performance.now();
-		const genTsResult = await (async () => {
-			try {
-				return JSON.parse(await celoxCompiler.genTsFromSource(sources));
-			} catch {
-				return null;
-			}
-		})();
-		const [twoStateCompiled, fourStateCompiled] = await Promise.all([
-			celoxCompiler.compile(sources, topName, { fourState: false }),
-			celoxCompiler.compile(sources, topName, { fourState: true }),
-		]);
-		const stringPorts = Object.values(twoStateCompiled.layout).some(
-			(signal) => signal.type_kind === "string",
-		);
-		const Heap = stringPorts
-			? (await import("./celox-wasm-loader.js")).WasmRuntimeHeap
-			: undefined;
-		const t1 = performance.now();
-		appendConsole(
-			`[compile] ${(t1 - t0).toFixed(0)}ms — ${Object.keys(twoStateCompiled.layout).length} signals, ${Object.keys(twoStateCompiled.events).length} events`,
-			"log-success",
+		const needsSimulator = testSources.some(({ source }) =>
+			/\b(?:Simulator|Simulation)\b/.test(source),
 		);
 
 		type PlaygroundSimulatorOptions = { fourState?: boolean };
+		type CompiledModule = Awaited<ReturnType<typeof celoxCompiler.compile>>;
+		let twoStateCompiled: CompiledModule | null = null;
+		let fourStateCompiled: CompiledModule | null = null;
+		let Heap:
+			| typeof import("./celox-wasm-loader.js")["WasmRuntimeHeap"]
+			| undefined;
+		let genTsResult: any = null;
+
+		if (needsSimulator) {
+			const topName = getTopModuleName();
+			if (!topName) throw new Error("No module found in HDL source");
+
+			const t0 = performance.now();
+			genTsResult = await (async () => {
+				try {
+					return JSON.parse(await celoxCompiler.genTsFromSource(sources));
+				} catch {
+					return null;
+				}
+			})();
+			[twoStateCompiled, fourStateCompiled] = await Promise.all([
+				celoxCompiler.compile(sources, topName, { fourState: false }),
+				celoxCompiler.compile(sources, topName, { fourState: true }),
+			]);
+			const stringPorts = Object.values(twoStateCompiled.layout).some(
+				(signal) => signal.type_kind === "string",
+			);
+			Heap = stringPorts
+				? (await import("./celox-wasm-loader.js")).WasmRuntimeHeap
+				: undefined;
+			const t1 = performance.now();
+			appendConsole(
+				`[compile] ${(t1 - t0).toFixed(0)}ms — ${Object.keys(twoStateCompiled.layout).length} signals, ${Object.keys(twoStateCompiled.events).length} events`,
+				"log-success",
+			);
+		}
 
 		// Every dump() lands in the waveform viewer's current trace.
 		const recordDump: PlaygroundDumpSink = (timestamp, signals, values) => {
 			if (vcdSignals.length === 0) vcdSignals.push(...signals);
 			vcdSnapshots.push({ timestamp, values });
 		};
-		const compiledFor = (options?: PlaygroundSimulatorOptions) =>
-			options?.fourState === true ? fourStateCompiled : twoStateCompiled;
+		const compiledFor = (options?: PlaygroundSimulatorOptions) => {
+			const compiled =
+				options?.fourState === true ? fourStateCompiled : twoStateCompiled;
+			if (!compiled) {
+				throw new Error("Simulator was not compiled for this run");
+			}
+			return compiled;
+		};
 
 		// Build module definitions from genTsFromSource result for HDL imports;
 		// fall back to the declared module names when analysis is unavailable.
@@ -1780,6 +1924,21 @@ async function run() {
 					recordDump,
 					Heap ? new Heap() : undefined,
 				);
+			},
+		};
+
+		const TimedTestbench = {
+			async run(top: string, options?: TimedTestbenchOptions) {
+				const raw = await celoxCompiler.runTimedTestbench(
+					sources,
+					top,
+					options,
+				);
+				const result = JSON.parse(raw) as TimedTestbenchResult;
+				if (Array.isArray(result.output) && result.output.length > 0) {
+					appendTimedTestbenchOutput(result.output);
+				}
+				return result;
 			},
 		};
 
@@ -1848,6 +2007,7 @@ async function run() {
 				"afterEach",
 				"Simulator",
 				"Simulation",
+				"TimedTestbench",
 				"FourState",
 				"X",
 				"Z",
@@ -1863,6 +2023,7 @@ async function run() {
 				() => {},
 				Simulator,
 				Simulation,
+				TimedTestbench,
 				FourState,
 				X,
 				Z,
@@ -1963,6 +2124,27 @@ async function run() {
 const shareLoads = createShareLoadController();
 
 function loadExample(name: string) {
+	const tbExample = TB_EXAMPLES[name];
+	if (tbExample) {
+		shareLoads.invalidate();
+		removeAllFiles();
+		createFile("Veryl.toml", DEFAULT_VERYL_TOML);
+		createFile("celox.toml", DEFAULT_CELOX_TOML);
+		for (const file of tbExample.files) {
+			createFile(file.path, file.content);
+		}
+		if (tbExample.testbench !== undefined) {
+			createFile(`test/${name}.test.ts`, tbExample.testbench);
+			activateFile(`test/${name}.test.ts`);
+			runTargetEl.value = "*";
+		} else if (tbExample.files.length > 0) {
+			activateFile(tbExample.files[0].path);
+			runTargetEl.value = formatSvRunTarget(tbExample.top);
+		}
+		onHdlChange();
+		return;
+	}
+
 	const svExample = SV_EXAMPLES[name];
 	if (svExample) {
 		shareLoads.invalidate();
@@ -1972,6 +2154,7 @@ function loadExample(name: string) {
 		createFile(svExample.sourcePath, svExample.source);
 		createFile(`test/${name}.test.ts`, svExample.testbench);
 		activateFile(`test/${name}.test.ts`);
+		runTargetEl.value = "*";
 		onHdlChange();
 		return;
 	}
@@ -1993,6 +2176,7 @@ function loadExample(name: string) {
 	createFile(`src/${moduleName}.veryl`, ex.veryl);
 	createFile(`test/${testFileName}.test.ts`, ex.testbench);
 	activateFile(`test/${testFileName}.test.ts`);
+	runTargetEl.value = "*";
 	onHdlChange();
 }
 
@@ -2060,6 +2244,11 @@ function installPlaygroundTestApi() {
 					endColumn: endPos.column,
 				};
 			});
+		},
+		getTypeScriptFilePaths() {
+			return [...files.keys()].filter(
+				(path) => path.endsWith(".ts") || path.endsWith(".tsx"),
+			);
 		},
 		getStatusText() {
 			return statusEl.textContent ?? "";
@@ -2166,6 +2355,7 @@ async function loadSharedFromHash(hash: string) {
 const availableExamples = new Set([
 	...Object.keys(EXAMPLES),
 	...Object.keys(SV_EXAMPLES),
+	...Object.keys(TB_EXAMPLES),
 ]);
 
 examplesEl.addEventListener("change", () => {

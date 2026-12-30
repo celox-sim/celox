@@ -16,12 +16,12 @@ fn main() {
         "aarch64" => !feature("X86_64_CODEGEN"),
         _ => false,
     };
-    if native {
+    if native && feature("HOST_RUNTIME") {
         println!("cargo::rustc-cfg=hotspot_jit");
     }
     // Native function units compiled at their first call enter the compiler
     // through x86-64 stubs.
-    if arch == "x86_64" && native {
+    if arch == "x86_64" && native && feature("HOST_RUNTIME") {
         println!("cargo::rustc-cfg=lazy_native_functions");
     }
     if feature("CLI") {

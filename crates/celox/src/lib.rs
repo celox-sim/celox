@@ -8,7 +8,6 @@
 mod backend;
 #[cfg(all(feature = "arm64-codegen", feature = "x86_64-codegen"))]
 compile_error!("arm64-codegen and x86_64-codegen cannot be enabled together");
-#[cfg(feature = "host-runtime")]
 mod comb_activation;
 #[cfg(feature = "host-runtime")]
 mod component;
@@ -157,7 +156,10 @@ pub use optimizer::SettlePartition;
 pub use optimizer::SirDiagnostics;
 pub use optimizer::SirPass;
 pub use simulator::render_diagnostic;
-pub use simulator::{CodegenError, CompilationWarning, SimulatorError, SimulatorErrorKind};
+pub use simulator::{
+    CodegenError, CompilationWarning, Report, RuntimeEvent, RuntimeFormatContext, SimulatorError,
+    SimulatorErrorKind, TimedInterpExecutor, collect_runtime_events_for_backend,
+};
 pub use veryl_metadata::{ClockType, ResetType};
 
 /// Largest worker-thread count accepted by `SimulatorBuilder::threads`.
@@ -194,9 +196,8 @@ mod host_api {
     pub use crate::simulator::NativeCompilation;
     pub use crate::simulator::{
         Checkpoint, CheckpointError, CoverageDbState, DeadStorePolicy, DumpError,
-        InstanceHierarchy, NamedEvent, NamedSignal, Report, RuntimeEvent, RuntimeEventDrain,
-        RuntimeFormatContext, Simulator, SimulatorBuilder, SimulatorOptions, StateError,
-        StateImage, StateMismatch, StateSchema, TierPromotion,
+        InstanceHierarchy, NamedEvent, NamedSignal, RuntimeEventDrain, Simulator, SimulatorBuilder,
+        SimulatorOptions, StateError, StateImage, StateMismatch, StateSchema, TierPromotion,
     };
     pub use crate::testbench::{AssertionResult, SourceLocation, TestResult, TestResultDetailed};
     pub use celox_macros::veryl_test;
@@ -486,6 +487,8 @@ mod host_api {
 pub use host_api::*;
 
 // Re-exports needed for wasm32 builds
+#[cfg(not(feature = "host-runtime"))]
+pub use backend::InterpBackend;
 pub use backend::wasm_codegen;
 
 // Public compilation API (available on all targets)

@@ -91,6 +91,13 @@ describe("playground URL sharing", () => {
 		);
 	});
 
+	it("falls back to the first SV testbench target when no Vitest target exists", () => {
+		const options = ["sv:CounterTb", "sv:Counter"];
+		expect(resolveSharedRunTarget(undefined, options)).toBe("sv:CounterTb");
+		expect(resolveSharedRunTarget("sv:Missing", options)).toBe("sv:CounterTb");
+		expect(resolveSharedRunTarget("sv:Counter", options)).toBe("sv:Counter");
+	});
+
 	it("discards an earlier compressed share when a newer share finishes first", async () => {
 		const stateA: PlaygroundShareState = {
 			v: 1,

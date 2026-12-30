@@ -2,11 +2,13 @@ mod builder;
 #[cfg(feature = "host-runtime")]
 pub(crate) mod checkpoint;
 mod error;
-#[cfg(feature = "host-runtime")]
+pub(crate) mod format;
 pub(crate) mod heap;
 pub(crate) mod mixed;
+mod pure_requests;
 #[cfg(feature = "host-runtime")]
 mod state_file;
+pub(crate) mod stochastic;
 
 #[cfg(all(
     feature = "host-runtime",
@@ -34,14 +36,29 @@ pub use error::{CodegenError, CompilationWarning, SimulatorError, SimulatorError
 #[cfg(feature = "host-runtime")]
 pub use state_file::{StateError, StateMismatch, StateSchema};
 
+mod deferred_queues;
 #[cfg(feature = "host-runtime")]
 mod host;
+pub(crate) mod runtime_events;
+mod timed_interp;
 
 #[cfg(feature = "host-runtime")]
 pub use host::*;
+#[cfg(all(
+    feature = "host-runtime",
+    any(
+        target_arch = "x86_64",
+        feature = "arm64-codegen",
+        target_arch = "aarch64"
+    )
+))]
+pub(crate) use runtime_events::runtime_event_write_seq_for_backend;
+pub use runtime_events::{
+    Report, RuntimeEvent, RuntimeFormatContext, collect_runtime_events_for_backend,
+};
+pub use timed_interp::TimedInterpExecutor;
 
 /// Human-readable diagnostics are separate from the byte-exact event payload.
-#[cfg(feature = "host-runtime")]
 pub(crate) fn message_diagnostic(bytes: &[u8]) -> String {
     match std::str::from_utf8(bytes) {
         Ok(text) => text.to_owned(),
