@@ -1,7 +1,1 @@
-Revision history for #7499:
-
-rev 3 (rebase) 2026-12-30 04:39 UTC
-rev 2 (rebase) 2026-12-30 04:20 UTC
-rev 1 (initial) 2026-12-30 04:20 UTC
-
-<!-- mergify-revision-data: {"schema_version":1,"pull_number":7499,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"7a69d2a9caa6d7ade070eef4b59c8b463c93ba2f","timestamp_iso":"2026-12-30T04:20:07Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"7a69d2a9caa6d7ade070eef4b59c8b463c93ba2f","new_sha":"711af3a52d03501d69ceff0cedcbf753157afc22","timestamp_iso":"2026-12-30T04:20:07Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/7a69d2a9caa6d7ade070eef4b59c8b463c93ba2f...711af3a52d03501d69ceff0cedcbf753157afc22"},{"number":3,"change_type":"rebase","old_sha":"711af3a52d03501d69ceff0cedcbf753157afc22","new_sha":"a30a9039b2d2dff2f6e34cecfe03ab2a563077bd","timestamp_iso":"2026-12-30T04:39:45Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/711af3a52d03501d69ceff0cedcbf753157afc22...a30a9039b2d2dff2f6e34cecfe03ab2a563077bd"}]} -->
+Address Codex review: bump checkpoint format VERSION to 27 for paged associative map schema
