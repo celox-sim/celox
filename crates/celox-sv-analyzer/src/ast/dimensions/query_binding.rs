@@ -74,7 +74,9 @@ fn operand_names(
                 names.insert(path[..length].join("."));
             }
             let mut bound = path;
-            if packed_structs::bind_interface_path(tree, &mut bound, context) {
+            if packed_structs::bind_interface_path(tree, &mut bound, context)
+                || packed_structs::bind_generate_path(&mut bound, context)
+            {
                 names.insert(bound[0].clone());
             }
         }

@@ -1313,6 +1313,22 @@ impl<'a> ParameterEnvironment<'a> {
         }
     }
 
+    /// Seed already-elaborated array parameters (such as generate-local or
+    /// enclosing array parameters) so constant casts and indexed selects in
+    /// subsequent parameter initializers can fold their elements and members.
+    pub(super) fn seed_arrays<'b>(
+        &mut self,
+        shapes: impl IntoIterator<Item = (&'b String, &'b VariableDimensions)>,
+        env: &ConstEnv,
+    ) {
+        for (name, shape) in shapes {
+            self.array_shapes.insert(name.clone(), shape.clone());
+            if let Some(text) = array_parameter_literal(name, env) {
+                self.arrays.insert(name.clone(), Expr::Literal(text));
+            }
+        }
+    }
+
     /// The packed dimensions of the parameters that `tree` imports and of
     /// `parameters`, which shadow imported ones of their names, as
     /// [`module_elaboration::parameter_packed_dimensions_with_imported`]
@@ -1326,8 +1342,16 @@ impl<'a> ParameterEnvironment<'a> {
         let mut dimensions = match &self.imported_dimensions {
             Some((cached, base)) if Arc::ptr_eq(cached, &imported) => base.shared(),
             _ => {
-                let base: ScopedMap<VariableDimensions> =
+                let mut base: ScopedMap<VariableDimensions> =
                     dimensions::parameter_packed_dimensions(&imported.parameters).into();
+                for signal in &imported.signals {
+                    if base.get(signal.name()).is_none() {
+                        base.insert(
+                            signal.name().to_string(),
+                            procedural::dimensions_from_type(signal.r#type()),
+                        );
+                    }
+                }
                 self.imported_dimensions = Some((imported.clone(), base.shared()));
                 base
             }
@@ -1338,6 +1362,11 @@ impl<'a> ParameterEnvironment<'a> {
             dimensions.remove(parameter.name());
         }
         dimensions.extend(dimensions::parameter_packed_dimensions(parameters));
+        for (array, shape) in &self.array_shapes {
+            if !parameters.iter().any(|parameter| parameter.name() == array) {
+                dimensions.insert(array.clone(), shape.clone());
+            }
+        }
         dimensions
     }
 
@@ -1761,6 +1790,16 @@ pub(super) fn parameters_from_native_with_environment(
                         }
                     }
                     context.parameter_values = values.into();
+                    let mut arrays: HashMap<String, Expr> =
+                        imported.array_parameter_values().collect();
+                    arrays.extend(
+                        environment
+                            .arrays
+                            .iter()
+                            .map(|(k, v)| (k.clone(), v.clone())),
+                    );
+                    arrays.remove(&name);
+                    context.array_parameter_values = arrays.into();
                 }
                 context
             };
@@ -1794,6 +1833,15 @@ pub(super) fn parameters_from_native_with_environment(
                     )
                 }
                 .into();
+                let mut arrays: HashMap<String, Expr> = imported.array_parameter_values().collect();
+                arrays.extend(
+                    environment
+                        .arrays
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.clone())),
+                );
+                arrays.remove(&name);
+                dimensions.array_parameter_values = arrays.into();
                 // Enum constants are unavailable during preliminary collection.
                 // Leave unresolved values for the subsequent lowering pass;
                 // final validation rejects anything that still cannot be lowered.
@@ -3028,9 +3076,11 @@ pub(super) fn enum_members_of(
             constants.exprs.insert(name, Expr::Literal(literal));
             continue;
         }
-        let value_type = infer_const_expr_type_in(&value, eval_env).ok_or_else(|| {
-            AnalyzerError::Unsupported(format!("enum member `{name}` value type"))
-        })?;
+        let value_type =
+            infer_const_expr_type_with_functions(&syntax_tree.functions, &value, eval_env)
+                .ok_or_else(|| {
+                    AnalyzerError::Unsupported(format!("enum member `{name}` value type"))
+                })?;
         let number = number.ok_or_else(|| {
             AnalyzerError::Unsupported(format!("unresolved enum member `{name}` value"))
         })?;
@@ -3588,16 +3638,26 @@ pub(super) fn infer_const_expr_type(
     expr: &ConstExpr,
     parameter_types: &HashMap<String, ExprType>,
 ) -> Option<ExprType> {
-    infer_const_expr_type_inner(expr, &|name| parameter_types.get(name).copied(), false)
+    infer_const_expr_type_inner(
+        expr,
+        &|name| parameter_types.get(name).copied(),
+        None,
+        false,
+    )
 }
 
-/// [`infer_const_expr_type`] with the types of the parameters the
-/// expression reads looked up in `const_env`, rather than collected from
-/// all of it.
-pub(super) fn infer_const_expr_type_in(expr: &ConstExpr, const_env: &ConstEnv) -> Option<ExprType> {
+/// [`infer_const_expr_type`] with parameter types looked up in `const_env`
+/// and constant function calls resolved against `functions`
+/// (IEEE 1800-2023 13.4.3).
+pub(super) fn infer_const_expr_type_with_functions(
+    functions: &const_functions::ConstantFunctions,
+    expr: &ConstExpr,
+    const_env: &ConstEnv,
+) -> Option<ExprType> {
     infer_const_expr_type_inner(
         expr,
         &|name| dimensions::parameter_type_from_const_env(const_env, name),
+        Some(&|name| functions.return_type(name, const_env)),
         false,
     )
 }
@@ -3607,6 +3667,7 @@ pub(super) fn infer_const_expr_type_in(expr: &ConstExpr, const_env: &ConstEnv) -
 fn infer_const_expr_type_inner(
     expr: &ConstExpr,
     parameter_types: &dyn Fn(&str) -> Option<ExprType>,
+    function_types: Option<&dyn Fn(&str) -> Option<ExprType>>,
     bounded_proof: bool,
 ) -> Option<ExprType> {
     match expr {
@@ -3639,7 +3700,12 @@ fn infer_const_expr_type_inner(
         } => match function {
             SystemFunction::Signed | SystemFunction::Unsigned => {
                 let [arg] = args.as_slice() else { return None };
-                let mut ty = infer_const_expr_type_inner(arg, parameter_types, bounded_proof)?;
+                let mut ty = infer_const_expr_type_inner(
+                    arg,
+                    parameter_types,
+                    function_types,
+                    bounded_proof,
+                )?;
                 ty.signed = *function == SystemFunction::Signed;
                 Some(ty)
             }
@@ -3647,9 +3713,14 @@ fn infer_const_expr_type_inner(
                 .result_type()
                 .map(|(width, signed)| ExprType { width, signed }),
         },
+        ConstExpr::Function {
+            callee: Callee::Subroutine(name),
+            ..
+        } => function_types.and_then(|lookup| lookup(name)),
         ConstExpr::Function { .. } => None,
         ConstExpr::Unary { op, expr } => {
-            let operand = infer_const_expr_type_inner(expr, parameter_types, bounded_proof)?;
+            let operand =
+                infer_const_expr_type_inner(expr, parameter_types, function_types, bounded_proof)?;
             if matches!(
                 op,
                 UnaryOp::LogicNot | UnaryOp::RedAnd | UnaryOp::RedOr | UnaryOp::RedXor
@@ -3669,8 +3740,10 @@ fn infer_const_expr_type_inner(
                     signed: false,
                 });
             }
-            let left = infer_const_expr_type_inner(left, parameter_types, bounded_proof)?;
-            let right = infer_const_expr_type_inner(right, parameter_types, bounded_proof)?;
+            let left =
+                infer_const_expr_type_inner(left, parameter_types, function_types, bounded_proof)?;
+            let right =
+                infer_const_expr_type_inner(right, parameter_types, function_types, bounded_proof)?;
             match op {
                 BinaryOp::LogicAnd
                 | BinaryOp::LogicOr
@@ -3699,8 +3772,18 @@ fn infer_const_expr_type_inner(
             else_expr,
             ..
         } => {
-            let then_type = infer_const_expr_type_inner(then_expr, parameter_types, bounded_proof)?;
-            let else_type = infer_const_expr_type_inner(else_expr, parameter_types, bounded_proof)?;
+            let then_type = infer_const_expr_type_inner(
+                then_expr,
+                parameter_types,
+                function_types,
+                bounded_proof,
+            )?;
+            let else_type = infer_const_expr_type_inner(
+                else_expr,
+                parameter_types,
+                function_types,
+                bounded_proof,
+            )?;
             Some(ExprType {
                 width: then_type.width.max(else_type.width),
                 signed: then_type.signed && else_type.signed,
@@ -3736,7 +3819,7 @@ fn infer_parameter_value_type_with(
             signed: false,
         })
     } else {
-        infer_const_expr_type_inner(value, parameter_type, false)
+        infer_const_expr_type_inner(value, parameter_type, None, false)
     }
 }
 

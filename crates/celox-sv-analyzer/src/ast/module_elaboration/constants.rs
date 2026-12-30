@@ -588,6 +588,24 @@ impl ScopeElaboration<'_> {
         session: &mut Session,
     ) -> Result<(), AnalyzerError> {
         if !self.imported.declarations_only {
+            let validation_dimensions = |this: &Self| {
+                let mut dims: ScopedMap<VariableDimensions> =
+                    parameter_packed_dimensions_with_imported(&this.parameters, this.imported)
+                        .into();
+                for signal in this.imported.signals.iter().chain(
+                    this.array_parameters
+                        .iter()
+                        .map(|parameter| &parameter.signal),
+                ) {
+                    if dims.get(signal.name()).is_none() {
+                        dims.insert(
+                            signal.name().to_string(),
+                            procedural::dimensions_from_type(signal.r#type()),
+                        );
+                    }
+                }
+                dims
+            };
             let parameter_values = parameter_value_env_with_imported(
                 syntax_tree,
                 session,
@@ -600,7 +618,7 @@ impl ScopeElaboration<'_> {
                 session,
                 &self.const_env,
                 &self.type_aliases,
-                &parameter_packed_dimensions_with_imported(&self.parameters, self.imported).into(),
+                &validation_dimensions(self),
                 &parameter_values,
             ) {
                 Ok(()) => {}
@@ -697,8 +715,7 @@ impl ScopeElaboration<'_> {
                         session,
                         &self.const_env,
                         &self.type_aliases,
-                        &parameter_packed_dimensions_with_imported(&self.parameters, self.imported)
-                            .into(),
+                        &validation_dimensions(self),
                         &parameter_values,
                     )?;
                 }

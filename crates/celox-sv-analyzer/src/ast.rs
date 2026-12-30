@@ -188,7 +188,10 @@ use dimensions::{
 use expressions::guard_zero_divisions;
 use ff_process::ff_processes_from_scope;
 use functions::{functions_from_scope, procedural_truth_condition};
-use inlining::{expand_expr_calls, expr_signedness_with_return_types, substitute_expr_idents};
+use inlining::{
+    expand_expr_calls, expr_signedness_with_constant_functions, expr_signedness_with_return_types,
+    substitute_expr_idents,
+};
 pub(crate) use instances::normalize_identifier;
 pub use instances::{DefparamTarget, Defparams};
 use instances::{expr_ident_name, instances_from_scope};

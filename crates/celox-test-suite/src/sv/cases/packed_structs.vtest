@@ -337,3 +337,62 @@ module Top(output wire wide_ok, states_ok);
 endmodule
 "#)
   (top Top) (eval) (assert_eq wide_ok 1) (assert_eq states_ok 1))
+
+; IEEE 1800-2023 11.5.1: a run-time part-select of a member of an element of a
+; packed array of structures inside a packed structure (`s.regs[i].q[j +: 4]`)
+; stays within `q` for both reads and writes without disturbing adjacent members.
+(case packed_struct_nested_array_member_runtime_part_selects
+  (four_state)
+  (source "nested_part_select.sv" #"
+module Top(
+    input int i,
+    input int j,
+    input logic [3:0] wval,
+    output logic [3:0] rval,
+    output logic [7:0] out_other,
+    output logic [7:0] out_reg0,
+    output logic [7:0] out_reg1,
+    output logic [15:0] init_regs
+);
+    typedef struct packed { logic [3:0] q; logic [3:0] r; } reg_t;
+    typedef struct packed { logic [7:0] other; reg_t [1:0] regs; } s_t;
+    s_t s, s_init;
+    always_comb begin
+        s.other = 8'ha5;
+        s.regs[0] = 8'h36;
+        s.regs[1] = 8'h9c;
+        rval = s.regs[i].q[j +: 4];
+        s.regs[i].q[j +: 4] = wval;
+        out_other = s.other;
+        out_reg0 = s.regs[0];
+        out_reg1 = s.regs[1];
+    end
+    initial begin
+        int pi = 1, pj = 2;
+        s_init.other = 8'hff;
+        s_init.regs[0] = 8'h12;
+        s_init.regs[1] = 8'h9c;
+        s_init.regs[pi].q[pj +: 4] = 4'b1101;
+        init_regs = {s_init.regs[1], s_init.regs[0]};
+    end
+endmodule
+"#)
+  (top Top)
+  (run_until 0)
+  (assert_eq init_regs 0x5c12)
+  (modify (set i 1) (set j 2) (set wval 0b1101))
+  (assert_eq rval (fourstate 0b1110 0b1100))
+  (assert_eq out_other 0xa5)
+  (assert_eq out_reg0 0x36)
+  (assert_eq out_reg1 0x5c)
+  (modify (set i 0) (set j 0xfffffffe) (set wval 0b1010))
+  (assert_eq rval (fourstate 0b1111 0b0011))
+  (assert_eq out_other 0xa5)
+  (assert_eq out_reg0 0x26)
+  (assert_eq out_reg1 0x9c)
+  (modify (set i 2) (set j 0) (set wval 0xf))
+  (assert_eq rval (fourstate 0xf 0xf))
+  (assert_eq out_other 0xa5)
+  (assert_eq out_reg0 0x36)
+  (assert_eq out_reg1 0x9c))
+

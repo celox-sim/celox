@@ -791,6 +791,33 @@ impl Class {
             .map(Arc::as_ref)
     }
 
+    /// The class in [`Self::lineage`] that declares the instance, aggregate, or
+    /// static property `name`, if any.
+    pub(super) fn member_owner(&self, name: &str) -> Option<&str> {
+        match self.member(name)? {
+            Member::Instance(index) => Some(&self.properties[index].owner),
+            Member::Aggregate(index) => Some(&self.aggregates[index].owner),
+            Member::Static(index) => Some(&self.statics[index].owner),
+        }
+    }
+
+    /// Whether a property declared in the class or a more derived base hides
+    /// any method named `name` (IEEE 1800-2023 8.14, 8.23).
+    pub(super) fn member_hides_method(&self, name: &str) -> bool {
+        let Some(member_owner) = self.member_owner(name) else {
+            return false;
+        };
+        let Some(method) = self.method(name) else {
+            return true;
+        };
+        let member_depth = self.lineage.iter().position(|class| class == member_owner);
+        let method_depth = self.lineage.iter().position(|class| class == &method.owner);
+        match (member_depth, method_depth) {
+            (Some(member), Some(method)) => member <= method,
+            _ => false,
+        }
+    }
+
     /// The properties the class itself declares.
     pub fn own_properties(&self) -> &[Property] {
         &self.properties[self.base_properties..]
@@ -1131,12 +1158,22 @@ pub(super) fn resolve(
     if session.foreign.contains(name) {
         return Some(name.to_owned());
     }
-    let native = tree.declarations();
-    let scope = tree.root_unit().ok().map(|unit| unit.tokens);
-    let mut unit_class = None;
     let package_scope = tree
         .root_unit()
         .is_ok_and(|unit| unit.kind == celox_sv_syntax::UnitKind::Package);
+    if !package_scope
+        && let Some(item) = name
+            .strip_prefix(packages::UNIT)
+            .and_then(|rest| rest.strip_prefix("::"))
+    {
+        let identity = packages::unit_item_identity(tree.compilation_path(), item);
+        if session.foreign.contains(&identity) || declaration(tree, session, &identity).is_some() {
+            return Some(identity);
+        }
+    }
+    let native = tree.declarations();
+    let scope = tree.root_unit().ok().map(|unit| unit.tokens);
+    let mut unit_class = None;
     for class in &native.classes {
         if instances::normalize_identifier(&class.name.spelling) != name {
             continue;

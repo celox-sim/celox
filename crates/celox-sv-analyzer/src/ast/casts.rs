@@ -215,7 +215,8 @@ pub(super) fn cast_constant_target(
             signed,
         )));
     }
-    let operand_type = parameters::infer_const_expr_type_in(&operand, const_env)?;
+    let operand_type =
+        parameters::infer_const_expr_type_with_functions(&tree.functions, &operand, const_env)?;
     let context_width = match target {
         RuntimeCastTarget::Integral { target, .. } | RuntimeCastTarget::Zero(target) => {
             target.width

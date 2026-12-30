@@ -439,6 +439,17 @@ pub(super) fn reject_silently_ignored_constructs(
     let mut dimensions =
         PackedDimensions::new(parameter_dimensions.clone(), const_env, type_aliases);
     dimensions.parameter_values = parameter_values.clone().into();
+    let mut array_values: HashMap<String, Expr> = scope::imported(syntax_tree)
+        .array_parameter_values()
+        .collect();
+    for (name, _) in parameter_dimensions.iter() {
+        if !array_values.contains_key(name)
+            && let Some(text) = parameters::array_parameter_literal(name, const_env)
+        {
+            array_values.insert(name.clone(), Expr::Literal(text));
+        }
+    }
+    dimensions.array_parameter_values = array_values.into();
     // This index describes the root unit's declarations. Entering a
     // generate block changes bindings and imports, not the authored unit.
     let mut variables = None;

@@ -411,14 +411,15 @@ impl Module {
             // templates lower their methods in its scope as it is here (see
             // `Module::of_specializations`), of the last pass: a pass that
             // made specializations is made again.
+            let owner_key = classes::foreign::owner_key(&scope.name, syntax_tree.syntax_tree);
             if scope.is_package
-                && session.foreign.owns(&scope.name)
+                && session.foreign.owns(&owner_key)
                 && session.foreign_arguments.is_empty()
                 && !scope.imported.declarations_only
                 && session.foreign.revision() == revision
             {
                 let snapshot = scope.snapshot(syntax_tree);
-                session.foreign.keep_scope(&scope.name, snapshot);
+                session.foreign.keep_scope(&owner_key, snapshot);
             }
             let inline_randomizations = scope.bodies(
                 syntax_tree,

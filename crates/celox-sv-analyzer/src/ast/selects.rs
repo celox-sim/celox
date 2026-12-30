@@ -500,6 +500,13 @@ pub(super) fn lvalue_from_range(
     } else {
         None
     };
+    let clip_normalized_single = clip_packed
+        && indices.is_empty()
+        && packed_dimensions.get(&name).is_some_and(|variable| {
+            variable.unpacked.is_empty()
+                && variable.packed.len() == 1
+                && variable.packed[0].normalize_single
+        });
     (msb, lsb) = flatten_select_range(
         tree,
         &name,
@@ -507,7 +514,7 @@ pub(super) fn lvalue_from_range(
         msb.clone(),
         lsb.clone(),
         packed_dimensions,
-        window.is_some(),
+        window.is_some() || clip_normalized_single,
     )
     .ok_or_else(|| {
         select_error(
@@ -866,7 +873,8 @@ pub(super) fn indexed_range_values(
             dimensions,
         )
     {
-        // Parameters are read from their folded value, whose bits start at zero.
+        // Parameters are read from their folded bit layout, whose bits start
+        // at zero.
         let declared = !dimensions.const_env.contains_key(&parameter_marker(name));
         return Ok((dynamic_bounds_from_shape(shape), declared));
     }
@@ -1215,6 +1223,13 @@ fn flatten_packed_select(
         let dimension = &dimensions[idx];
         if let Some(value) = eval_ast_const_expr(functions, index, env) {
             if index_outside(functions, value, &dimension.left, &dimension.right, env) {
+                if variable_dimensions.unpacked.is_empty()
+                    && dimensions.len() == 1
+                    && dimensions[0].normalize_single
+                {
+                    let total_width = remaining_unpacked_selection_width(variable_dimensions, 0);
+                    return Some((total_width.clone(), total_width));
+                }
                 return None;
             }
         } else {
@@ -1278,6 +1293,80 @@ fn flatten_packed_select(
         }),
     };
     Some((msb, offset))
+}
+
+/// Convert a single-dimension packed `LValue::Select` in declared coordinates
+/// (used by `LValue::Object` writes through a typed temporary) to 0-based
+/// physical bit coordinates for direct reads of the loaded object payload
+/// (e.g. compound assignments like `c.p[8:5] += 1`).
+pub(super) fn normalize_single_object_select(
+    tree: &AnalysisContext<'_>,
+    select: &LValue,
+    dimensions: &PackedDimensions,
+) -> Option<LValue> {
+    let LValue::Select {
+        name,
+        msb,
+        lsb,
+        signed,
+        array_slice_width: None,
+        array_slice_reversed: false,
+        window: None,
+        is_2state,
+    } = select
+    else {
+        return None;
+    };
+    let shape = dimensions.get(name)?;
+    if !shape.unpacked.is_empty() || shape.packed.len() != 1 || shape.packed[0].normalize_single {
+        return None;
+    }
+    let dimension = &shape.packed[0];
+    let env = &dimensions.const_env;
+    if eval_ast_const_expr(&tree.functions, &dimension.right, env) == Some(0)
+        && eval_ast_const_expr(&tree.functions, &dimension.left, env).is_some_and(|left| left >= 0)
+    {
+        return None;
+    }
+    let (msb, lsb) = if msb == lsb {
+        if let Some(value) = eval_ast_const_expr(&tree.functions, msb, env) {
+            if index_outside(
+                &tree.functions,
+                value,
+                &dimension.left,
+                &dimension.right,
+                env,
+            ) {
+                let total_width = remaining_unpacked_selection_width(shape, 0);
+                (total_width.clone(), total_width)
+            } else {
+                let bit = packed_index_offset(dimension, msb.clone());
+                (bit.clone(), bit)
+            }
+        } else {
+            let bit = ConstExpr::Mux {
+                condition: Box::new(dimension_contains(msb, &dimension.left, &dimension.right)),
+                then_expr: Box::new(packed_index_offset(dimension, msb.clone())),
+                else_expr: Box::new(remaining_unpacked_selection_width(shape, 0)),
+            };
+            (bit.clone(), bit)
+        }
+    } else {
+        (
+            packed_index_offset(dimension, msb.clone()),
+            packed_index_offset(dimension, lsb.clone()),
+        )
+    };
+    Some(LValue::Select {
+        name: name.clone(),
+        msb,
+        lsb,
+        signed: *signed,
+        array_slice_width: None,
+        array_slice_reversed: false,
+        window: None,
+        is_2state: *is_2state,
+    })
 }
 
 pub(super) fn packed_index_offset(dimension: &PackedDimension, index: ConstExpr) -> ConstExpr {
@@ -1690,7 +1779,8 @@ fn fold_parameter_selection(
     )
     .ok_or_else(not_constant)?;
     let expression_type =
-        parameters::infer_const_expr_type_in(&constant, env).ok_or_else(not_constant)?;
+        parameters::infer_const_expr_type_with_functions(&tree.functions, &constant, env)
+            .ok_or_else(not_constant)?;
     let literal = typecheck::eval_case_operand_in_env(
         &constant,
         env,

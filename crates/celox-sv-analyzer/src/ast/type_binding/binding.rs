@@ -320,16 +320,22 @@ fn bind_in_mode(
                                 )),
                                 _ => None,
                             };
-                            if let Some(class) = class
-                                .as_ref()
-                                .filter(|class| session.foreign.contains(class))
-                            {
+                            if let Some(class) = class.as_deref().and_then(|class| {
+                                session
+                                    .foreign
+                                    .contains(class)
+                                    .then(|| class.to_owned())
+                                    .or_else(|| {
+                                        super::super::classes::resolve(tree, session, class)
+                                            .filter(|resolved| session.foreign.contains(resolved))
+                                    })
+                            }) {
                                 let arguments = path
                                     .last()
                                     .and_then(|part| part.arguments.as_deref())
                                     .unwrap_or_default();
                                 let Some(name) =
-                                    mode.specialize(tree, session, class, arguments, context)?
+                                    mode.specialize(tree, session, &class, arguments, context)?
                                 else {
                                     return Ok(None);
                                 };
@@ -1582,7 +1588,8 @@ fn enum_values(
                 expr => expr,
             };
             let value = eval_ast_const_expr(&tree.functions, &expr, &env)?;
-            let value_type = parameters::infer_const_expr_type_in(&expr, &env)?;
+            let value_type =
+                parameters::infer_const_expr_type_with_functions(&tree.functions, &expr, &env)?;
             if !parameters::enum_initializer_fits_base_type(value, value_type, shape) {
                 return None;
             }

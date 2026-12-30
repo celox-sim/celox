@@ -137,7 +137,12 @@ pub(super) fn expr_static_width(
         } => packed_dimensions
             .function_return_types
             .get(name)
-            .and_then(|metadata| metadata.width),
+            .and_then(|metadata| metadata.width)
+            .or_else(|| {
+                functions
+                    .return_type(name, &packed_dimensions.const_env)
+                    .map(|ty| ty.width)
+            }),
     }
 }
 

@@ -115,8 +115,43 @@ pub(in crate::ast) fn selection(
     session: &mut Session,
     dimensions: &PackedDimensions,
 ) -> Converted<Selection> {
+    selection_in(
+        key, value, ty, steps, native, tree, session, dimensions, false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn selection_in(
+    key: &str,
+    value: Expr,
+    ty: &Type,
+    steps: &[Step<'_>],
+    native: &Declarations,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+    normalize_single: bool,
+) -> Converted<Selection> {
     let mut scope = dimensions.clone();
-    scope.insert(key.to_owned(), procedural::dimensions_from_type(ty));
+    let mut shape = procedural::dimensions_from_type(ty);
+    if normalize_single
+        && shape.unpacked.is_empty()
+        && shape.packed.len() == 1
+        && !(eval_ast_const_expr(
+            &tree.functions,
+            &shape.packed[0].right,
+            &dimensions.const_env,
+        ) == Some(0)
+            && eval_ast_const_expr(
+                &tree.functions,
+                &shape.packed[0].left,
+                &dimensions.const_env,
+            )
+            .is_some_and(|left| left >= 0))
+    {
+        shape.packed[0].normalize_single = true;
+    }
+    scope.insert(key.to_owned(), shape);
     scope
         .expression_signedness
         .insert(key.to_owned(), ty.is_signed());
@@ -264,7 +299,7 @@ pub(in crate::ast) fn read(
     // `$` starts no identifier, so the key names no declaration.
     const KEY: &str = "$value";
     let (value, source) = packed_structs::checked_source(value, ty);
-    let mut selection = selection(
+    let mut selection = selection_in(
         KEY,
         value.clone(),
         ty,
@@ -273,6 +308,7 @@ pub(in crate::ast) fn read(
         tree,
         session,
         dimensions,
+        true,
     )?;
     // An invalid index into a string array reads the empty string. Apply
     // the conversion to the read only. A write into a typed string local

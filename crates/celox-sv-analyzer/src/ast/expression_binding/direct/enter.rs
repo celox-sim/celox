@@ -460,7 +460,7 @@ fn enter_kind(
             }
             return Ok(());
         }
-        ExprKind::Name(name) if !name.spelling.starts_with('$') => {
+        ExprKind::Name(name) if !name.spelling.starts_with('$') && method_call.is_none() => {
             enter_name(id, name, values, native, tree, session, dimensions)?;
             return Ok(());
         }

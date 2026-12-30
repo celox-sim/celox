@@ -1439,3 +1439,45 @@ endmodule
   "#)
   (top Top) (run_until 0)
   (assert_eq from_call 42) (assert_eq from_scope 25))
+
+; IEEE 1800-2023 6.19, 13.4.3: enumeration member initializers evaluate
+; constant function calls, including explicit casts.
+(case enum_initializers_evaluate_constant_functions
+  (source "enum_const_fn.sv" #"
+package p;
+    function automatic int en(); return 3; endfunction
+endpackage
+module Top(output int first_v, output int second_v, output int next_v);
+    typedef enum logic [7:0] {
+        A = 8'(p::en()),
+        B = 8'(p::en() + 4)
+    } e_t;
+    e_t cur;
+    initial begin
+        cur = A;
+        first_v = int'(cur);
+        cur = cur.next();
+        second_v = int'(cur);
+        next_v = int'(B);
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq first_v 3)
+  (assert_eq second_v 7)
+  (assert_eq next_v 7))
+
+; IEEE 1800-2023 11.4.12.1, 13.4.3: procedural integral replication counts
+; evaluate constant function calls.
+(case procedural_replication_count_constant_function
+  (source "proc_repl_const_fn.sv" #"
+module Top(output logic [15:0] y);
+    function automatic int n(); return 4; endfunction
+    initial begin
+        y = {n(){4'h3}};
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq y 0x3333))
+

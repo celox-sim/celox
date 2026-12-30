@@ -1280,3 +1280,46 @@ endmodule
 "#)
   (top Top) (run_until 0)
   (assert_eq first 41) (assert_eq second 42) (assert_eq outer 43))
+
+; IEEE 1800-2023 5.6.1, 7.2, 23.6, 27.5: hierarchical names into generate
+; block instances resolve both escaped block labels and packed structure
+; members (and bit/part-selects thereof).
+(case generate_escaped_labels_and_packed_struct_members
+  (source "gen_hier_packed_struct.sv" #"
+module Top(
+    output int seen_x,
+    output int seen_a,
+    output int seen_nib,
+    output int seen_esc_a,
+    output logic [7:0] updated_a
+);
+    for (genvar i = 0; i < 2; i++) begin : \g.b
+        int x;
+        struct packed { logic [7:0] a; } p;
+        initial begin
+            x = i + 10;
+            p.a = 8'(i + 20);
+        end
+    end
+    for (genvar i = 0; i < 2; i++) begin : g
+        struct packed { logic [7:0] a; } p;
+        initial p.a = 8'(i + 5);
+    end
+    initial begin
+        #1;
+        seen_x = \g.b [1].x;
+        seen_a = g[1].p.a;
+        seen_nib = g[1].p.a[3:0];
+        seen_esc_a = \g.b [1].p.a;
+        g[0].p.a = 8'h42;
+        updated_a = g[0].p.a;
+    end
+endmodule
+"#)
+  (top Top) (run_until 2)
+  (assert_eq seen_x 11)
+  (assert_eq seen_a 6)
+  (assert_eq seen_nib 6)
+  (assert_eq seen_esc_a 21)
+  (assert_eq updated_a 0x42))
+

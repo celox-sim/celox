@@ -28,6 +28,42 @@ pub(in crate::ast) fn bind_interface_path(
     false
 }
 
+/// Collapse a generate-block scope prefix whose joined name is a declared
+/// variable in `dimensions` (IEEE 1800-2023 27.6, 23.6), such as `g[1].p`
+/// in `g[1].p.a` or `\g.b [1].x` in `\g.b [1].x`. Any remaining path selects
+/// a packed-structure member of that variable.
+pub(in crate::ast) fn bind_generate_path(
+    path: &mut Vec<String>,
+    dimensions: &PackedDimensions,
+) -> bool {
+    if path.len() < 2 || dimensions.get(&path[0]).is_some() {
+        return false;
+    }
+    // Terminate escaped names just as the declaration does. A component
+    // with an instance index already includes the terminator (5.6.1).
+    let mut prefixes = Vec::with_capacity(path.len() - 1);
+    let mut name = String::new();
+    for (index, component) in path.iter().enumerate() {
+        if !name.is_empty() {
+            name.push('.');
+        }
+        name.push_str(component);
+        if component.starts_with('\\') && !component.contains(' ') {
+            name.push(' ');
+        }
+        if index >= 1 {
+            prefixes.push(name.clone());
+        }
+    }
+    for (index, prefix) in prefixes.into_iter().enumerate().rev() {
+        if dimensions.get(&prefix).is_some() {
+            path.splice(..index + 2, [prefix]);
+            return true;
+        }
+    }
+    false
+}
+
 /// A path that starts at no variable or interface of the scope is a
 /// hierarchical name of another scope (IEEE 1800-2023 23.6).
 /// The variable of a generate block of the scope that dotted name `path`
@@ -453,8 +489,8 @@ pub(in crate::ast) fn whole_member(
     if bound_interface && path.len() == 1 {
         return Ok(LValue::Ident(path[0].clone()));
     }
-    if !bound_interface && let Some(name) = generate_scope_signal(&path, dimensions) {
-        return Ok(LValue::Ident(name));
+    if !bound_interface && bind_generate_path(&mut path, dimensions) && path.len() == 1 {
+        return Ok(LValue::Ident(path[0].clone()));
     }
     let (offset, ty) = selected_member(tree, &path, dimensions)
         .ok_or_else(|| unknown_member(&path, bound_interface, dimensions))?;
@@ -491,8 +527,8 @@ pub(in crate::ast) fn select_member(
     if bound_interface && path.len() == 1 {
         return select(path[0].clone(), dimensions, false);
     }
-    if !bound_interface && let Some(name) = generate_scope_signal(&path, dimensions) {
-        return select(name, dimensions, false);
+    if !bound_interface && bind_generate_path(&mut path, dimensions) && path.len() == 1 {
+        return select(path[0].clone(), dimensions, false);
     }
     let (offset, ty) = selected_member(tree, &path, dimensions)
         .ok_or_else(|| unknown_member(&path, bound_interface, dimensions))?;
@@ -682,17 +718,6 @@ pub(in crate::ast) fn select_member_element_member(
     else {
         return Err(outside());
     };
-    // A run-time part-select or element select of the member of the
-    // element stays within that member by its window, which this placement
-    // in the enclosing member does not carry over: one that reaches past
-    // the member could write the member next to it.
-    if window.is_some() && msb != lsb {
-        return Err(unsupported(format!(
-            "run-time part-select of member `{}` of an element of packed array member `{}`",
-            members.join("."),
-            path.join(".")
-        )));
-    }
     let width = super::layout::member_width(&tree.functions, &ty, &dimensions.const_env)
         .ok_or_else(outside)?;
     let whole = dimensions
@@ -705,27 +730,96 @@ pub(in crate::ast) fn select_member_element_member(
         op,
         right: Box::new(right),
     };
-    let inside = ConstExpr::Binary {
-        left: Box::new(compare(&lsb, BinaryOp::Ge, literal(0))),
-        op: BinaryOp::LogicAnd,
-        right: Box::new(compare(&msb, BinaryOp::Le, literal(width - 1))),
-    };
     // A constant width keeps the select's width static, as checks of the
     // tags the path crosses need it.
     let span = match crate::typecheck::select_range_width(&msb, &lsb, &dimensions.const_env) {
         Some(width) => literal(width - 1),
         None => compare(&msb, BinaryOp::Sub, lsb.clone()),
     };
+    let member_window = || {
+        offset
+            .checked_add(width)
+            .and_then(|end| end.checked_sub(1))
+            .and_then(|top| u32::try_from(offset).ok().zip(u32::try_from(top).ok()))
+            .map(|(low, high)| crate::ast::SelectWindow::bits(low, high))
+            .ok_or_else(outside)
+    };
+    // A run-time part-select or element select of the member of the element
+    // stays within that member by carrying its window into the enclosing
+    // structure, guarded by whether the selected element is in the array.
+    if let Some(inner_window) = window
+        && msb != lsb
+    {
+        let (placed_lsb, placed_window) = match inner_window.at {
+            None => {
+                if usize::try_from(inner_window.msb)
+                    .ok()
+                    .is_some_and(|top| top < width)
+                {
+                    let low = offset
+                        .checked_add(inner_window.lsb as usize)
+                        .and_then(|v| u32::try_from(v).ok())
+                        .ok_or_else(outside)?;
+                    let high = offset
+                        .checked_add(inner_window.msb as usize)
+                        .and_then(|v| u32::try_from(v).ok())
+                        .ok_or_else(outside)?;
+                    (
+                        add_expr(literal(offset), lsb),
+                        crate::ast::SelectWindow::bits(low, high),
+                    )
+                } else {
+                    (literal(whole), member_window()?)
+                }
+            }
+            Some(at) => {
+                let elem_in_range = ConstExpr::Binary {
+                    left: Box::new(compare(&at, BinaryOp::Ge, literal(0))),
+                    op: BinaryOp::LogicAnd,
+                    right: Box::new(compare(&at, BinaryOp::Lt, literal(width))),
+                };
+                let placed_at = ConstExpr::Mux {
+                    condition: Box::new(elem_in_range.clone()),
+                    then_expr: Box::new(add_expr(literal(offset), *at)),
+                    else_expr: Box::new(literal(whole)),
+                };
+                let placed_lsb = ConstExpr::Mux {
+                    condition: Box::new(elem_in_range),
+                    then_expr: Box::new(add_expr(literal(offset), lsb)),
+                    else_expr: Box::new(literal(whole)),
+                };
+                (
+                    placed_lsb,
+                    crate::ast::SelectWindow {
+                        lsb: inner_window.lsb,
+                        msb: inner_window.msb,
+                        at: Some(Box::new(placed_at)),
+                    },
+                )
+            }
+        };
+        return Ok(LValue::Select {
+            name: path[0].clone(),
+            msb: add_expr(placed_lsb.clone(), span),
+            lsb: placed_lsb,
+            signed,
+            array_slice_width: None,
+            array_slice_reversed: false,
+            window: Some(placed_window),
+            is_2state,
+        });
+    }
+    let inside = ConstExpr::Binary {
+        left: Box::new(compare(&lsb, BinaryOp::Ge, literal(0))),
+        op: BinaryOp::LogicAnd,
+        right: Box::new(compare(&msb, BinaryOp::Le, literal(width - 1))),
+    };
     let placed = ConstExpr::Mux {
         condition: Box::new(inside),
         then_expr: Box::new(add_expr(literal(offset), lsb)),
         else_expr: Box::new(literal(whole)),
     };
-    let window = offset
-        .checked_add(width)
-        .and_then(|end| end.checked_sub(1))
-        .and_then(|top| u32::try_from(offset).ok().zip(u32::try_from(top).ok()))
-        .ok_or_else(outside)?;
+    let window = member_window()?;
     Ok(LValue::Select {
         name: path[0].clone(),
         msb: add_expr(placed.clone(), span),
@@ -733,7 +827,7 @@ pub(in crate::ast) fn select_member_element_member(
         signed,
         array_slice_width: None,
         array_slice_reversed: false,
-        window: Some(crate::ast::SelectWindow::bits(window.0, window.1)),
+        window: Some(window),
         is_2state,
     })
 }

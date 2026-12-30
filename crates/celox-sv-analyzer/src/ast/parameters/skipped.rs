@@ -895,6 +895,7 @@ pub(super) fn literal_widths_in<'a>(
         && let Some(ty) = infer_const_expr_type_inner(
             &proof,
             &|name| dimensions::parameter_type_from_const_env(&dims.const_env, name),
+            Some(&|name| tree.functions.return_type(name, &dims.const_env)),
             true,
         )
         && ty.width <= constant_folding::MAX_CONSTANT_VALUE_BITS

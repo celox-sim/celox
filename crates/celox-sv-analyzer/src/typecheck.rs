@@ -176,6 +176,42 @@ pub fn select_range_width(msb: &ConstExpr, lsb: &ConstExpr, constants: &ConstEnv
         }
         Some((Some(expr), 0))
     }
+    let (mut msb, mut lsb) = (msb, lsb);
+    loop {
+        match (msb, lsb) {
+            (
+                ConstExpr::Binary {
+                    left: l1,
+                    op: BinaryOp::Add,
+                    right: r1,
+                },
+                ConstExpr::Binary {
+                    left: l2,
+                    op: BinaryOp::Add,
+                    right: r2,
+                },
+            ) if l1 == l2 => {
+                msb = r1;
+                lsb = r2;
+            }
+            (
+                ConstExpr::Binary {
+                    left: l1,
+                    op: op1 @ (BinaryOp::Add | BinaryOp::Sub),
+                    right: r1,
+                },
+                ConstExpr::Binary {
+                    left: l2,
+                    op: op2,
+                    right: r2,
+                },
+            ) if op1 == op2 && r1 == r2 => {
+                msb = l1;
+                lsb = l2;
+            }
+            _ => break,
+        }
+    }
     let (msb_base, msb_offset) = offset(msb, constants)?;
     let (lsb_base, lsb_offset) = offset(lsb, constants)?;
     if msb_base != lsb_base {
