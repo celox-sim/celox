@@ -305,6 +305,7 @@ fn fold_immediate_shifts(func: &mut MFunction) {
     let mut consts: HashMap<VReg, u64> = HashMap::default();
     let mut shr_immediates: HashMap<VReg, (VReg, u8)> = HashMap::default();
     let mut shl_immediates: HashMap<VReg, (VReg, u8)> = HashMap::default();
+    let mut and_immediates: HashMap<VReg, (VReg, u64)> = HashMap::default();
     let mut wide_ands: HashMap<VReg, (usize, usize, VReg, u64)> = HashMap::default();
     let mut use_counts = vec![0usize; func.vregs.count() as usize];
     for (bi, block) in func.blocks.iter().enumerate() {
@@ -326,6 +327,12 @@ fn fold_immediate_shifts(func: &mut MFunction) {
                 }
                 MInst::ShlImm { dst, src, imm } if imm > 0 => {
                     shl_immediates.insert(dst, (src, imm));
+                }
+                MInst::AndImm { dst, src, imm } => {
+                    and_immediates.insert(dst, (src, imm));
+                }
+                MInst::AndImm32 { dst, src, imm } => {
+                    and_immediates.insert(dst, (src, u64::from(imm)));
                 }
                 MInst::And { dst, lhs, rhs } => {
                     if let Some(&mask) = consts.get(&rhs)
@@ -375,6 +382,27 @@ fn fold_immediate_shifts(func: &mut MFunction) {
                             src: orig,
                             imm: (u64::MAX >> imm) as u32,
                         };
+                    } else if let Some(&(masked_src, mask)) = and_immediates.get(&src)
+                        && let Some(&(orig, prev)) = shl_immediates.get(&masked_src)
+                        && prev == imm
+                    {
+                        // `((orig << k) & mask) >> k == orig & (mask >> k)`
+                        let shifted = mask >> imm;
+                        if shifted == 0 {
+                            *inst = MInst::LoadImm { dst, value: 0 };
+                        } else if shifted <= u64::from(u32::MAX) {
+                            *inst = MInst::AndImm32 {
+                                dst,
+                                src: orig,
+                                imm: shifted as u32,
+                            };
+                        } else if and_imm_ok(shifted) {
+                            *inst = MInst::AndImm {
+                                dst,
+                                src: orig,
+                                imm: shifted,
+                            };
+                        }
                     } else if let Some(&(and_bi, and_ii, orig, wide_mask)) = wide_ands.get(&src) {
                         let shifted = wide_mask >> imm;
                         if shifted == 0 {
@@ -423,6 +451,28 @@ fn fold_immediate_shifts(func: &mut MFunction) {
                             src: orig,
                             imm: !((1u64 << imm) - 1),
                         };
+                    } else if imm < 64
+                        && let Some(&(masked_src, mask)) = and_immediates.get(&src)
+                        && let Some(&(orig, prev)) = shr_immediates.get(&masked_src)
+                        && prev == imm
+                    {
+                        // `((orig >> k) & mask) << k == orig & (mask << k)`
+                        let shifted = mask.wrapping_shl(u32::from(imm));
+                        if shifted == 0 {
+                            *inst = MInst::LoadImm { dst, value: 0 };
+                        } else if shifted <= u64::from(u32::MAX) {
+                            *inst = MInst::AndImm32 {
+                                dst,
+                                src: orig,
+                                imm: shifted as u32,
+                            };
+                        } else if and_imm_ok(shifted) {
+                            *inst = MInst::AndImm {
+                                dst,
+                                src: orig,
+                                imm: shifted,
+                            };
+                        }
                     }
                 }
                 _ => {}
@@ -585,7 +635,8 @@ pub(super) fn algebraic_simplify(func: &mut MFunction) {
                         None
                     }
                 }
-                // Identity: or x, 0 → x; self: or x, x → x
+                // Identity: or x, 0 → x; self: or x, x → x;
+                // `(x & m1) | (x & m2) → x & (m1 | m2)`
                 MInst::Or { dst, lhs, rhs } => {
                     if consts.get(rhs) == Some(&0) || subset_of(rhs, lhs) {
                         Some(Simplification::Mov(*dst, *lhs))
@@ -593,6 +644,27 @@ pub(super) fn algebraic_simplify(func: &mut MFunction) {
                         Some(Simplification::Mov(*dst, *rhs))
                     } else if lhs == rhs {
                         Some(Simplification::Mov(*dst, *lhs))
+                    } else if let (Some((lx, lm)), Some((rx, rm))) =
+                        (
+                            and_immediates.get(lhs).copied().or_else(|| {
+                                and_immediates32.get(lhs).map(|&(x, m)| (x, u64::from(m)))
+                            }),
+                            and_immediates.get(rhs).copied().or_else(|| {
+                                and_immediates32.get(rhs).map(|&(x, m)| (x, u64::from(m)))
+                            }),
+                        )
+                        && lx == rx
+                    {
+                        let combined = lm | rm;
+                        if combined == u64::MAX {
+                            Some(Simplification::Mov(*dst, lx))
+                        } else if combined <= u64::from(u32::MAX) {
+                            Some(Simplification::AndImm32(*dst, lx, combined as u32))
+                        } else if and_imm_ok(combined) {
+                            Some(Simplification::AndImm(*dst, lx, combined))
+                        } else {
+                            None
+                        }
                     } else {
                         None
                     }
@@ -604,6 +676,23 @@ pub(super) fn algebraic_simplify(func: &mut MFunction) {
                         Some(Simplification::Mov32(*dst, *rhs))
                     } else if lhs == rhs {
                         Some(Simplification::Mov32(*dst, *lhs))
+                    } else if let (Some((lx, lm)), Some((rx, rm))) = (
+                        and_immediates32
+                            .get(lhs)
+                            .copied()
+                            .or_else(|| and_immediates.get(lhs).map(|&(x, m)| (x, m as u32))),
+                        and_immediates32
+                            .get(rhs)
+                            .copied()
+                            .or_else(|| and_immediates.get(rhs).map(|&(x, m)| (x, m as u32))),
+                    ) && lx == rx
+                    {
+                        let combined = lm | rm;
+                        if combined == u32::MAX {
+                            Some(Simplification::Mov32(*dst, lx))
+                        } else {
+                            Some(Simplification::AndImm32(*dst, lx, combined))
+                        }
                     } else {
                         None
                     }

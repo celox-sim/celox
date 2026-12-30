@@ -43,11 +43,10 @@ x86-64 disassembly of emitted function:
   0x0000000a  wrgsbase rdi
 bb0:
   0x0000000f  mov eax,[gs:30h]
-  0x00000017  mov edx,[gs:34h]
-  0x0000001f  add eax,edx
-  0x00000021  mov [gs:38h],eax
-  0x00000029  xor eax,eax
-  0x0000002b  jmp short 000000000000002Dh
-  0x0000002d  movq r11,xmm15
-  0x00000032  wrgsbase r11
-  0x00000037  ret
+  0x00000017  add eax,[gs:34h]
+  0x0000001f  mov [gs:38h],eax
+  0x00000027  xor eax,eax
+  0x00000029  jmp short 000000000000002Bh
+  0x0000002b  movq r11,xmm15
+  0x00000030  wrgsbase r11
+  0x00000035  ret

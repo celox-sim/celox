@@ -92,6 +92,21 @@ pub(super) fn try_emit_load_fold(
     if *size == OpSize::S64 {
         return emit_inst_with_memory(asm, next, *dst, memory, assignment, func);
     }
+    if *size == OpSize::S32 && emit_inst_with_memory32(asm, next, *dst, memory, assignment)? {
+        return Ok(true);
+    }
+    if let MInst::Mov { dst: mov_dst, src } | MInst::Mov32 { dst: mov_dst, src } = *next
+        && src == *dst
+    {
+        let d32 = preg_to_reg32(resolve(assignment, mov_dst));
+        match size {
+            OpSize::S8 => asm.movzx(d32, byte_ptr(memory))?,
+            OpSize::S16 => asm.movzx(d32, word_ptr(memory))?,
+            OpSize::S32 => asm.mov(d32, dword_ptr(memory))?,
+            OpSize::S64 => unreachable!(),
+        }
+        return Ok(true);
+    }
     if let MInst::CmpImm {
         dst: result,
         lhs,
@@ -121,6 +136,119 @@ pub(super) fn try_emit_load_fold(
         return Ok(true);
     }
     Ok(false)
+}
+
+fn emit_inst_with_memory32(
+    asm: &mut EmitAssembler,
+    inst: &MInst,
+    memory_vreg: VReg,
+    memory: AsmMemoryOperand,
+    assignment: &AssignmentMap,
+) -> Result<bool, IcedError> {
+    match inst {
+        MInst::Mov { dst, src } | MInst::Mov32 { dst, src } if *src == memory_vreg => {
+            let d = preg_to_reg32(resolve(assignment, *dst));
+            asm.mov(d, dword_ptr(memory))?;
+            Ok(true)
+        }
+        MInst::MulImm32 { dst, src, imm } if *src == memory_vreg => {
+            asm.imul_3(
+                preg_to_reg32(resolve(assignment, *dst)),
+                dword_ptr(memory),
+                *imm,
+            )?;
+            Ok(true)
+        }
+        MInst::Add32 { dst, lhs, rhs } => emit_binop_memory(
+            asm,
+            assignment,
+            BinOp::Add,
+            true,
+            *dst,
+            *lhs,
+            *rhs,
+            memory_vreg,
+            memory,
+        ),
+        MInst::Sub32 { dst, lhs, rhs } => emit_binop_memory(
+            asm,
+            assignment,
+            BinOp::Sub,
+            true,
+            *dst,
+            *lhs,
+            *rhs,
+            memory_vreg,
+            memory,
+        ),
+        MInst::Mul32 { dst, lhs, rhs } => emit_binop_memory(
+            asm,
+            assignment,
+            BinOp::Mul,
+            true,
+            *dst,
+            *lhs,
+            *rhs,
+            memory_vreg,
+            memory,
+        ),
+        MInst::And32 { dst, lhs, rhs } => emit_binop_memory(
+            asm,
+            assignment,
+            BinOp::And,
+            true,
+            *dst,
+            *lhs,
+            *rhs,
+            memory_vreg,
+            memory,
+        ),
+        MInst::Or32 { dst, lhs, rhs } => emit_binop_memory(
+            asm,
+            assignment,
+            BinOp::Or,
+            true,
+            *dst,
+            *lhs,
+            *rhs,
+            memory_vreg,
+            memory,
+        ),
+        MInst::Xor32 { dst, lhs, rhs } => emit_binop_memory(
+            asm,
+            assignment,
+            BinOp::Xor,
+            true,
+            *dst,
+            *lhs,
+            *rhs,
+            memory_vreg,
+            memory,
+        ),
+        MInst::AndImm32 { dst, src, imm } if *src == memory_vreg => {
+            emit_and_memory_imm(asm, resolve(assignment, *dst), memory, u64::from(*imm))?;
+            Ok(true)
+        }
+        MInst::AndImm { dst, src, imm } if *src == memory_vreg => {
+            // The 32-bit load already zero-extends bits 32..64.
+            emit_and_memory_imm(
+                asm,
+                resolve(assignment, *dst),
+                memory,
+                *imm & u64::from(u32::MAX),
+            )?;
+            Ok(true)
+        }
+        MInst::XorImm32 { dst, src, imm } if *src == memory_vreg => {
+            let d = preg_to_reg32(resolve(assignment, *dst));
+            asm.mov(d, dword_ptr(memory))?;
+            if *imm != 0 {
+                asm.xor(d, *imm as i32)?;
+            }
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
 }
 
 fn emit_inst_with_memory(
