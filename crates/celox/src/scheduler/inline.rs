@@ -168,18 +168,20 @@ impl Generator<'_> {
     }
 
     fn inline_writer_with_exit(&mut self, unit: &Unit, finish_exit: Option<celox_sir::BlockId>) {
+        let functions = &self.program.runtime.runtime_schema.extern_functions;
+        let has_opaque = self.settle_reads.is_some()
+            && instructions(unit).any(|inst| makes_opaque_calls(inst, functions));
+        let marked = has_opaque
+            .then(|| Self::mark_dirty_after_opaque_calls(unit, functions, self.slots.dirty));
+        let body = marked.as_ref().unwrap_or(unit);
+
         if self.partitioned_glue.is_some() {
             // Partition instrumentation already compares every external
             // write to tracked state and publishes that same predicate to
-            // slots.dirty. Preserve intermediate changes as well as X/Z-only
-            // changes; do not snapshot its notification flags again.
-            self.inline_with_exit(unit, finish_exit);
-            // The instrumentation marks after a call's writes as well, and
-            // after the wide commits it makes itself.
-            let functions = &self.program.runtime.runtime_schema.extern_functions;
-            if instructions(unit).any(|inst| makes_opaque_calls(inst, functions)) {
-                self.mark_dirty();
-            }
+            // slots.dirty. Opaque host calls mark slots.dirty inline at the
+            // call site only when taken. Preserve intermediate changes as well
+            // as X/Z-only changes; do not snapshot its notification flags again.
+            self.inline_with_exit(body, finish_exit);
             return;
         }
         // Keep small stable write sets precise. Reading a bounded number of
@@ -192,7 +194,7 @@ impl Generator<'_> {
                 .map(|&(address, offset, width)| self.load_state(address, offset, width))
                 .collect::<Vec<_>>()
         });
-        self.inline_with_exit(unit, finish_exit);
+        self.inline_with_exit(body, finish_exit);
         if let (Some(ranges), Some(before)) = (ranges, before) {
             if !ranges.is_empty() {
                 let clock_only = self.incremental.is_some_and(|cone| {
@@ -236,7 +238,8 @@ impl Generator<'_> {
                 self.store(self.slots.dirty, SCHEDULER_FLAG_WIDTH, dirty);
             }
         } else if instructions(unit).any(|inst| {
-            makes_opaque_calls(inst, &self.program.runtime.runtime_schema.extern_functions)
+            (!makes_opaque_calls(inst, functions)
+                && matches!(inst.state_writes(), StateAccess::Everything))
                 || written_storage(inst).any(|target| self.settle_reads(target.absolute_addr()))
         }) {
             self.mark_dirty();
@@ -251,12 +254,14 @@ impl Generator<'_> {
         let mut ranges = Vec::new();
         let mut bits = 0;
         for instruction in instructions(unit) {
-            // An opaque call can change state outside explicit Stores.
+            // Opaque host calls mark `slots.dirty` inline at the call site
+            // when they actually execute, so untaken branches do not force a
+            // settle or disable snapshots for explicit stores.
             if makes_opaque_calls(
                 instruction,
                 &self.program.runtime.runtime_schema.extern_functions,
             ) {
-                return None;
+                continue;
             }
             let (target, offset, width) = match instruction.state_writes() {
                 StateAccess::Access(access) if self.settle_reads(access.addr.absolute_addr()) => {
@@ -271,6 +276,7 @@ impl Generator<'_> {
                 {
                     return None;
                 }
+                StateAccess::Everything => return None,
                 _ => continue,
             };
             if target.region != STABLE_REGION {
@@ -525,6 +531,66 @@ impl Generator<'_> {
     pub(super) fn callee(&self, index: u32) -> &Unit {
         self.outlined.as_deref().expect("callees").callees[index as usize]
             .get(&self.program.sir.updates)
+    }
+
+    /// A copy of `unit` that sets bit 0 of `dirty_slot` immediately after
+    /// each opaque host call that executes, so guarded calls that are not
+    /// taken do not force a combinational settle.
+    fn mark_dirty_after_opaque_calls(
+        unit: &Unit,
+        functions: &[celox_design::ExternFunction],
+        dirty_slot: AbsoluteAddr,
+    ) -> Unit {
+        let mut unit = unit.clone();
+        let mut next = unit
+            .register_map
+            .keys()
+            .map(|register| register.0 + 1)
+            .max()
+            .unwrap_or(0);
+        let mut registers = Vec::new();
+        let dirty = stable(dirty_slot);
+        for block in unit.blocks.values_mut() {
+            let mut instructions = Vec::with_capacity(block.instructions.len());
+            for inst in block.instructions.drain(..) {
+                let opaque = makes_opaque_calls(&inst, functions);
+                instructions.push(inst);
+                if opaque {
+                    let [previous, one, updated] = std::array::from_fn(|i| RegisterId(next + i));
+                    next += 3;
+                    registers.extend([previous, one, updated]);
+                    instructions.extend([
+                        SIRInstruction::Load(
+                            previous,
+                            dirty,
+                            SIROffset::Static(0),
+                            SCHEDULER_FLAG_WIDTH,
+                        ),
+                        SIRInstruction::Imm(one, SIRValue::new(1u8)),
+                        SIRInstruction::Binary(updated, previous, BinaryOp::Or, one),
+                        SIRInstruction::Store(
+                            dirty,
+                            SIROffset::Static(0),
+                            SCHEDULER_FLAG_WIDTH,
+                            updated,
+                            Vec::new(),
+                            Vec::new(),
+                        ),
+                    ]);
+                }
+            }
+            block.instructions = instructions;
+        }
+        for register in registers {
+            unit.register_map.insert(
+                register,
+                crate::ir::RegisterType::Bit {
+                    width: SCHEDULER_FLAG_WIDTH,
+                    signed: false,
+                },
+            );
+        }
+        unit
     }
 
     /// A copy of `unit` that sets the finish slot after every `$finish`
