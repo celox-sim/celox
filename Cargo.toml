@@ -41,12 +41,13 @@ resolver = "2"
 version     = "0.19.0" # x-release-please-version
 authors     = ["tignear"]
 repository  = "https://github.com/celox-sim/celox"
-keywords    = ["hdl", "simulator", "veryl"]
-categories  = ["simulation"]
+homepage    = "https://celox-sim.github.io/celox/"
+keywords    = ["hdl", "simulator", "systemverilog", "verilog", "veryl"]
+categories  = ["simulation", "command-line-utilities", "hardware-support"]
 license     = "MIT OR Apache-2.0"
 readme      = "README.md"
 edition     = "2024"
-description = "Celox HDL Simulator"
+description = "Fast RTL simulator for SystemVerilog and Veryl with tiered JIT execution"
 rust-version = "1.101.0"
 
 [workspace.dependencies]

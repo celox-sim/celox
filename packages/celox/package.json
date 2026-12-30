@@ -1,7 +1,8 @@
 {
   "name": "@celox-sim/celox",
   "version": "0.19.0",
-  "description": "TypeScript runtime for Celox HDL simulation",
+  "description": "TypeScript runtime for the Celox SystemVerilog and Veryl RTL simulator",
+  "homepage": "https://celox-sim.github.io/celox/",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -29,8 +30,13 @@
   "keywords": [
     "celox",
     "hdl",
+    "rtl",
     "simulator",
+    "systemverilog",
+    "verilog",
+    "veryl",
     "testbench",
+    "vitest",
     "hardware"
   ],
   "repository": {
