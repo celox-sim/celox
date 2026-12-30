@@ -177,8 +177,12 @@ impl Compiler<'_> {
         });
         self.b.switch_to_block(write);
         let [handle, _] = self.heap_words(receiver)?;
-        let new = self.heap_call(layout, heap::SET, handle, key, bits);
-        let updated = self.heap_call(layout, heap::SET_MASK, new, key, mask);
+        let updated = if self.layout.four_state {
+            let new = self.heap_call(layout, heap::SET, handle, key, bits);
+            self.heap_call(layout, heap::SET_MASK, new, key, mask)
+        } else {
+            self.heap_call(layout, heap::SET_KNOWN, handle, key, bits)
+        };
         let result = self.b.alloc_bit(receiver.width, false);
         self.b.emit(I::Slice(result, updated, 0, receiver.width));
         self.store(dst, result)?;

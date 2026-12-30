@@ -39,6 +39,7 @@ pub fn is_container_value_op(code: u64) -> bool {
             | SLICE
             | INDEXED_SLICE
             | REVERSED_SLICE
+            | SET_KNOWN
             | WITH_DEFAULT
             | SHUFFLE
             | BOUND
@@ -170,6 +171,10 @@ pub const INDEXED_SLICE: u64 = 190;
 /// A dynamic array range written in decreasing order, e.g. `a[3:1]`.
 /// Unlike `a[3 -: 3]`, its first result element is `a[3]`.
 pub const REVERSED_SLICE: u64 = 191;
+/// Store a known (zero X/Z mask) element and immediately publish the resulting
+/// container in a single call (equivalent to [`SET`] followed by
+/// [`SET_MASK`] with mask 0).
+pub const SET_KNOWN: u64 = 192;
 /// In a WRITE_SLICE parameter, the low 32 bits are the distance from
 /// the base down to the lowest index. This bit reverses the value order.
 pub const REVERSE_SLICE_ORDER: u64 = 1 << 32;
@@ -2019,13 +2024,29 @@ impl Heap {
         if matches!(op, GET_MASK | EXISTS)
             && (parameter & (1 << 45)) == 0
             && (op == EXISTS || c == 0)
-            && !self.containers.contains_key(&(a as Handle))
         {
             let key = b ^ if (parameter & (1 << 44)) != 0 {
                 1 << 63
             } else {
                 0
             };
+            if let Some(entry) = self.containers.get(&(a as Handle))
+                && let Contents::Associative(AssocMap::Int(map)) = &entry.contents
+            {
+                return if op == EXISTS {
+                    u64::from(map.contains_int(key))
+                } else {
+                    match map.get_int(key) {
+                        Some(element) => element.mask,
+                        None => {
+                            entry
+                                .default
+                                .unwrap_or_else(|| Layout(parameter).default())
+                                .mask
+                        }
+                    }
+                };
+            }
             if let Some((element, default)) = self.read_superseded_int(a as Handle, key) {
                 return if op == EXISTS {
                     u64::from(element.is_some())
@@ -2035,6 +2056,107 @@ impl Heap {
                         .mask
                 };
             }
+        }
+        if op == SET_KNOWN {
+            self.last_set = None;
+            let source = a as Handle;
+            let layout = Layout(parameter);
+            if (parameter & (1 << 45)) == 0
+                && layout.kind() == 2
+                && !self.unfinished_containers.contains(source)
+            {
+                let int_key = b ^ if (parameter & (1 << 44)) != 0 {
+                    1 << 63
+                } else {
+                    0
+                };
+                let value = Element {
+                    value: c & layout.bits(),
+                    mask: 0,
+                };
+                self.build_container_lookup();
+                if let Some(mut entry) = self.containers.remove(&source) {
+                    if let Some(container) = Arc::get_mut(&mut entry)
+                        && let Contents::Associative(AssocMap::Int(map)) = &mut container.contents
+                    {
+                        match map.insert_int_if_changed(int_key, value) {
+                            Err(()) => {
+                                self.containers.insert(source, entry);
+                                return source as u64;
+                            }
+                            Ok(before) => {
+                                let new_h = int_entry_hash(int_key, value);
+                                let old_h = before.map_or(0, |prev| int_entry_hash(int_key, prev));
+                                let digest = match self.container_digests.get(&source).copied() {
+                                    Some(prev_digest) => {
+                                        prev_digest.wrapping_add(new_h).wrapping_sub(old_h)
+                                    }
+                                    None => {
+                                        let new_digest = contents_digest(&container.contents);
+                                        let prev_digest =
+                                            new_digest.wrapping_sub(new_h).wrapping_add(old_h);
+                                        self.container_digests.insert(source, prev_digest);
+                                        new_digest
+                                    }
+                                };
+                                let container_layout = container.layout;
+                                let key_digest = container.key_digest(digest);
+                                let handle = self.next_object;
+                                self.next_object = handle
+                                    .checked_add(1)
+                                    .expect("heap container handle space exhausted");
+                                self.containers.insert(handle, entry);
+                                self.container_digests.insert(handle, digest);
+                                self.superseded.insert(
+                                    source,
+                                    Superseded {
+                                        newer: handle,
+                                        layout: container_layout,
+                                        undo: Undo::Entry(Key::Integer(int_key), before),
+                                    },
+                                );
+                                self.record_creation();
+                                let store = (source, layout.0, Key::Integer(int_key), value);
+                                match self.container_lookup.entry(key_digest) {
+                                    std::collections::hash_map::Entry::Vacant(slot) => {
+                                        slot.insert(LookupSlot::One(handle));
+                                        self.store_results.insert(store, handle);
+                                        return handle as u64;
+                                    }
+                                    std::collections::hash_map::Entry::Occupied(_) => {
+                                        if let Some(&earlier) = self.store_results.get(&store)
+                                            && earlier != handle
+                                            && (self.containers.contains_key(&earlier)
+                                                || self.superseded.contains_key(&earlier))
+                                        {
+                                            self.replace_container(handle, earlier, Some(source));
+                                            return earlier as u64;
+                                        }
+                                        let result = self.finish_container_from_with_key(
+                                            handle,
+                                            Some(source),
+                                            Some(key_digest),
+                                        );
+                                        self.store_results.insert(store, result);
+                                        return result as u64;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    self.containers.insert(source, entry);
+                } else {
+                    let store = (source, layout.0, Key::Integer(int_key), value);
+                    if let Some(&earlier) = self.store_results.get(&store)
+                        && (self.containers.contains_key(&earlier)
+                            || self.superseded.contains_key(&earlier))
+                    {
+                        return earlier as u64;
+                    }
+                }
+            }
+            let set = self.container_call(SET, parameter, a, b, c);
+            return self.container_call(SET_MASK, parameter, set, b, 0);
         }
         if op == SET_MASK {
             let handle = a as Handle;
@@ -4282,5 +4404,57 @@ mod tests {
         assert_eq!(call(&mut heap, GET, p, cur, 239, 0), 39);
         deep = cur;
         let _ = deep;
+    }
+
+    #[test]
+    fn set_known_matches_set_plus_zero_set_mask_across_all_paths() {
+        let mut heap = Heap::new();
+        let p = parameter(8, true, 0, 2, 0, false, false, false);
+        assert!(is_container_value_op(encode(SET_KNOWN, p)));
+
+        // First store into empty handle (0) falls back cleanly and populates store_results.
+        let h1 = call(&mut heap, SET_KNOWN, p, 0, 10, 0xaa);
+        assert_eq!(call(&mut heap, GET, p, h1, 10, 0), 0xaa);
+        assert_eq!(call(&mut heap, GET_MASK, p, h1, 10, 0), 0);
+
+        // No-op store returns the same handle without allocating.
+        assert_eq!(call(&mut heap, SET_KNOWN, p, h1, 10, 0xaa), h1);
+
+        // Mutating unique live handle in place supersedes h1 and updates digest.
+        let h2 = call(&mut heap, SET_KNOWN, p, h1, 20, 0xbb);
+        assert_ne!(h2, h1);
+        assert!(heap.superseded.contains_key(&(h1 as Handle)));
+        assert_eq!(call(&mut heap, GET, p, h1, 20, 0), 0);
+        assert_eq!(call(&mut heap, EXISTS, p, h1, 20, 0), 0);
+        assert_eq!(call(&mut heap, GET, p, h2, 20, 0), 0xbb);
+        assert_eq!(call(&mut heap, EXISTS, p, h2, 20, 0), 1);
+
+        // Canonical deduplication: reverting key 20 or repeating identical store from h1.
+        let h3 = call(&mut heap, SET_KNOWN, p, h2, 10, 0xcc);
+        assert_eq!(call(&mut heap, SET_KNOWN, p, h3, 10, 0xaa), h2);
+        assert_eq!(call(&mut heap, SET_KNOWN, p, h1, 20, 0xbb), h2);
+
+        // Shared Arc (via heap clone) must not mutate the snapshot's contents.
+        let snap = heap.clone();
+        let h4 = call(&mut heap, SET_KNOWN, p, h2, 30, 0xdd);
+        assert_eq!(call(&mut heap, GET, p, h4, 30, 0), 0xdd);
+        assert_eq!(call(&mut snap.clone(), EXISTS, p, h2, 30, 0), 0);
+
+        // Post-deserialization (unbuilt lookup table) rebuilds lookup before mutating.
+        heap.container_lookup.clear();
+        heap.container_lookup_built = false;
+        let h5 = call(&mut heap, SET_KNOWN, p, h4, 30, 0xee);
+        assert_eq!(call(&mut heap, SET_KNOWN, p, h5, 30, 0xdd), h4);
+
+        // Non-int containers (sequence and string-keyed associative) fall back cleanly.
+        let seq_p = parameter(8, true, 0, 0, 0, false, false, false);
+        let seq = call(&mut heap, NEW, seq_p, 2, 0, 0);
+        let seq = call(&mut heap, SET_KNOWN, seq_p, seq, 1, 0x77);
+        assert_eq!(call(&mut heap, GET, seq_p, seq, 1, 0), 0x77);
+
+        let str_p = parameter(8, true, 0, 2, 0, false, true, false);
+        let k = heap.intern(b"alpha") as u64;
+        let smap = call(&mut heap, SET_KNOWN, str_p, 0, k, 0x42);
+        assert_eq!(call(&mut heap, GET, str_p, smap, k, 0), 0x42);
     }
 }

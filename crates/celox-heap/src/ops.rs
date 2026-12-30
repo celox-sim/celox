@@ -347,6 +347,7 @@ impl Heap {
             | crate::containers::SLICE
             | crate::containers::INDEXED_SLICE
             | crate::containers::REVERSED_SLICE
+            | crate::containers::SET_KNOWN
             | crate::containers::WRITE_SLICE
             | crate::containers::WITH_DEFAULT
             | crate::containers::SHUFFLE
