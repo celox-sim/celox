@@ -74,6 +74,9 @@ struct ScopeElaboration<'a> {
     instances: Vec<Instance>,
     /// The literal values of the parameters and enumeration members.
     parameter_values: HashMap<String, Expr>,
+    /// Retained non-numeric parameter literals (four-state, wide, string, real)
+    /// visible in the scope before full parameter value materialization.
+    parameter_literals: SharedMap<Expr>,
     functions: HashMap<String, Function>,
     locals: Vec<LocalVariable>,
     /// The locals of the subroutines of the packages the scope uses (see
@@ -129,6 +132,7 @@ impl<'a> ScopeElaboration<'a> {
             dpi_imports: Vec::new(),
             instances: Vec::new(),
             parameter_values: HashMap::default(),
+            parameter_literals: SharedMap::default(),
             functions: HashMap::default(),
             locals: Vec::new(),
             imported_locals: Vec::new(),
@@ -382,6 +386,8 @@ impl Module {
         // The collectors below each elaborate the same generate scopes.
         let previous = generate::memoize(syntax_tree, session);
         let covergroup_scope = session.covergroup_scope.clone();
+        let saved_parameter_literals = std::mem::take(&mut session.scope_parameter_literals);
+        let saved_constant_types = std::mem::take(&mut session.scope_constant_types);
         let module = (|session: &mut Session| -> Result<Self, AnalyzerError> {
             let mut scope =
                 ScopeElaboration::new(syntax_tree, name, interfaces, exports, header_ports);
@@ -432,6 +438,8 @@ impl Module {
         })(session);
         generate::restore(session, previous);
         session.covergroup_scope = covergroup_scope;
+        session.scope_parameter_literals = saved_parameter_literals;
+        session.scope_constant_types = saved_constant_types;
         module
     }
 
@@ -460,6 +468,14 @@ impl Module {
         let syntax_tree = &parameterized;
         let previous = generate::memoize(syntax_tree, session);
         let covergroup_scope = session.covergroup_scope.clone();
+        let saved_parameter_literals = std::mem::replace(
+            &mut session.scope_parameter_literals,
+            snapshot.parameter_literals.clone(),
+        );
+        let saved_constant_types = std::mem::replace(
+            &mut session.scope_constant_types,
+            snapshot.packed_dimensions.constant_types.clone(),
+        );
         let no_interfaces = ModuleInterfaces::default();
         let interfaces = InterfaceLookup {
             configured: None,
@@ -567,12 +583,19 @@ impl Module {
                         .map(|(name, directions)| (name.clone(), directions.clone())),
                 );
             }
+            scope.packed_dimensions.subroutine_param_names =
+                Arc::new(scope.subroutine_params.clone());
+            scope.packed_dimensions.subroutine_param_shapes =
+                Arc::new(scope.subroutine_shapes.clone());
+            scope.packed_dimensions.subroutine_directions = scope.subroutine_directions.clone();
             let inline_randomizations =
                 scope.bodies(syntax_tree, session, Vec::new(), Some(classes), &[])?;
             scope.after_bodies(syntax_tree, session, inline_randomizations)
         })(session);
         generate::restore(session, previous);
         session.covergroup_scope = covergroup_scope;
+        session.scope_parameter_literals = saved_parameter_literals;
+        session.scope_constant_types = saved_constant_types;
         module
     }
 }
@@ -609,6 +632,7 @@ pub(in crate::ast) struct ScopeSnapshot {
     dpi_imports: Vec<crate::ir::DpiImport>,
     instances: Vec<Instance>,
     parameter_values: HashMap<String, Expr>,
+    parameter_literals: SharedMap<Expr>,
     functions: HashMap<String, Function>,
 }
 
@@ -666,6 +690,7 @@ impl ScopeSnapshot {
             dpi_imports: self.dpi_imports.clone(),
             instances: self.instances.clone(),
             parameter_values: self.parameter_values.clone(),
+            parameter_literals: self.parameter_literals.clone(),
             functions: self.functions.clone(),
             locals: Vec::new(),
             imported_locals: Vec::new(),
@@ -709,6 +734,7 @@ impl ScopeElaboration<'_> {
             dpi_imports: self.dpi_imports.clone(),
             instances: self.instances.clone(),
             parameter_values: self.parameter_values.clone(),
+            parameter_literals: self.parameter_literals.clone(),
             functions: self.functions.clone(),
         }
     }

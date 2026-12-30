@@ -90,6 +90,42 @@ impl ConstantType {
     pub(in crate::ast) fn domain(&self) -> Option<Arc<EnumDomain>> {
         self.declared.enum_domain().cloned()
     }
+
+    /// Give an implicitly typed integral parameter a two-state `bit` type
+    /// while preserving its bounds, signing, and parameter provenance (6.20.2).
+    pub(in crate::ast) fn with_two_state(
+        &self,
+        functions: &crate::ast::const_functions::ConstantFunctions,
+        table: &mut TyTable,
+        env: &ConstEnv,
+    ) -> Option<Self> {
+        let mut declared = (*self.declared).clone();
+        if !matches!(
+            declared.kind(),
+            crate::ast::TypeKind::Logic
+                | crate::ast::TypeKind::Reg
+                | crate::ast::TypeKind::Implicit
+        ) {
+            return Some(self.clone());
+        }
+        declared.kind = crate::ast::TypeKind::Bit;
+        declared.binding = Default::default();
+        let mut rebuilt = Self::of_type(declared, functions, table, env)?;
+        rebuilt.parameter = self.parameter.clone();
+        Some(rebuilt)
+    }
+
+    /// Build a `string` constant type for an implicitly typed parameter
+    /// assigned a `string` value (6.20.2).
+    pub(in crate::ast) fn of_string(
+        table: &mut TyTable,
+        tree: &crate::ast::AnalysisContext<'_>,
+        parameter: &celox_sv_syntax::Parameter,
+    ) -> Option<Self> {
+        let declared = crate::ast::type_binding::builtin_type("string", None)?;
+        Self::of_type(declared, &Default::default(), table, &Default::default())
+            .map(|ty| ty.for_parameter(tree, parameter))
+    }
 }
 impl PartialEq for ConstantType {
     fn eq(&self, other: &Self) -> bool {

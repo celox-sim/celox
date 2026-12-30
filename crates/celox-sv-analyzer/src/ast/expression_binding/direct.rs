@@ -353,9 +353,10 @@ fn resolved_callable_name(
     if let Some(name) = callable_name(tree, id, native) {
         // Wait for the elaborated module's complete signatures. A bare
         // call that neither this scope nor the compilation unit binds
-        // can name a subroutine of an enclosing instance (23.8.1).
-        if session.scope.is_some()
-            && dimensions.scope_types_complete
+        // can name a subroutine of an enclosing instance (23.8.1). In a
+        // package, hierarchical references are forbidden and every call
+        // must resolve inside the package or its imports (26.2, 26.3).
+        if dimensions.scope_types_complete
             && !dimensions.constant_function_bodies
             && matches!(native.expression(id).kind, ExprKind::Name(_))
             && !is_system_callee(id, native)
@@ -364,17 +365,30 @@ fn resolved_callable_name(
             && dimensions.get(&name).is_none()
             && !tree.imported.declarations_only
         {
-            if let Some(parent) = &tree.interface_parent {
-                if let Some(callee) = parent.resolve(std::slice::from_ref(&name)) {
-                    return Ok(Some(callee));
-                }
-            } else if !tree
-                .root_unit()
-                .is_ok_and(|unit| unit.kind.is_module_like())
+            if let Ok(unit) = tree.root_unit()
+                && unit.kind == celox_sv_syntax::UnitKind::Package
             {
-                return Ok(Some(name));
+                return Err(AnalyzerError::UndeclaredIdentifier {
+                    name,
+                    context: format!(
+                        "call in package `{}`",
+                        instances::normalize_identifier(&unit.name.spelling)
+                    ),
+                });
             }
-            return Err(interface_binding::unresolved_call(tree, vec![name]));
+            if session.scope.is_some() {
+                if let Some(parent) = &tree.interface_parent {
+                    if let Some(callee) = parent.resolve(std::slice::from_ref(&name)) {
+                        return Ok(Some(callee));
+                    }
+                } else if !tree
+                    .root_unit()
+                    .is_ok_and(|unit| unit.kind.is_module_like())
+                {
+                    return Ok(Some(name));
+                }
+                return Err(interface_binding::unresolved_call(tree, vec![name]));
+            }
         }
         return Ok(Some(name));
     }

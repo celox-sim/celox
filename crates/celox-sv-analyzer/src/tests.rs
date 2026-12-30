@@ -10580,4 +10580,360 @@ endmodule
     );
 }
 
+#[test]
+fn package_imported_four_state_constants_preserve_derived_parameter_widths() {
+    let source = r#"
+package p1;
+    localparam logic [3:0] IMPORTED_X = 4'b00x0;
+    localparam logic [3:0] IMPORTED_Z = 4'b0z00;
+endpackage
+package p2;
+    import p1::*;
+    localparam E2 = IMPORTED_X && 0;
+    localparam B4_2 = IMPORTED_X & 4'b0000;
+endpackage
+module Top(
+    output int w_e,
+    output int w_g,
+    output int w_b4,
+    output int w_q,
+    output int w_e2,
+    output int w_b4_2
+);
+    import p1::*;
+    import p2::*;
+    localparam E = IMPORTED_X && 0;
+    localparam G = IMPORTED_X && 1;
+    localparam B4 = IMPORTED_X & 4'b0000;
+    localparam Q = p1::IMPORTED_Z && 0;
+    initial begin
+        w_e = $bits(E);
+        w_g = $bits(G);
+        w_b4 = $bits(B4);
+        w_q = $bits(Q);
+        w_e2 = $bits(E2);
+        w_b4_2 = $bits(B4_2);
+    end
+endmodule
+"#;
+    let ir = analyze_source(source, Path::new("imported_x_widths.sv")).unwrap();
+    let module = ir
+        .modules()
+        .iter()
+        .find(|module| module.name() == "Top")
+        .unwrap();
+    let param_width = |name: &str| {
+        module
+            .parameters()
+            .iter()
+            .find(|parameter| parameter.name() == name)
+            .unwrap_or_else(|| panic!("missing parameter {name}"))
+            .resolved_width()
+    };
+    assert_eq!(param_width("E"), Some(1));
+    assert_eq!(param_width("G"), Some(1));
+    assert_eq!(param_width("B4"), Some(4));
+    assert_eq!(param_width("Q"), Some(1));
+    let imported_width = |name: &str| {
+        module
+            .imported_parameters()
+            .iter()
+            .find(|parameter| parameter.name() == name)
+            .unwrap_or_else(|| panic!("missing imported parameter {name}"))
+            .resolved_width()
+    };
+    assert_eq!(imported_width("E2"), Some(1));
+    assert_eq!(imported_width("B4_2"), Some(4));
+    let rendered = format!("{:?}", module.initial_processes());
+    assert!(
+        rendered.contains("lhs: Ident(\"w_e\"), rhs: Literal(\"1\")")
+            && rendered.contains("lhs: Ident(\"w_b4\"), rhs: Literal(\"4\")")
+            && rendered.contains("lhs: Ident(\"w_e2\"), rhs: Literal(\"1\")")
+            && rendered.contains("lhs: Ident(\"w_b4_2\"), rhs: Literal(\"4\")"),
+        "$bits of derived imported-X parameters should preserve widths: {rendered}"
+    );
+}
+
+#[test]
+fn package_unresolved_bare_calls_do_not_bind_to_importing_module() {
+    let cases = [
+        (
+            "pkg_func.sv",
+            "helper",
+            r#"
+package p;
+    function int call_it();
+        return helper();
+    endfunction
+endpackage
+module Top(output int y);
+    function int helper(); return 99; endfunction
+    initial y = p::call_it();
+endmodule
+"#,
+        ),
+        (
+            "pkg_task.sv",
+            "helper_task",
+            r#"
+package p;
+    task do_it();
+        helper_task();
+    endtask
+endpackage
+module Top;
+    task helper_task(); endtask
+    initial p::do_it();
+endmodule
+"#,
+        ),
+        (
+            "pkg_class.sv",
+            "helper",
+            r#"
+package p;
+    class C #(int N = 1);
+        function int call_it();
+            return helper() + N;
+        endfunction
+    endclass
+endpackage
+module Top(output int y);
+    function int helper(); return 99; endfunction
+    initial begin
+        automatic p::C#(2) c = new;
+        y = c.call_it();
+    end
+endmodule
+"#,
+        ),
+    ];
+    for (file, expected_name, source) in cases {
+        let err = analyze_source(source, Path::new(file)).expect_err(&format!(
+            "{file} must reject unresolved bare call in package"
+        ));
+        match err.source_error() {
+            AnalyzerError::UndeclaredIdentifier { name, context } => {
+                assert_eq!(name, expected_name, "unexpected name in {file}");
+                assert!(
+                    context.contains("package `p`"),
+                    "unexpected context in {file}: {context}"
+                );
+            }
+            other => panic!("{file}: expected UndeclaredIdentifier, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn package_class_specializations_report_unit_references_as_undeclared() {
+    let cases = [
+        (
+            "unit_param.sv",
+            "U",
+            r#"
+parameter int U = 4;
+package p;
+    class C #(int N = 1);
+        bit [U+N-1:0] v;
+    endclass
+endpackage
+module Top;
+    p::C#(2) c;
+endmodule
+"#,
+        ),
+        (
+            "unit_const_fn.sv",
+            "plus_one",
+            r#"
+function automatic int plus_one(int x); return x + 1; endfunction
+package p;
+    class C #(int N = 1);
+        bit [plus_one(N)-1:0] v;
+    endclass
+endpackage
+module Top;
+    p::C#(2) c;
+endmodule
+"#,
+        ),
+        (
+            "unit_typedef.sv",
+            "five_t",
+            r#"
+typedef bit [4:0] five_t;
+package p;
+    class C #(int N = 1);
+        five_t v;
+    endclass
+endpackage
+module Top;
+    p::C#(2) c;
+endmodule
+"#,
+        ),
+    ];
+    for (file, expected_name, source) in cases {
+        let err = analyze_source(source, Path::new(file))
+            .expect_err(&format!("{file} must reject $unit reference from package"));
+        match err.source_error() {
+            AnalyzerError::UndeclaredIdentifier { name, .. } => {
+                assert_eq!(name, expected_name, "unexpected name in {file}");
+            }
+            other => panic!("{file}: expected UndeclaredIdentifier, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn module_typedef_of_class_scoped_typedef_using_module_constants() {
+    let source = r#"
+module Top(output int wu, output int wue, output int wud);
+    localparam int W = 8;
+    typedef enum int { E = 12 } e_t;
+    class C #(int N = 1);
+        typedef bit [W-1:0] T;
+        typedef bit [E-1:0] TE;
+    endclass
+    class D extends C#();
+        typedef T DT;
+    endclass
+    typedef C#()::T U;
+    typedef C#()::TE UE;
+    typedef D::DT UD;
+    U u;
+    UE ue;
+    UD ud;
+    initial begin
+        wu = $bits(u);
+        wue = $bits(ue);
+        wud = $bits(ud);
+    end
+endmodule
+"#;
+    let ir = analyze_source(source, Path::new("class_scoped_typedef_module_const.sv")).unwrap();
+    let module = ir
+        .modules()
+        .iter()
+        .find(|module| module.name() == "Top")
+        .unwrap();
+    let signal_width = |name: &str| {
+        let signal = module
+            .signals()
+            .iter()
+            .find(|signal| signal.name() == name)
+            .unwrap_or_else(|| panic!("missing signal {name}"));
+        signal.r#type().packed_ranges()[0].left().clone()
+    };
+    assert_eq!(signal_width("u"), crate::ir::ConstExpr::Literal("7".into()));
+    assert_eq!(
+        signal_width("ue"),
+        crate::ir::ConstExpr::Literal("11".into())
+    );
+    assert_eq!(
+        signal_width("ud"),
+        crate::ir::ConstExpr::Literal("7".into())
+    );
+}
+
+#[test]
+fn class_parameters_support_named_four_state_string_and_untyped_state_identity() {
+    let source = r#"
+package p;
+    localparam logic [1:0] PX = 2'bxz;
+    localparam string PMSG = "pkg_string_longer_than_16_bytes";
+    class PC #(parameter V = 0);
+        static int s;
+        typedef type(V) v_t;
+    endclass
+    class PTyped #(logic [1:0] N = PX, string S = PMSG);
+        static function logic [1:0] get_n(); return N; endfunction
+        static function string get_s(); return S; endfunction
+    endclass
+endpackage
+module Top;
+    localparam logic [1:0] X = 2'bxx;
+    localparam bit [3:0] B = 4'd5;
+    localparam logic [3:0] L = 4'd5;
+    localparam string S = "ab";
+    localparam string LS = "hello_world_longer_than_16_bytes";
+    class C #(parameter V = 0);
+        static int s;
+        typedef type(V) v_t;
+    endclass
+    class T #(int N = 0);
+        static int s;
+    endclass
+    typedef C#(bit'(1)) Cb;
+    typedef C#(logic'(1)) Cl;
+    typedef C#(B) Cnb;
+    typedef C#(L) Cnl;
+    typedef C#(S) Cs;
+    typedef C#("ab") Cbits;
+    typedef C#(LS) Cls;
+    typedef C#(X) Cx;
+    typedef C#(X | 2'b01) Cxor;
+    typedef T#(bit'(1)) Tb;
+    typedef T#(logic'(1)) Tl;
+    Cb::v_t vb;
+    Cl::v_t vl;
+    Cs::v_t vs;
+    p::PTyped#() pdef;
+    p::PTyped#(X, LS) pmod;
+    if (1) begin : g
+        localparam logic [1:0] GX = 2'b1x;
+        localparam bit [1:0] GB = 2'b10;
+        typedef p::PC#(GX) Tgx;
+        typedef p::PC#(GB) Tgb;
+        typedef p::PC#(2'b10) Tgl;
+        Tgx gx;
+        Tgb gb;
+        Tgl gl;
+    end
+endmodule
+"#;
+    let ir = analyze_source(source, Path::new("class_param_four_state_and_string.sv")).unwrap();
+    let module = ir
+        .modules()
+        .iter()
+        .find(|module| module.name() == "Top")
+        .unwrap();
+    let signal_kind = |name: &str| {
+        module
+            .signals()
+            .iter()
+            .find(|signal| signal.name() == name)
+            .unwrap_or_else(|| panic!("missing signal {name}"))
+            .r#type()
+            .kind()
+    };
+    assert_eq!(signal_kind("vb"), crate::ir::TypeKind::Bit);
+    assert_eq!(signal_kind("vl"), crate::ir::TypeKind::Logic);
+    assert_eq!(signal_kind("vs"), crate::ir::TypeKind::String);
+
+    let c_statics: Vec<&str> = module
+        .signals()
+        .iter()
+        .map(|s| s.name())
+        .filter(|name| name.starts_with("C#(") && name.ends_with("::s"))
+        .collect();
+    assert_eq!(
+        c_statics.len(),
+        9,
+        "distinct untyped specializations must keep separate static storage: {c_statics:?}"
+    );
+    let t_statics: Vec<&str> = module
+        .signals()
+        .iter()
+        .map(|s| s.name())
+        .filter(|name| name.starts_with("T#(") && name.ends_with("::s"))
+        .collect();
+    assert_eq!(
+        t_statics.len(),
+        1,
+        "typed int formal must share one specialization for bit'(1) and logic'(1): {t_statics:?}"
+    );
+}
+
 mod constant_expressions;
