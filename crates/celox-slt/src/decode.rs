@@ -1,5 +1,6 @@
 //! Reduce priority mux chains over mutually exclusive two-state selector values.
 mod decision;
+mod one_hot;
 mod state_table;
 use crate::{
     HashMap, HashSet, NodeId, SLTNode, SLTNodeArena, SLTNodeFactsError, canon, lower::bound_signed,
@@ -359,6 +360,8 @@ pub fn reduce_two_state_decodes<'a, A: Clone + Eq + Hash>(
     let mut order = Vec::new();
     let mut rows = HashMap::default();
     let mut disjunctions = HashSet::default();
+    let mut or_nodes = HashSet::default();
+    let mut interior_or = HashSet::default();
     while let Some(n) = pending.pop() {
         let uses = uses.entry(n).or_default();
         *uses += 1;
@@ -370,6 +373,15 @@ pub fn reduce_two_state_decodes<'a, A: Clone + Eq + Hash>(
             && let Some(disjunction) = decision::disjunction(arena, cond)
         {
             disjunctions.insert(disjunction);
+        }
+        if let SLTNode::Binary(lhs, BinaryOp::Or, rhs) = *arena.get(n) {
+            or_nodes.insert(n);
+            if one_hot::is_or_node(arena, lhs) {
+                interior_or.insert(lhs);
+            }
+            if one_hot::is_or_node(arena, rhs) {
+                interior_or.insert(rhs);
+            }
         }
         if let Some(r) = row(arena, n) {
             rows.insert(n, r);
@@ -384,7 +396,12 @@ pub fn reduce_two_state_decodes<'a, A: Clone + Eq + Hash>(
         })
         .map(|r| r.tail)
         .collect();
-    if interior.is_empty() && disjunctions.is_empty() {
+    // Visit maximal OR-tree roots (skip single-use interior OR nodes).
+    let one_hot_roots: HashSet<_> = or_nodes
+        .into_iter()
+        .filter(|n| !interior_or.contains(n) || uses[n] > 1)
+        .collect();
+    if interior.is_empty() && disjunctions.is_empty() && one_hot_roots.is_empty() {
         return Ok(());
     }
     // Arena operands precede their users, so replacements propagate in one pass.
@@ -425,6 +442,12 @@ pub fn reduce_two_state_decodes<'a, A: Clone + Eq + Hash>(
             && let Some(expr) = canon::map_expression(arena.get(node), mapped)
         {
             replacement = Some(arena.alloc(expr)?);
+        }
+        if !impure.contains(&node) && one_hot_roots.contains(&node) {
+            let candidate = replacement.unwrap_or(node);
+            if let Some(rewritten) = one_hot::reduce(arena, candidate, &uses)? {
+                replacement = Some(rewritten);
+            }
         }
         if let Some(result) = replacement
             && result != node

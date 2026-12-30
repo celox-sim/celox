@@ -150,6 +150,7 @@ impl SLTToSIRLowerer {
                                     node,
                                     cache,
                                     &self.region_slice_cache,
+                                    allow_cache,
                                 )
                             {
                                 let selector = bank.selector;
