@@ -1162,3 +1162,144 @@ fn overflowing_static_stores_are_left_unmerged() {
         &HashMap::default()
     ));
 }
+
+#[test]
+fn pruned_schedule_matches_all_pairs_dependency_order_and_scales_on_repeated_stores() {
+    use std::collections::BTreeSet;
+
+    fn naive_schedule(
+        window: &[SIRInstruction<u32>],
+        max_inflight_loads: usize,
+    ) -> Vec<SIRInstruction<u32>> {
+        let n = window.len();
+        let mut def_map = HashMap::default();
+        let mut succs = vec![Vec::new(); n];
+        let mut indeg = vec![0usize; n];
+        let mut uses = vec![Vec::new(); n];
+        let add = |from: usize, to: usize, succs: &mut [Vec<usize>], indeg: &mut [usize]| {
+            if succs[from].last() != Some(&to) {
+                succs[from].push(to);
+                indeg[to] += 1;
+            }
+        };
+        for j in 0..n {
+            super::collect_used_regs(&window[j], &mut uses[j]);
+            for &r in &uses[j] {
+                if let Some(&d) = def_map.get(&r) {
+                    add(d, j, &mut succs, &mut indeg);
+                }
+            }
+            if let Some(d) = super::def_reg(&window[j]) {
+                def_map.insert(d, j);
+            }
+            if let Some((a2, o2, w2, wr2)) = super::mem_access_info(&window[j]) {
+                for (i, prev) in window.iter().enumerate().take(j) {
+                    if let Some((a1, o1, w1, wr1)) = super::mem_access_info(prev)
+                        && a1 == a2
+                        && (wr1 || wr2)
+                        && super::ranges_alias(o1, w1, o2, w2)
+                    {
+                        add(i, j, &mut succs, &mut indeg);
+                    }
+                }
+            }
+        }
+        let mut out = Vec::with_capacity(n);
+        let mut inflight = crate::HashSet::default();
+        let mut ready: BTreeSet<usize> = (0..n).filter(|&i| indeg[i] == 0).collect();
+        let mut ready_stores: BTreeSet<usize> = ready
+            .iter()
+            .copied()
+            .filter(|&i| matches!(window[i], SIRInstruction::Store(..)))
+            .collect();
+        let mut ready_loads: BTreeSet<usize> = ready
+            .iter()
+            .copied()
+            .filter(|&i| matches!(window[i], SIRInstruction::Load(..)))
+            .collect();
+        while !ready.is_empty() {
+            let pick = ready_stores
+                .first()
+                .copied()
+                .or_else(|| {
+                    (inflight.len() < max_inflight_loads)
+                        .then(|| ready_loads.first().copied())
+                        .flatten()
+                })
+                .unwrap_or_else(|| *ready.first().unwrap());
+            ready.remove(&pick);
+            ready_stores.remove(&pick);
+            ready_loads.remove(&pick);
+            if let SIRInstruction::Load(dst, ..) = window[pick] {
+                inflight.insert(dst);
+            }
+            for r in &uses[pick] {
+                inflight.remove(r);
+            }
+            out.push(window[pick].clone());
+            for &s in &succs[pick] {
+                indeg[s] -= 1;
+                if indeg[s] == 0 {
+                    ready.insert(s);
+                    match window[s] {
+                        SIRInstruction::Store(..) => {
+                            ready_stores.insert(s);
+                        }
+                        SIRInstruction::Load(..) => {
+                            ready_loads.insert(s);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    // Mix narrow/wide/partial-overlap/dynamic reads and writes across two objects
+    // to verify that AccessIndex pruning preserves the exact scheduled order.
+    let mut mixed = vec![
+        SIRInstruction::Imm(RegisterId(0), SIRValue::new(1u8)),
+        SIRInstruction::Load(RegisterId(1), 10, SIROffset::Static(0), 8),
+        SIRInstruction::Load(RegisterId(2), 10, SIROffset::Static(8), 8),
+        SIRInstruction::Load(RegisterId(3), 10, SIROffset::Static(16), 16),
+        SIRInstruction::Store(10, SIROffset::Static(0), 16, RegisterId(0), vec![], vec![]),
+        SIRInstruction::Load(RegisterId(4), 10, SIROffset::Static(8), 16),
+        SIRInstruction::Store(10, SIROffset::Static(8), 8, RegisterId(1), vec![], vec![]),
+        SIRInstruction::Load(RegisterId(5), 11, SIROffset::Static(0), 32),
+        SIRInstruction::Store(
+            10,
+            SIROffset::Dynamic(RegisterId(0)),
+            8,
+            RegisterId(2),
+            vec![],
+            vec![],
+        ),
+        SIRInstruction::Load(RegisterId(6), 10, SIROffset::Static(0), 32),
+        SIRInstruction::Store(10, SIROffset::Static(0), 8, RegisterId(4), vec![], vec![]),
+        SIRInstruction::Store(10, SIROffset::Static(0), 32, RegisterId(5), vec![], vec![]),
+        SIRInstruction::Load(RegisterId(7), 10, SIROffset::Dynamic(RegisterId(0)), 8),
+        SIRInstruction::Store(11, SIROffset::Static(0), 32, RegisterId(6), vec![], vec![]),
+    ];
+    let expected = naive_schedule(&mixed, 2);
+    schedule_instructions(&mut mixed, 2);
+    assert_eq!(mixed, expected);
+
+    // 4,000 sequential dynamic stores to one object must stay linear in edges
+    // and preserve strict program order.
+    let mut seq = Vec::with_capacity(4001);
+    seq.push(SIRInstruction::Imm(RegisterId(0), SIRValue::new(0u8)));
+    for i in 1..=4000usize {
+        seq.push(SIRInstruction::Store(
+            99,
+            SIROffset::Dynamic(RegisterId(0)),
+            (i % 64) + 1,
+            RegisterId(0),
+            vec![],
+            vec![],
+        ));
+    }
+    let expected_seq = seq.clone();
+    schedule_instructions(&mut seq, 8);
+    assert_eq!(seq, expected_seq);
+}
