@@ -577,6 +577,7 @@ dependencies = [
  "libc",
  "memmap2",
  "num-bigint",
+ "serde",
  "tracing",
 ]
 
