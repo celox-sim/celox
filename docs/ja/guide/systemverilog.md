@@ -101,9 +101,9 @@ SystemVerilog から C 関数を呼び出せます。
 C と SV の型を一致させる必要があるため、どちらも `unsafe` API です。
 `celox run` コマンドは `--dpi-lib PATH` で共有ライブラリをリンクします。
 POSIX 環境では `--dpi-source FILE` で C と C++ のソースをコンパイルできます。
-対応する型や呼び出し位置、C から SV へのコールバックは [DPI-C imports](./systemverilog-reference#dpi-c-imports)を参照してください。
+対応する型や呼び出し位置、C から SV へのコールバックは [DPI-C imports](./systemverilog-dpi#signatures)を参照してください。
 
-## covergroup のカバレッジとデータベース
+## covergroup のカバレッジとデータベース {#coverage}
 
 `Simulation::coverage()` と `Simulator::coverage()` は設計の covergroup のカバレッジを返し、
 TypeScript の `Simulation` と `Simulator` も `coverage()` および `coverageDatabase()`
@@ -125,8 +125,17 @@ celox coverage report merged.ccdb --details --min-coverage 90
 celox coverage diff run1.ccdb merged.ccdb
 ```
 
-レポートとデータベースの詳細は[カバレッジ](./systemverilog-reference#coverage)を、オプションは
-[CLI ガイド](./cocotb)を参照してください。
+Rust では `coverage_database()` で `CoverageDatabase` を取得し、
+`save_coverage_db` と `load_coverage_db` でファイルへの保存と読み込みができます。
+保存済みの結果は `merge`、`diff`、`to_report` で処理できます。
+
+レポートのインスタンス番号は型ごとに生成順に 0 から始まります。
+参照がなくなったインスタンスの結果も残ります。クロスの未ヒットの自動ビンは
+`option.cross_num_print_missing` 件まで表示し、省略数は JSON の
+`omittedBins`（Rust では `omitted_bins`）に入ります。
+
+[TypeScript の例](./writing-tests#coverage)、[CLI のオプション](./cocotb)、
+[Celox の上限](./systemverilog-reference#coverage)も参照してください。
 
 ## 個別の挙動を調べる {#semantics-worth-knowing}
 
