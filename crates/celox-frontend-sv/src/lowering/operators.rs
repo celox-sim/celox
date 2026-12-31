@@ -605,11 +605,7 @@ fn casez_planes<A: std::hash::Hash + Eq + Clone>(
         return Ok((node, None));
     }
     if !four_state {
-        if case_equality::is_known(arena, node)? {
-            return Ok((node, None));
-        }
-        let (v, m) = project_two_state_planes(arena, consts, node)?;
-        return Ok((v, Some(m)));
+        return case_equality::project(arena, node);
     }
     let words = width.next_multiple_of(64);
     let padded = if words == width {
@@ -633,94 +629,6 @@ fn casez_planes<A: std::hash::Hash + Eq + Clone>(
         access: BitAccess::new(words, words + width - 1),
     })?;
     Ok((val, Some(mask)))
-}
-
-fn project_two_state_planes<A: std::hash::Hash + Eq + Clone>(
-    arena: &mut SLTNodeArena<A>,
-    consts: &mut procedural::ConstCache,
-    node: NodeId,
-) -> Result<(NodeId, NodeId), celox_slt::SLTNodeFactsError> {
-    let width = celox_slt::get_width(node, arena);
-    if let Some((val, mask, _)) = procedural::slt_const4(arena, consts, node) {
-        let all = (BigUint::from(1u8) << width) - BigUint::from(1u8);
-        let v = arena.alloc(SLTNode::Constant(
-            val & &all,
-            BigUint::default(),
-            width,
-            false,
-        ))?;
-        let m = arena.alloc(SLTNode::Constant(
-            mask & &all,
-            BigUint::default(),
-            width,
-            false,
-        ))?;
-        return Ok((v, m));
-    }
-    match arena.get(node).clone() {
-        SLTNode::Unary(UnaryOp::Ident, inner) | SLTNode::Capture { expr: inner, .. } => {
-            project_two_state_planes(arena, consts, inner)
-        }
-        SLTNode::Unary(UnaryOp::ToTwoState, _) => {
-            let zero = arena.alloc(SLTNode::Constant(
-                BigUint::default(),
-                BigUint::default(),
-                width,
-                false,
-            ))?;
-            Ok((node, zero))
-        }
-        SLTNode::Slice { expr, access } => {
-            let (v, m) = project_two_state_planes(arena, consts, expr)?;
-            Ok((
-                arena.alloc(SLTNode::Slice { expr: v, access })?,
-                arena.alloc(SLTNode::Slice { expr: m, access })?,
-            ))
-        }
-        SLTNode::Concat(parts) => {
-            let mut v_parts = Vec::with_capacity(parts.len());
-            let mut m_parts = Vec::with_capacity(parts.len());
-            for (part, part_width) in parts {
-                let (pv, pm) = project_two_state_planes(arena, consts, part)?;
-                v_parts.push((pv, part_width));
-                m_parts.push((pm, part_width));
-            }
-            Ok((
-                arena.alloc(SLTNode::Concat(v_parts))?,
-                arena.alloc(SLTNode::Concat(m_parts))?,
-            ))
-        }
-        SLTNode::Mux {
-            cond,
-            then_expr,
-            else_expr,
-        } => {
-            let (tv, tm) = project_two_state_planes(arena, consts, then_expr)?;
-            let (ev, em) = project_two_state_planes(arena, consts, else_expr)?;
-            let cond = arena.alloc(SLTNode::Unary(UnaryOp::ToTwoState, cond))?;
-            Ok((
-                arena.alloc(SLTNode::Mux {
-                    cond,
-                    then_expr: tv,
-                    else_expr: ev,
-                })?,
-                arena.alloc(SLTNode::Mux {
-                    cond,
-                    then_expr: tm,
-                    else_expr: em,
-                })?,
-            ))
-        }
-        _ => {
-            let zero = arena.alloc(SLTNode::Constant(
-                BigUint::default(),
-                BigUint::default(),
-                width,
-                false,
-            ))?;
-            Ok((node, zero))
-        }
-    }
 }
 
 // IEEE 1800-2023 20.9: bit vector functions return known counts/predicates.
