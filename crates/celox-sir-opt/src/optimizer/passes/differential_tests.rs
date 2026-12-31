@@ -1252,6 +1252,170 @@ fn branchify_keeps_comparison_widths_in_a_path_predicate() {
     }
 }
 
+#[test]
+fn concat_folding_reuses_gaps_and_preserves_both_planes() {
+    for four in [false, true] {
+        let mut b = SIRBuilder::new();
+        let source = b.alloc_logic(12);
+        let value = SIRValue::new_four_state(0xd65u16, 0x2a3u16);
+        b.emit(SIRInstruction::Imm(source, value));
+        let mut fields = Vec::new();
+        for offset in [8, 4, 0] {
+            let field = b.alloc_logic(4);
+            b.emit(SIRInstruction::Slice(field, source, offset, 4));
+            fields.push(field);
+        }
+        let packed = b.alloc_logic(12);
+        b.emit(SIRInstruction::Concat(packed, fields));
+        b.emit(SIRInstruction::RuntimeEvent {
+            site_id: 5,
+            args: vec![packed],
+        });
+        let mut unit = sparse_register(finish(b), packed);
+        check(&mut unit, four, &super::ConcatFoldingPass::default());
+        assert!(
+            unit.blocks[&BlockId(0)]
+                .instructions
+                .iter()
+                .any(|i| matches!(i, SIRInstruction::Concat(_, args) if args.len() == 1))
+        );
+    }
+}
+
+#[test]
+fn concat_folding_does_not_wrap_load_offsets() {
+    let mut b = SIRBuilder::new();
+    let high = b.alloc_logic(2);
+    let fields = [b.alloc_logic(1), b.alloc_logic(1), b.alloc_logic(1)];
+    let packed = b.alloc_logic(3);
+    b.emit(SIRInstruction::Load(
+        high,
+        object(STABLE_REGION),
+        SIROffset::Static(usize::MAX),
+        2,
+    ));
+    for (i, dst) in fields.into_iter().enumerate() {
+        b.emit(SIRInstruction::Slice(dst, high, i % 2, 1));
+    }
+    b.emit(SIRInstruction::Concat(packed, fields.to_vec()));
+    b.emit(SIRInstruction::RuntimeEvent {
+        site_id: 4,
+        args: vec![packed],
+    });
+    check(&mut finish(b), true, &super::ConcatFoldingPass::default());
+}
+
+#[test]
+fn field_rewrites_preserve_the_load_mask_policy() {
+    let slot = object(STABLE_REGION);
+    for split in [false, true] {
+        for four in [false, true] {
+            let mut b = SIRBuilder::new();
+            let wide = b.alloc_logic(96);
+            b.emit(SIRInstruction::Load(wide, slot, SIROffset::Static(0), 96));
+            let width = if split { 32 } else { 8 };
+            let mut fields = Vec::new();
+            for offset in [2 * width, width, 0] {
+                let part = b.alloc_logic(width);
+                b.emit(if split {
+                    SIRInstruction::Load(part, slot, SIROffset::Static(offset), width)
+                } else {
+                    SIRInstruction::Slice(part, wide, offset, width)
+                });
+                fields.push(part);
+            }
+            let pack = b.alloc_logic(3 * width);
+            b.emit(SIRInstruction::Concat(pack, fields));
+            b.emit(SIRInstruction::RuntimeEvent {
+                site_id: 7,
+                args: vec![pack],
+            });
+            let mut unit = finish(b);
+            let execute = |eu: &Unit| {
+                let mut machine = Machine::default();
+                machine
+                    .memory
+                    .insert(slot, SIRValue::new_four_state(3u8, 12u8));
+                assert_eq!(
+                    execute_unit(eu, &mut machine, &[], four),
+                    Ok(UnitExit::Return)
+                );
+                machine.events
+            };
+            let before = execute(&unit);
+            let mut extracted = unit.clone();
+            super::BitExtractPeepholePass.run(
+                &mut extracted,
+                &PassOptions {
+                    four_state: four,
+                    ..Default::default()
+                },
+            );
+            extracted.verify_result().unwrap();
+            assert_eq!(
+                execute(&extracted),
+                before,
+                "extract split={split} four={four}"
+            );
+            super::ConcatFoldingPass::new(Default::default(), 128).run(
+                &mut unit,
+                &PassOptions {
+                    four_state: four,
+                    ..Default::default()
+                },
+            );
+            unit.verify_result().unwrap();
+            assert_eq!(execute(&unit), before, "split={split} four={four}");
+        }
+    }
+}
+
+#[test]
+fn sparse_extract_and_parity_replacements_do_not_reuse_an_input() {
+    let mut b = SIRBuilder::new();
+    let byte = b.alloc_bit(8, false);
+    stored_value(&mut b, byte, SIRValue::new(0xabu8));
+    let count = b.alloc_bit(8, false);
+    let mask = b.alloc_bit(8, false);
+    let shifted = b.alloc_bit(8, false);
+    let field = b.alloc_bit(8, false);
+    b.emit(SIRInstruction::Imm(count, SIRValue::new(2u8)));
+    b.emit(SIRInstruction::Imm(mask, SIRValue::new(7u8)));
+    b.emit(SIRInstruction::Binary(shifted, byte, BinaryOp::Shr, count));
+    b.emit(SIRInstruction::Binary(field, shifted, BinaryOp::And, mask));
+    let mut parity = None;
+    for bit in [1, 3, 6] {
+        let next = b.alloc_bit(1, false);
+        b.emit(SIRInstruction::Slice(next, byte, bit, 1));
+        parity = Some(if let Some(prev) = parity {
+            let temp = b.alloc_bit(1, false);
+            b.emit(SIRInstruction::Binary(temp, prev, BinaryOp::Xor, next));
+            temp
+        } else {
+            next
+        });
+    }
+    b.emit(SIRInstruction::RuntimeEvent {
+        site_id: 0,
+        args: vec![field, parity.unwrap()],
+    });
+    let mut unit = sparse_register(finish(b), byte);
+    check(&mut unit.clone(), false, &super::BitExtractPeepholePass);
+    check(&mut unit, false, &super::XorChainFoldingPass);
+    check(&mut unit, false, &super::BitExtractPeepholePass);
+    let instructions = &unit.blocks[&BlockId(0)].instructions;
+    assert!(
+        instructions
+            .iter()
+            .any(|i| matches!(i, SIRInstruction::Unary(_, UnaryOp::Xor, _)))
+    );
+    assert!(
+        instructions
+            .iter()
+            .any(|i| matches!(i, SIRInstruction::Load(_, _, SIROffset::Static(2), 3)))
+    );
+}
+
 fn check_entry_signature(pass: &impl ExecutionUnitPass) {
     // The entry has two simultaneous sources of values, the caller on the
     // first visit and the branch on the second. Only the first value is read.
@@ -2055,6 +2219,134 @@ fn expansion_of_shared_xor_operands_is_bounded() {
     for four in [false, true] {
         for input in [SIRValue::new(1u8), SIRValue::new_four_state(0u8, 1u8)] {
             check_caller(&u, &input, four, &super::XorChainFoldingPass);
+        }
+    }
+}
+
+fn optimize_blocks() -> super::OptimizeBlocksPass {
+    super::OptimizeBlocksPass {
+        skip_final_schedule: true,
+        element_widths: Default::default(),
+    }
+}
+
+#[test]
+fn block_forwarding_requires_the_same_value_planes_as_a_reload() {
+    for width in [1, 64, 65] {
+        let mut b = SIRBuilder::new();
+        let stored = b.alloc_logic(width);
+        let loaded = b.alloc_logic(width);
+        let slot = object(STABLE_REGION);
+        b.emit(SIRInstruction::Store(
+            slot,
+            SIROffset::Static(0),
+            width,
+            stored,
+            vec![],
+            vec![],
+        ));
+        b.emit(SIRInstruction::Load(
+            loaded,
+            slot,
+            SIROffset::Static(0),
+            width,
+        ));
+        b.emit(SIRInstruction::RuntimeEvent {
+            site_id: 31,
+            args: vec![loaded],
+        });
+        let src = finish_with_params(b, vec![stored]);
+        for four in [false, true] {
+            let x = SIRValue::new_four_state(1u8, 1u8);
+            let events = check_caller(&src, &x, four, &optimize_blocks());
+            let seen = if four || width > 64 {
+                x
+            } else {
+                SIRValue::new(1u8)
+            };
+            assert_eq!(events, [Event::Runtime(31, vec![seen])]);
+        }
+    }
+}
+
+#[test]
+fn block_forwarding_preserves_an_independent_narrow_read() {
+    for four in [false, true] {
+        let mut b = SIRBuilder::new();
+        let wide = b.alloc_logic(65);
+        let bit = b.alloc_logic(1);
+        let slot = object(STABLE_REGION);
+        b.emit(SIRInstruction::Load(wide, slot, SIROffset::Static(0), 65));
+        b.emit(SIRInstruction::Load(bit, slot, SIROffset::Static(0), 1));
+        b.emit(SIRInstruction::RuntimeEvent {
+            site_id: 32,
+            args: vec![wide, bit],
+        });
+        let mut u = finish(b);
+        let eval = |unit: &Unit| {
+            unit.verify_result().unwrap();
+            let mut m = Machine::default();
+            m.memory.insert(slot, SIRValue::new_four_state(0u8, 1u8));
+            assert_eq!(execute_unit(unit, &mut m, &[], four), Ok(UnitExit::Return));
+            m
+        };
+        let expected = eval(&u);
+        optimize_blocks().run(
+            &mut u,
+            &PassOptions {
+                four_state: four,
+                ..Default::default()
+            },
+        );
+        assert_eq!(eval(&u), expected);
+    }
+}
+
+#[test]
+fn block_forwarding_cannot_commit_a_payload_only_load() {
+    for width in [1, 64, 65] {
+        for four in [false, true] {
+            let mut b = SIRBuilder::new();
+            let loaded = b.alloc_logic(width);
+            let src = object(WORKING_REGION);
+            let dst = object(STABLE_REGION);
+            b.emit(SIRInstruction::Load(
+                loaded,
+                src,
+                SIROffset::Static(0),
+                width,
+            ));
+            b.emit(SIRInstruction::Commit(
+                src,
+                dst,
+                SIROffset::Static(0),
+                width,
+                vec![],
+            ));
+            let mut u = finish(b);
+            let eval = |unit: &Unit| {
+                unit.verify_result().unwrap();
+                let mut m = Machine::default();
+                m.memory.insert(src, SIRValue::new_four_state(1u8, 1u8));
+                assert_eq!(execute_unit(unit, &mut m, &[], four), Ok(UnitExit::Return));
+                m
+            };
+            let expected = eval(&u);
+            optimize_blocks().run(
+                &mut u,
+                &PassOptions {
+                    four_state: four,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(eval(&u), expected);
+            assert_eq!(
+                matches!(
+                    u.blocks[&BlockId(0)].instructions[1],
+                    SIRInstruction::Store(..)
+                ),
+                four || width > 64
+            );
         }
     }
 }
