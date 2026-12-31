@@ -508990,6 +508990,37 @@ window.BENCHMARK_DATA = {
             "value": 1479893.091279
           }
         ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "mergify[bot]",
+            "email": "37929162+mergify[bot]@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "email": "noreply@github.com"
+          },
+          "id": "693ed9d718d9e2ed5b32255d19da10aa2cbb173c",
+          "message": "fix(sv): resolve sibling calls from the enclosing generate block (#7423)",
+          "timestamp": "2026-12-29T09:07:33Z",
+          "url": "https://github.com/celox-sim/celox/commit/693ed9d718d9e2ed5b32255d19da10aa2cbb173c"
+        },
+        "date": 1798718619297,
+        "cpu": "Neoverse-N2",
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "heliodor-veryl-cc-aarch64/heliodor_suite_71_linux_boot_compilation",
+            "unit": "ms",
+            "value": 55975.860839
+          },
+          {
+            "name": "heliodor-veryl-cc-aarch64/heliodor_suite_71_linux_boot_execution",
+            "unit": "ms",
+            "value": 106322.765844
+          }
+        ]
       }
     ],
     "Circuit Benchmarks": [
