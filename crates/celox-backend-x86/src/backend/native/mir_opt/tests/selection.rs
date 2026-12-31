@@ -941,6 +941,65 @@ fn selected_load_pair(
 }
 
 #[test]
+fn selected_indexed_loads_require_one_frame_base() {
+    use crate::native::function_unit::FrameWindow;
+
+    for (a, b, merge) in [
+        (64, 128, false),
+        (128, 64, false),
+        (184, 192, false),
+        (128, 184, true),
+        (32, 64, true),
+    ] {
+        let mut func = selected_load_pair(a, b, |_| None);
+        func.frame_window = Some(FrameWindow {
+            base: 128,
+            size: 64,
+        });
+        let before = func.blocks[0].insts.clone();
+        sink_selected_indexed_loads(&mut func);
+        func.verify_result().unwrap();
+        if merge {
+            assert_eq!(
+                func.blocks[0]
+                    .insts
+                    .iter()
+                    .filter(|i| matches!(i, MInst::LoadIndexed { .. }))
+                    .count(),
+                1
+            );
+        } else {
+            assert_eq!(func.blocks[0].insts, before);
+            assert_eq!(func.vregs.count(), 5);
+            assert_eq!(func.spill_descs.len(), 5);
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn selected_load_of_a_frame_slot_does_not_read_sim_state() {
+    let mut func = selected_load_pair(128, 64, |_| None);
+    func.frame_window = Some(crate::native::function_unit::FrameWindow {
+        base: 128,
+        size: 64,
+    });
+    func.blocks[0].insts.insert(
+        5,
+        MInst::Store {
+            base: BaseReg::SimState,
+            offset: 8,
+            src: VReg(4),
+            size: OpSize::S8,
+        },
+    );
+    let before = run_frame_load(func.clone(), 0);
+    assert_eq!(before, 0x7a);
+    sink_selected_indexed_loads(&mut func);
+    assert_eq!(run_frame_load(func, 0), before);
+}
+
+#[test]
 fn selected_indexed_load_sinking_rejects_unrepresentable_delta_atomically() {
     let mut func = selected_load_pair(i32::MIN, 0, |_| None);
     assert_eq!(func.verify_result(), Ok(()));
