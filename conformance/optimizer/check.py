@@ -11,6 +11,7 @@ from graphlib import TopologicalSorter
 from pathlib import Path
 
 from project_rules import from_source, project
+from store_rules import overlap_predicate, state_reads_name
 from typed_rules import body, compile_mir
 import forwarding_rules
 
@@ -47,9 +48,11 @@ MODULES = {
         "sccp_truth", "sccp_cancel", "sccp_entry", "sccp_imm", "sccp_unary", "sccp_binary", "sccp_jump",
         "positive_one", "proves_equality", "same_width", "edge_dominates", "algebraic_id", "self_id",
         "neutral_id", "unshift_id", "keep_and", "known_self", "self_cmp", "controls_iff", "zero_product",
-        "armKeep_eq", "x86Candidate_eq", "x86Keep_eq", "phi_policy", "mark_policy", "sirKeep_eq", "seedParams_eq",
-        "dropBlock_eq", "forward_planes", "previous_store", "covers_load", "or_alias", "interp_and",
-        "reduce_logic", "arm_and_mask", "x86_and_mask",
+        "armKeep_eq", "x86Candidate_eq", "x86Keep_eq", "phi_policy", "mark_policy", "sirKeep_eq",
+        "seedParams_eq", "dropBlock_eq", "forward_planes", "previous_store", "covers_load", "or_alias",
+        "interp_and", "reduce_logic", "arm_and_mask", "x86_and_mask", "next_id", "retry_id", "concat_source",
+        "alias_eq", "seal_eq", "coalescible_eq", "barrier_eq", "access_overlaps", "store_reads",
+        "store_keep",
     ],
     "SirEquivalence": [
         "projected_parity", "valid_optimize", "bypass_empty_jump", "optimizer_correct", "divergence",
@@ -91,6 +94,21 @@ MODULES = {
         "cancel", "idempotent", "zero_lhs", "zero_rhs", "one_lhs", "one_rhs", "ones_lhs", "ones_rhs",
         "mul_lhs", "mul_rhs", "and_lhs", "and_rhs", "cast_low", "cast_clear", "low",
     ],
+    "SirVisibility": [
+        "hole", "successor", "reachable", "fresh", "correct", "overflow", "trans", "cons", "append",
+        "lower_eq", "valid", "store_events", "append", "observes", "execute_same", "stores_commute",
+        "no_read", "shape", "write_eq", "store_eq",
+    ],
+    "SirSchedule": [
+        "write_commute", "assigns", "assign_store", "commute", "exchange", "ready", "correct", "ordered",
+        "sound", "probe_eq", "limits", "records", "complete", "rows_unique", "available_fresh", "before",
+        "ssa", "can_exchange", "pull", "all_orders",
+    ],
+    "SirCoalesce": [
+        "narrow_eq", "low_bit", "cat_bit", "merged_cons", "width", "join", "store_run", "low_same",
+        "prepare", "emit", "ready_inputs", "fuse", "decoded", "ordered_stores", "pack_ok", "gather_ok",
+        "attempt_ok", "sound", "widened_capture", "moved_after_error",
+    ],
     "SvLowerNBA": [
         "normalize_sound", "view_memory", "source_to_optimized", "shared_z_observable", "capture_sound",
         "publish_sound", "slot_sound", "valid_program", "optimized_slot",
@@ -99,6 +117,11 @@ MODULES = {
 ALLOWED = {"propext", "Classical.choice", "Quot.sound"}
 
 # These edits must reach Lean successfully and fail a correspondence proof.
+FAILURE_EDGE = (
+    r"(::may_fail\(copy _\d+\)[^;]+;\s*}\s*bb\d+: \{\s*"
+    r"switchInt\(move _\d+\) -> \[0: )(bb\d+)(, otherwise: )(bb\d+)",
+    r"\g<1>\4\3\2",
+)
 SCCP = "celox-sir-opt/src/optimizer/passes/control_flow/pass_control_flow_simplify.rs"
 MUTATIONS = [
     (
@@ -109,6 +132,18 @@ MUTATIONS = [
         "remove_dead_definitions",
         "<celox_sir::BlockId as PartialEq>::eq",
         "<celox_sir::BlockId as PartialEq>::ne",
+    ),
+    (
+        "next_id", "celox-sir-opt/src/optimizer/passes/analysis/shared.rs",
+        "*counter = counter.wrapping_add(1);", "*counter = counter.wrapping_add(2);",
+        "shared::next_register_id", "const 1_usize", "const 2_usize",
+    ),
+    (
+        "retry_id", "celox-sir-opt/src/optimizer/passes/analysis/shared.rs",
+        "if !register_map.contains_key(&candidate)", "if register_map.contains_key(&candidate)",
+        "shared::next_register_id",
+        r"switchInt\(move (_\d+)\) -> \[0: (bb\d+), otherwise: (bb\d+)\];",
+        r"switchInt(move \1) -> [0: \3, otherwise: \2];",
     ),
     (
         "known_self", SCCP, "if reg_two_state(*lhs) && lhs == rhs",
@@ -282,6 +317,77 @@ MUTATIONS = [
         r"bb\d+: \{\s*switchInt[^{}]+\}\s*bb\d+: \{[^{}]+::insert\([^{}]+\}\s*"
         r"bb\d+: \{[^{}]+BooleanExpression::Same\(move [^{}]+\}\s*bb\d+: \{[^{}]+boolean_selection\()",
         r"\1ne",
+    ),
+    (
+        "concat_source",
+        "celox-sir-opt/src/optimizer/passes/memory/block_opt.rs",
+        "Slice(narrowed, source, 0, width)",
+        "Slice(narrowed, source, 1, width)",
+        "store_concat_source",
+        r"(::Slice\(copy _\d+, copy _1, const )0_usize",
+        r"\g<1>1_usize",
+    ),
+    (
+        "alias_eq",
+        "celox-sir-opt/src/optimizer/passes/memory/block_opt.rs",
+        "a.saturating_sub(b) < width_b",
+        "a.saturating_sub(b) <= width_b",
+        "ranges_alias",
+        r"Lt\(move (_\d+), copy _4\)",
+        r"Le(move \1, copy _4)",
+    ),
+    (
+        "coalescible_eq",
+        "celox-sir-opt/src/optimizer/passes/memory/block_opt.rs",
+        "width != 0 && triggers.is_empty()",
+        "width == 0 && triggers.is_empty()",
+        "coalescible_store",
+        "Ne\\(copy _1, const 0_usize\\)",
+        "Eq(copy _1, const 0_usize)",
+    ),
+    (
+        "barrier_eq",
+        "celox-sir-opt/src/optimizer/passes/memory/block_opt.rs",
+        "inst.is_observable() || inst.may_fail()",
+        "inst.is_observable() || !inst.may_fail()",
+        "block_opt::is_memory_barrier",
+        *FAILURE_EDGE,
+    ),
+    (
+        "seal_eq",
+        "celox-sir-opt/src/optimizer/passes/memory/pass_coalesce_stores.rs",
+        "inst.is_host_interaction() || inst.may_fail()",
+        "inst.is_host_interaction() || !inst.may_fail()",
+        "coalesce_block",
+        *FAILURE_EDGE,
+    ),
+    (
+        "access_overlaps",
+        "celox-sir/src/effects.rs",
+        "offset.saturating_sub(start) < width",
+        "offset.saturating_sub(start) <= width",
+        overlap_predicate,
+        r" = Lt\(move (_\d+), move (_\d+)\);\s*switchInt",
+        r" = Le(move \1, move \2); switchInt",
+    ),
+    (
+        "store_reads",
+        "celox-sir/src/effects.rs",
+        "let reads_old = if *width == 0",
+        "let reads_old = if *width != 0",
+        state_reads_name,
+        r"Eq\(move (_\d+), const 0_usize\)",
+        r"Ne(move \1, const 0_usize)",
+    ),
+    (
+        "store_keep",
+        "celox-sir-opt/src/optimizer/passes/memory/pass_dead_store_elimination.rs",
+        "&& triggers.is_empty()",
+        "&& !triggers.is_empty()",
+        "eliminate_dead_stores::{closure#10}",
+        r"(Vec::<celox_design::TriggerIdWithKind>::is_empty\(copy _\d+\)[^;]+;\s*}\s*bb\d+: \{\s*"
+        r"switchInt\(move _\d+\) -> \[0: )(bb\d+)(, otherwise: )(bb\d+)",
+        r"\g<1>\4\3\2",
     ),
     (
         "select_eq",
