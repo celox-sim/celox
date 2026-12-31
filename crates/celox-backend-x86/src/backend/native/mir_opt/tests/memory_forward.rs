@@ -1043,6 +1043,77 @@ fn memcopy_preserves_nonoverlapping_local_load_forwarding() {
 }
 
 #[test]
+fn flag_publication_observes_both_condition_and_target_memory() {
+    for (predicate, byte_len) in [
+        (
+            BranchPredicate::MemoryNonZero {
+                base: BaseReg::StackFrame,
+                offset: 8,
+                size: OpSize::S32,
+            },
+            4,
+        ),
+        (
+            BranchPredicate::MemoryRangeNonZero {
+                base: BaseReg::StackFrame,
+                offset: 8,
+                byte_len: 32,
+            },
+            32,
+        ),
+    ] {
+        for (base, offset, keep) in [
+            (BaseReg::StackFrame, 7, false),
+            (BaseReg::StackFrame, 8, true),
+            (BaseReg::StackFrame, 8 + byte_len - 1, true),
+            (BaseReg::StackFrame, 8 + byte_len, false),
+            (BaseReg::SimState, 0, true),
+        ] {
+            let store = |src| MInst::Store {
+                base,
+                offset,
+                src,
+                size: OpSize::S8,
+            };
+            let mut func = make_func(
+                vec![
+                    MInst::LoadImm {
+                        dst: VReg(0),
+                        value: 1,
+                    },
+                    store(VReg(0)),
+                    MInst::BranchlessFlagPublish {
+                        cond: None,
+                        predicate: Some(predicate),
+                        invert: false,
+                        scratch: VReg(1),
+                        targets: Box::new([(0, OpSize::S8)]),
+                    },
+                    MInst::LoadImm {
+                        dst: VReg(2),
+                        value: 0,
+                    },
+                    store(VReg(2)),
+                    MInst::Return,
+                ],
+                3,
+            );
+            func.verify();
+            eliminate_redundant_local_stores(&mut func);
+            func.verify();
+            assert_eq!(
+                func.blocks[0]
+                    .insts
+                    .iter()
+                    .any(|inst| matches!(inst, MInst::Store { src: VReg(0), .. })),
+                keep,
+                "{predicate:?} {base:?} {offset}",
+            );
+        }
+    }
+}
+
+#[test]
 fn memcopy_source_read_keeps_preceding_store_live() {
     let mut func = make_func(
         vec![
