@@ -101,7 +101,7 @@ with `dpi_libs = ["lib/model.so"]` at the root or in a target of
 name: the root's libraries, then the target's, then those of the command
 line. Building the library from C sources is left to the project's build;
 `svdpi.h` is not shipped with Celox. See
-[DPI-C imports](./systemverilog-reference#dpi-c-imports) for the supported
+[DPI-C imports](./systemverilog-dpi#signatures) for the supported
 argument types.
 
 ```sh
@@ -112,7 +112,7 @@ celox run tb.sv --top tb --dpi-lib model.so
 `--coverage-report FILE` writes the coverage of the design's covergroups
 (IEEE 1800-2023 clause 19) to `FILE` as JSON once a SystemVerilog run ends,
 after its output: the report of `Simulation::coverage()`, with camelCase
-field names (see [Coverage](./systemverilog-reference#coverage)). A run that
+field names (see [Coverage](./systemverilog#coverage)). A run that
 started writes it however it ends: on completion or `$finish`, on an
 illegal bin hit or `$error`, on `$fatal`, at `--max-steps`, or when a CDSP
 client leaves. A run that does not start writes none: invalid arguments

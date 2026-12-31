@@ -55,6 +55,10 @@ export default defineConfig({
                       text: "対応範囲と逸脱事項",
                       link: "/ja/guide/systemverilog-reference",
                     },
+                    {
+                      text: "DPI-C",
+                      link: "/ja/guide/systemverilog-dpi",
+                    },
                   ],
                 },
                 { text: "Aplite", link: "/ja/guide/aplite" },
@@ -185,6 +189,10 @@ export default defineConfig({
                 {
                   text: "Conformance and Deviations",
                   link: "/guide/systemverilog-reference",
+                },
+                {
+                  text: "DPI-C",
+                  link: "/guide/systemverilog-dpi",
                 },
               ],
             },

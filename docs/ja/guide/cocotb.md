@@ -87,7 +87,7 @@ DPI-C で C 関数を import する SystemVerilog 設計では、関数を提供
 ライブラリにリンクします。順序はルート、ターゲット、コマンドラインです。
 C ソースからのライブラリのビルドはプロジェクト側で行います（`svdpi.h`は Celox に
 含まれません）。対応する引数型は
-[DPI-C imports](./systemverilog-reference#dpi-c-imports)を参照してください。
+[DPI-C imports](./systemverilog-dpi#signatures)を参照してください。
 
 ```sh
 cc -shared -fPIC -o model.so model.c
@@ -97,7 +97,7 @@ celox run tb.sv --top tb --dpi-lib model.so
 `--coverage-report FILE` は、SystemVerilog の実行が終わったとき、その出力の後で、
 設計の covergroup のカバレッジ（IEEE 1800-2023 19 節）を JSON として `FILE` に
 書き出します。内容は `Simulation::coverage()` のレポートで、フィールド名は camelCase です
-（[カバレッジ](./systemverilog-reference#coverage)を参照）。開始した実行は、終わり方に
+（[カバレッジ](./systemverilog#coverage)を参照）。開始した実行は、終わり方に
 かかわらず書き出します。完了や `$finish`、illegal ビンへのヒットや `$error`、`$fatal`、
 `--max-steps`、CDSP のクライアントの切断のいずれでもです。開始しなかった実行は
 書き出しません。不正な引数（ステータス 2）、コンパイルエラー、`--restore-checkpoint` で
