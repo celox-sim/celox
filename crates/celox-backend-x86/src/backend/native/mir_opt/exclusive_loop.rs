@@ -208,6 +208,11 @@ pub(super) fn run(func: &mut MFunction) {
         .map(|region| func.blocks[region.header].id)
         .collect::<HashSet<_>>();
     let zeros = known_bits::known_zeros(func);
+    let uses = count_uses(func);
+    apply(func, &headers, &zeros, &uses);
+}
+
+fn count_uses(func: &MFunction) -> Vec<usize> {
     let mut uses = vec![0usize; func.vregs.count() as usize];
     for block in &func.blocks {
         for phi in &block.phis {
@@ -221,6 +226,10 @@ pub(super) fn run(func: &mut MFunction) {
             }
         }
     }
+    uses
+}
+
+fn apply(func: &mut MFunction, headers: &HashSet<BlockId>, zeros: &[u64], uses: &[usize]) {
     let Some(mut next_id) = func
         .blocks
         .iter()
@@ -247,9 +256,21 @@ pub(super) fn run(func: &mut MFunction) {
         if true_bb == false_bb {
             continue;
         }
-        let Some(plan) = plan(block, cond, &uses) else {
+        let Some(plan) = plan(block, cond, uses) else {
             continue;
         };
+        // Reserve space for zero and each guard or predicate that needs
+        // its low bit isolated. Do this before taking the original body.
+        let needs_mask = |reg: VReg| zeros[reg.0 as usize] & !1 != !1;
+        let masks = plan
+            .guard
+            .into_iter()
+            .chain(plan.cases.iter().map(|case| case.predicate))
+            .filter(|&reg| needs_mask(reg))
+            .count();
+        if !has_vreg_capacity(&func.vregs, 1 + masks) {
+            continue;
+        }
         let count = plan.cases.len() as u32;
         let Some(end_id) = next_id.checked_add(count * 2 + 1) else {
             return;
@@ -279,7 +300,7 @@ pub(super) fn run(func: &mut MFunction) {
         if let Some(mut guard) = plan.guard {
             // Each equality masks its predicate to bit zero. The outer
             // bitwise guard also observes only that bit, not nonzero truth.
-            if zeros[guard.0 as usize] & !1 != !1 {
+            if needs_mask(guard) {
                 let normalized = func.vregs.alloc();
                 func.spill_descs.push(SpillDesc::transient());
                 header.push(MInst::AndImm32 {
@@ -316,7 +337,7 @@ pub(super) fn run(func: &mut MFunction) {
             for instruction in case.instructions {
                 body.push(original[instruction].clone());
             }
-            let predicate = if zeros[case.predicate.0 as usize] & !1 == !1 {
+            let predicate = if !needs_mask(case.predicate) {
                 case.predicate
             } else {
                 let normalized = func.vregs.alloc();
