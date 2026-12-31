@@ -364,6 +364,71 @@ fn folded_indexed_load_executes_the_original_address_and_keeps_its_alias_range()
     }
 }
 
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn indexed_load_keeps_the_base_selected_by_the_frame_window() {
+    use crate::native::function_unit::FrameWindow;
+
+    // The runtime operand cancels the addition. The static displacement
+    // alone can cross either edge of the window, in either direction.
+    for (offset, imm, scale) in [(64, 16, 4), (128, -8, 8), (191, 1, 1), (192, -1, 2)] {
+        let mut func = make_func(
+            vec![
+                MInst::Load {
+                    dst: VReg(0),
+                    base: BaseReg::SimState,
+                    offset: 0,
+                    size: OpSize::S64,
+                },
+                MInst::AddImm {
+                    dst: VReg(1),
+                    src: VReg(0),
+                    imm,
+                },
+                MInst::LoadIndexed {
+                    dst: VReg(2),
+                    base: BaseReg::SimState,
+                    offset,
+                    index: VReg(1),
+                    scale,
+                    size: OpSize::S8,
+                    alias_range: None,
+                },
+                MInst::Store {
+                    base: BaseReg::SimState,
+                    offset: 8,
+                    src: VReg(2),
+                    size: OpSize::S8,
+                },
+                MInst::Return,
+            ],
+            3,
+        );
+        let window = FrameWindow {
+            base: 128,
+            size: 64,
+        };
+        func.frame_window = Some(window);
+        let index = -i64::from(imm);
+        let before = run_frame_load(func.clone(), index);
+        fold_indexed_load_addresses(&mut func);
+        dead_code_eliminate(&mut func);
+        assert_eq!(
+            before,
+            if window.frame_offset(offset).is_some() {
+                0x7a
+            } else {
+                0x35
+            }
+        );
+        assert_eq!(
+            run_frame_load(func, index),
+            before,
+            "offset {offset}, imm {imm}, scale {scale}"
+        );
+    }
+}
+
 #[test]
 fn indexed_load_displacement_overflow_keeps_the_full_width_addition() {
     for (offset, displacement, scale) in [(i32::MAX, 1, 1), (i32::MIN, -1, 1), (0, i32::MAX, 8)] {
