@@ -10,6 +10,7 @@ use super::pass_manager::ExecutionUnitPass;
 use super::shared::def_reg;
 use crate::PassOptions;
 use crate::ir::*;
+use crate::optimizer::passes::analysis::exact_value::{evaluate, truncate};
 use crate::{HashMap, HashSet, OptimizationContext};
 use num_bigint::BigUint;
 use num_traits::{One, ToPrimitive, Zero};
@@ -744,64 +745,9 @@ fn exact_constant(
     defs: &HashMap<RegisterId, DefSite>,
     register: RegisterId,
 ) -> Option<BigUint> {
-    exact_constant_inner(eu, defs, register, &mut HashSet::default())
-}
-
-fn exact_constant_inner(
-    eu: &ExecutionUnit<RegionedAbsoluteAddr>,
-    defs: &HashMap<RegisterId, DefSite>,
-    register: RegisterId,
-    active: &mut HashSet<RegisterId>,
-) -> Option<BigUint> {
-    if !active.insert(register) {
-        return None;
-    }
-    let width = eu.register_map.get(&register)?.width();
-    let result = match defining_instruction(eu, defs, register)? {
-        SIRInstruction::Imm(_, value) if value.mask.is_zero() => {
-            Some(truncate(value.payload.clone(), width))
-        }
-        SIRInstruction::Unary(_, UnaryOp::Ident | UnaryOp::ToTwoState, source) => {
-            exact_constant_inner(eu, defs, *source, active).map(|value| truncate(value, width))
-        }
-        SIRInstruction::Binary(_, lhs, op, rhs) => {
-            let lhs = exact_constant_inner(eu, defs, *lhs, active)?;
-            let rhs = exact_constant_inner(eu, defs, *rhs, active)?;
-            let value = match op {
-                BinaryOp::Add => lhs + rhs,
-                BinaryOp::Sub => {
-                    let modulus = BigUint::one() << width;
-                    let lhs = truncate(lhs, width);
-                    let rhs = truncate(rhs, width);
-                    (lhs + &modulus - rhs) % modulus
-                }
-                BinaryOp::Mul => lhs * rhs,
-                BinaryOp::And => lhs & rhs,
-                BinaryOp::Or => lhs | rhs,
-                BinaryOp::Xor => lhs ^ rhs,
-                BinaryOp::Shl => lhs << rhs.to_usize()?,
-                BinaryOp::Shr => lhs >> rhs.to_usize()?,
-                _ => return None,
-            };
-            Some(truncate(value, width))
-        }
-        SIRInstruction::Slice(_, source, offset, slice_width) => {
-            let source = exact_constant_inner(eu, defs, *source, active)?;
-            Some(truncate(source >> offset, *slice_width))
-        }
-        SIRInstruction::Concat(_, parts) => {
-            let mut result = BigUint::zero();
-            for part in parts {
-                let part_width = eu.register_map.get(part)?.width();
-                result = (result << part_width)
-                    | truncate(exact_constant_inner(eu, defs, *part, active)?, part_width);
-            }
-            Some(truncate(result, width))
-        }
-        _ => None,
-    };
-    active.remove(&register);
-    result
+    evaluate(&eu.register_map, register, &mut HashMap::default(), |reg| {
+        defining_instruction(eu, defs, reg)
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1362,10 +1308,6 @@ fn terminator_uses(terminator: &SIRTerminator) -> Vec<RegisterId> {
 
 fn low_mask(width: usize) -> BigUint {
     (BigUint::one() << width) - BigUint::one()
-}
-
-fn truncate(value: BigUint, width: usize) -> BigUint {
-    value & low_mask(width)
 }
 
 fn fits_width(value: &BigUint, width: usize) -> bool {
