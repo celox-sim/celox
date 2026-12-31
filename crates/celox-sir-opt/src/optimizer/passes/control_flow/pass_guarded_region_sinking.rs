@@ -10,7 +10,7 @@
 use super::pass_manager::ExecutionUnitPass;
 use super::shared::{def_reg, normalize_branch_condition};
 use super::sir_analysis::{
-    UseSite, collect_uses, instruction_uses, known_two_state_registers, predicate_facts,
+    UseSite, collect_uses, instruction_uses, predicate_facts, proven_clear_registers,
 };
 use crate::PassOptions;
 use crate::ir::cfg::SirCfg;
@@ -46,9 +46,13 @@ pub(in crate::optimizer) fn recover_merged_effect_regions(
     if cfg!(debug_assertions) && eu.verify_result().is_err() {
         return;
     }
-    let allowed = four_state.then(|| known_two_state_registers(eu));
+    let options = PassOptions {
+        four_state,
+        ..Default::default()
+    };
+    let allowed = proven_clear_registers(eu, &options);
     form_coupled_store_regions_with_filter(eu, allowed.as_ref());
-    let allowed = four_state.then(|| known_two_state_registers(eu));
+    let allowed = proven_clear_registers(eu, &options);
     form_same_predicate_regions_with_filter(eu, allowed.as_ref());
     if !four_state {
         super::loop_reduction_guard::run(eu);
@@ -180,16 +184,25 @@ fn conditional_source_conditions(
     allowed_conditions: Option<&HashSet<RegisterId>>,
 ) -> Vec<RegisterId> {
     match *inst {
-        SIRInstruction::Mux(_, condition, _, _)
-            if allowed_conditions.is_none_or(|allowed| allowed.contains(&condition)) =>
+        // Specialization substitutes the chosen arm directly into its users.
+        // A later extension observes the Mux result's signedness, even when
+        // the arms have the required bit width.
+        SIRInstruction::Mux(dst, condition, yes, no)
+            if allowed_conditions.is_none_or(|allowed| allowed.contains(&condition))
+                && eu.register_map.get(&dst) == eu.register_map.get(&yes)
+                && eu.register_map.get(&dst) == eu.register_map.get(&no) =>
         {
             vec![condition]
         }
         SIRInstruction::Binary(dst, lhs, BinaryOp::And | BinaryOp::LogicAnd, rhs)
-            if allowed_conditions.is_none()
+            // An AND also turns a selected Z payload into X. Both inputs
+            // must be clear before the selected arm can reuse its operand.
+            if allowed_conditions.is_none_or(|clear| clear.contains(&lhs) && clear.contains(&rhs))
                 && eu.register_map.get(&dst).map(RegisterType::width) == Some(1)
-                && eu.register_map.get(&lhs).map(RegisterType::width) == Some(1)
-                && eu.register_map.get(&rhs).map(RegisterType::width) == Some(1) =>
+                // Both operands can be selected, and all gates sharing a
+                // predicate reuse the same zero on the false edge.
+                && eu.register_map.get(&dst) == eu.register_map.get(&lhs)
+                && eu.register_map.get(&dst) == eu.register_map.get(&rhs) =>
         {
             if lhs == rhs {
                 vec![lhs]
@@ -205,7 +218,6 @@ fn conditional_source(
     eu: &ExecutionUnit<RegionedAbsoluteAddr>,
     inst: &SIRInstruction<RegionedAbsoluteAddr>,
     condition: RegisterId,
-    allow_gated_and: bool,
 ) -> Option<ConditionalSource> {
     match *inst {
         SIRInstruction::Mux(dst, actual, true_value, false_value) if actual == condition => {
@@ -217,8 +229,7 @@ fn conditional_source(
             })
         }
         SIRInstruction::Binary(dst, lhs, BinaryOp::And | BinaryOp::LogicAnd, rhs)
-            if allow_gated_and
-                && eu.register_map.get(&dst).map(RegisterType::width) == Some(1)
+            if eu.register_map.get(&dst).map(RegisterType::width) == Some(1)
                 && eu.register_map.get(&lhs).map(RegisterType::width) == Some(1)
                 && eu.register_map.get(&rhs).map(RegisterType::width) == Some(1) =>
         {
@@ -253,7 +264,8 @@ impl ExecutionUnitPass for GuardedRegionSinkingPass {
         if cfg!(debug_assertions) && eu.verify_result().is_err() {
             return;
         }
-        // In four-state mode, a Mux with an X/Z condition bitwise-merges its
+        // Caller arguments and wide loads can carry masks in either mode.
+        // A Mux with an X/Z condition bitwise-merges its
         // arms while control flow selects one edge. Restrict Mux-to-Branch
         // conversions to conditions statically proven to have an all-zero mask
         // (e.g. `ToTwoState` from procedural `if`, `EqCase`/`NeCase` from `case`).
@@ -273,7 +285,7 @@ impl ExecutionUnitPass for GuardedRegionSinkingPass {
         // lowering fragments the producer DAG with internal value diamonds.
         // This is especially important for RTL blocks which assign `result`
         // and `flags` under the same priority if/else chain.
-        let allowed = four_state.then(|| known_two_state_registers(eu));
+        let allowed = proven_clear_registers(eu, options);
         form_coupled_store_regions_with_filter(eu, allowed.as_ref());
         verify_stage(eu, "coupled stores");
 
@@ -282,7 +294,7 @@ impl ExecutionUnitPass for GuardedRegionSinkingPass {
         // CFG and applies at most one best region per input block. Generated
         // blocks are not candidates in this run, so termination needs neither
         // an iteration limit nor a function-size budget.
-        let allowed = four_state.then(|| known_two_state_registers(eu));
+        let allowed = proven_clear_registers(eu, options);
         form_same_predicate_regions_with_filter(eu, allowed.as_ref());
         verify_stage(eu, "same-predicate regions");
 
@@ -302,7 +314,7 @@ impl ExecutionUnitPass for GuardedRegionSinkingPass {
             return;
         };
         let uses = collect_uses(eu);
-        let allowed = four_state.then(|| known_two_state_registers(eu));
+        let allowed = proven_clear_registers(eu, options);
         let mut block_ids = eu.blocks.keys().copied().collect::<Vec<_>>();
         block_ids.sort_unstable_by_key(|id| id.0);
 
@@ -358,7 +370,7 @@ impl ExecutionUnitPass for GuardedRegionSinkingPass {
                 verify_stage(eu, "prefix phi stores");
                 merge_single_predecessor_jump_blocks(eu);
                 verify_stage(eu, "single-predecessor merge");
-                let allowed = four_state.then(|| known_two_state_registers(eu));
+                let allowed = proven_clear_registers(eu, options);
                 form_coupled_store_regions_with_filter(eu, allowed.as_ref());
                 verify_stage(eu, "post-merge coupled stores");
                 sink_deferred_value_regions(eu);
