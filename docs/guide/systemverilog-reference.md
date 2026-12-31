@@ -144,7 +144,7 @@ A bind directive binds once however many instances of the module holding it the 
 | **Fixed-size array members** | Arrays of unpacked tagged unions or class handles. Arrays of unpacked structs that contain dynamic containers or class handles. Initializers on the array member itself. Structs with array members on ports or as function results. Passing such structs by reference, except when all array members are arrays of unpacked structs. |
 | **Dynamic container members (7.2.1)** | Declared initial values on container members; fixed-size arrays of dynamic containers (`int a[2][$]`); `%p` of a struct with a container member; fixed-size arrays of such structs; mutating a container member of a struct stored inside another container (`q[i].m.push_back(x)`, `q[i].m[j] = x`, `q[i].m = x` — read-only there) |
 | **Fixed-size arrays of structs** | Ports connected to expressions, slices or dynamically sized arrays. Arrays on `ref` and `inout` ports. Arrays of structs with dynamic containers or class handles |
-| **Member initial values (7.2.2)** | Typedef member initializers that depend on a real parameter. Initializers on enum, array, container or other nonnumeric members. Whole nested-struct member initializers. Scalar struct ports and mailbox elements with member initializers. |
+| **Member initial values (7.2.2)** | Typedef member initializers that depend on a real parameter. Initializers on enum, array, container or other nonnumeric members. Whole nested-struct member initializers. Scalar struct ports with member initializers. |
 
 ### Procedural `force`/`release` and `assign`/`deassign` {#procedural-force-and-assign}
 
@@ -222,7 +222,11 @@ processes and events.
 IEEE 1800-2023 requires a singular message expression (6.4, 15.4.3–15.4.8).
 For example, `m.get(q[i])` can write one element of an integer queue.
 An entire unpacked array, structure or union is an aggregate.
-As an extension, Celox accepts unpacked structures that it can store as queue elements.
+A call such as `m.put(packet.id)` can send an integer member even if
+the member has a declared initial value.
+
+As an extension, Celox accepts some whole unpacked structures as messages.
+The extension excludes structures with member initializers.
 
 ### Classes {#classes}
 
@@ -335,7 +339,6 @@ Runtime I/O (`$fopen`, file `$display`/`$write`, `$system`, plusargs, `$sformatf
   - Wildcard imports (26.3): a module, interface, program, or package scope, a generate block, and a procedural block each bind a name once for their whole body (`export p::x;` binds it in the package), not per reference. References covered by one binding that denote different declarations at their positions are rejected ([#4646](https://github.com/celox-sim/celox/issues/4646)); a name that an earlier reference imported through a wildcard import stays bound to that declaration after a later wildcard import that also declares it, as the standard specifies.
 - **Types and expressions:**
   - Constant out-of-range part-selects of structure members, and continuous assignments to out-of-range part-selects of array elements or inner packed dimensions ([#88](https://github.com/celox-sim/celox/issues/88)).
-  - Reduction operators in parameter expressions ([#456](https://github.com/celox-sim/celox/issues/456)).
   - With an input port `data_in`, Celox accepts `var type(data_in) copy;` in an `initial` block but rejects it at module scope (6.23). In a generate block, Celox rejects `var type(word) copy;` when `word` is a variable declared earlier in that block.
   - `$typename` <a id="type-names"></a> (20.6.1): rejects types without one exact spelling instead of inventing system-generated names — anonymous enumerations, structs, and unions, soft and tagged unions, unpacked structures with unpacked array members, packed arrays of enumerations or of signed typedefs, classes with non-integral value parameters, and operands other than names, data types and calls with a declared result type (such as `$typename(a + b)`). Virtual interface types (unspecified in 20.6.1) are written as declared (`virtual bus_if`, `virtual bus_if.mp`, `virtual bus_if#(8, 4)`).
   - Unpacked array parameters hold their value from simulation start. In constant expressions, element selects support 1D arrays of packed integral values, including X/Z bits. Their packed dimensions can be selected unless the element is a packed array of a signed named type. Whole unpacked arrays cannot be used as constants.
@@ -343,7 +346,6 @@ Runtime I/O (`$fopen`, file `$display`/`$write`, `$system`, plusargs, `$sformatf
   - Package and `$unit` timed tasks with `static` arguments.
   - Loops: procedural loops unroll at most 10,000 iterations; combinational loops with a run-time trip count must be counted `for` loops; loop-generate constructs within one module are rejected past 1,000,000 iterations in all; recursive constant-function expansion in generate constructs is rejected.
   - Named subroutine arguments: calls whose selection indices have procedural effects, and method defaults using the receiver in an `always_comb` or `assign` call when the receiver or an earlier argument reading the object has effects.
-  - `%m` (21.2.1.5) in a subroutine that runs in another instance's code (a hierarchical call, a call through a virtual interface or an interface port, an override of a class of a module) names the subroutine's own instance, except in two shapes where it names the calling instance: a subroutine imported through a port of an interface without data members, and an override of a class of a module that reads no item of the module ([#4642](https://github.com/celox-sim/celox/issues/4642)).
 
 ## Intentional deviations {#intentional-deviations}
 
@@ -414,13 +416,6 @@ These accepted IEEE 1800-2023 constructs deliberately behave differently from th
     step it is constructed in only if its sampler runs after the
     construction: one that an `always @(posedge clk)` constructs is first
     sampled at the next edge.
-  - When a virtual interface property that the event of an embedded
-    covergroup reads (`@(posedge vif.clk)`) is assigned another interface
-    instance, the wait that is armed already fires once more at the next
-    edge of the old clock; the later ones are on the new one (9.4.2 waits on
-    the new one at once). A task of the class that waits on the same event
-    control does the same
-    ([#4791](https://github.com/celox-sim/celox/issues/4791)); a virtual interface variable of a module is followed at once.
   - When a handle property whose named event the event names (`@(h.e)`)
     is assigned another object, the wait that is armed stays on the event
     of the object it was armed on, as a process of the source waiting on
