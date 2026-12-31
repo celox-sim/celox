@@ -71,7 +71,7 @@ def step (op : Op width Other) (s : State width PC World) :
       (none, write next s dst (castWord (width dst) (signed src) (s.regs src)))
   | .other op => other op s
 
-private theorem cast_same {w d : Nat} (h : w = d) (sign : Bool) (x : Word w) :
+theorem cast_same {w d : Nat} (h : w = d) (sign : Bool) (x : Word w) :
     castWord d sign x = (h ▸ x : Word d) := by
   subst d
   simp [castWord]

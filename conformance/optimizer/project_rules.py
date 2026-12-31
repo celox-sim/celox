@@ -1,18 +1,18 @@
 """Emit Lean obligations and cross-check the typed projection against Rust source.
 
-Assume valid, rustfmt-formatted Rust and the opcode and field types modeled in
-Lean. Check the entire AArch64 identity loop. On x86 project only the immediate
-identities and their move materialization. For SIR project the first Mux case
-when SCCP reaches it and the final guards on matched extraction and XOR
-expressions. Other alternatives and analysis are outside the proof.
+The readers support selected, rustfmt-formatted patterns in the pinned
+toolchain. Each module defines its own projection boundary. See README.md
+for the assumptions that connect the resulting terms to execution.
 """
 
 import re
+from functools import lru_cache
 from pathlib import Path
 
 import typed_rules
 
 
+@lru_cache(maxsize=2048)
 def _one(pattern, text):
     matches = re.findall(pattern, text, re.VERBOSE)
     if len(matches) != 1:
@@ -20,10 +20,15 @@ def _one(pattern, text):
     return matches[0]
 
 
-def _function(path, name):
-    text = _one(rf"(?ms)^(?:pub\(super\)\s+)?fn\s+{name}\(.*?^\}}", path.read_text())
+def _function(path, name, *, numeric_division=False, divisors=(), messages=()):
+    text = _one(rf"(?ms)^(?:pub\((?:crate|super|in\s+crate::optimizer)\)\s+)?fn\s+{name}(?:<[^(){{}}]*>)?\(.*?^\}}", path.read_text())
     text = re.sub(r"//[^\n]*", "", text)
-    if re.search(r"""["'/]""", text) or text.count("{") != text.count("}"):
+    check = re.sub(r"/\s*(?=\d)", "", text) if numeric_division else text
+    for divisor in divisors:
+        check = re.sub(r"/=?\s*(?=" + re.escape(divisor) + r"\b)", "", check)
+    for message in messages:
+        check = check.replace(f'"{message}"', "")
+    if re.search(r"""["'/]""", check) or text.count("{") != text.count("}"):
         raise ValueError(f"unsupported Rust syntax in {name}")
     return re.sub(r"\s+", "", text)
 
@@ -102,6 +107,50 @@ theorem {target}_eq : {target}Rules = fold .{target} := by
   cases e <;> simp [{target}Rules, fold]
 
 #print axioms {target}_eq
+"""
+
+
+def _equal_selects(path):
+    body = _function(path, "simplify_equal_value_selects")
+    patterns, left, cmp, right, dst, src = _one(
+        r"^fn simplify_equal_value_selects\(func:&mutMFunction\)\{"
+        r"for block in &mut func\.blocks \{ for inst in &mut block\.insts \{"
+        r"let replacement=match inst\{(.+)if (\w+) (==|!=) (\w+) =>"
+        r"Some\(MInst::Mov\{dst:\*(\w+),src:\*(\w+),\}\),_=>None,\};"
+        r"ifletSome\(replacement\)=replacement\{\*inst=replacement;\}\}\}\}$",
+        body,
+    )
+    for pattern in patterns.split("|"):
+        tag = _one(r"^MInst::(\w+)\{dst,true_val,false_val,\.\.\}$", pattern)
+        yield tag, left, cmp, right, dst, src
+
+
+def _emit_selects(rules):
+    names = {"true_val": "yes", "false_val": "no", "dst": "d"}
+    cases = []
+    tags = []
+    for tag, left, cmp, right, dst, src in sorted(rules):
+        tags.append(tag)
+        op = {"==": "=", "!=": "≠"}[cmp]
+        cases.append(
+            f"  | .{tag} => if {names[left]} {op} {names[right]} "
+            f"then some ({names[dst]}, {names[src]}) else none"
+        )
+    if tags != ["CmpImmSelect", "CmpSelect", "GuardedCmpSelect", "Select"]:
+        raise ValueError("expected all four select variants exactly once")
+    arms = "\n".join(cases)
+    return f"""
+inductive SelectKind where
+  | Select | CmpSelect | CmpImmSelect | GuardedCmpSelect
+
+def selectRule (d yes no : Reg) : SelectKind → Option (Reg × Reg)
+{arms}
+
+theorem select_eq (k : SelectKind) (d yes no : Reg) :
+    selectRule d yes no k = if yes = no then some (d, yes) else none := by
+  cases k <;> rfl
+
+#print axioms select_eq
 """
 
 
@@ -212,30 +261,46 @@ end Optimizer
 """
 
 
-def from_source(root: Path) -> str:
+ARM = "celox-backend-arm64"
+X86 = "celox-backend-x86"
+SIR = "celox-sir-opt"
+
+
+PROJECTED_IMPORTS = ("MirIdentity", "SirPipeline")
+
+
+def _parts(root, mir=None):
+    """Each projection has a source reader, a MIR reader and one Lean emitter.
+
+    A reader with inputs from more than one crate receives the full set of
+    dumps. Keep the rule order the same for the two independent readers.
+    """
     crates = root / "crates"
-    arm = crates / "celox-backend-arm64/src/mir_opt.rs"
-    x86 = crates / "celox-backend-x86/src/backend/native/mir_opt/algebraic.rs"
-    sir = crates / "celox-sir-opt/src/optimizer/passes/control_flow/pass_control_flow_simplify.rs"
-    return emit(_arm64(arm), _x86(x86), _sir(sir), _guards(sir.parent.parent / "dataflow"))
+    arm = crates / ARM / "src/mir_opt.rs"
+    x86 = crates / X86 / "src/backend/native/mir_opt.rs"
+    passes = crates / SIR / "src/optimizer/passes"
+    sir = passes / "control_flow/pass_control_flow_simplify.rs"
+
+    yield "".join(f"import {m}\n" for m in PROJECTED_IMPORTS) + "\nnamespace Optimizer.Mir\n"
+    if mir is None:
+        yield _mir("arm64", _arm64(arm))
+        yield _mir("x86", _x86(x86.with_suffix("") / "algebraic.rs"))
+        yield _emit_selects(_equal_selects(x86))
+        yield "end Optimizer.Mir\n"
+        yield _emit_mux(*_sir(sir))
+        yield _emit_guards(*_guards(passes / "dataflow"))
+    else:
+        yield _mir("arm64", typed_rules.identities(mir[ARM], x86=False))
+        yield _mir("x86", typed_rules.identities(mir[X86], x86=True))
+        yield _emit_selects(typed_rules.equal_selects(mir[X86]))
+        yield "end Optimizer.Mir\n"
+        yield _emit_mux(*typed_rules.mux(mir[SIR]))
+        yield _emit_guards(*typed_rules.extract(mir[SIR]), *typed_rules.parity(mir[SIR]))
+
+
+def from_source(root: Path) -> str:
+    return "".join(_parts(root))
 
 
 def project(mir):
-    sir = mir["celox-sir-opt"]
-    return emit(
-        typed_rules.identities(mir["celox-backend-arm64"], x86=False),
-        typed_rules.identities(mir["celox-backend-x86"], x86=True),
-        typed_rules.mux(sir),
-        typed_rules.extract(sir) + typed_rules.parity(sir),
-    )
-
-
-def emit(arm, x86, mux, guards):
-    return (
-        "import MirIdentity\nimport SirPipeline\n\nnamespace Optimizer.Mir\n"
-        + _mir("arm64", arm)
-        + _mir("x86", x86)
-        + "end Optimizer.Mir\n"
-        + _emit_mux(*mux)
-        + _emit_guards(*guards)
-    )
+    return "".join(_parts(Path(), mir))

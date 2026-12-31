@@ -57,7 +57,7 @@ theorem canonical_sound (x : Word w) :
     preceding canonicalization before comparing with the language. -/
 theorem immediate_sound (width : Nat → Nat) (s : Frame width) (signed : Nat → Bool)
     (dst : Nat) (v : Vec (width dst)) :
-    decode ((execute false signed (.imm dst (canonical (encode v))) s).2.regs dst) =
+    decode ((execute false signed (.imm dst (canonical (encode v))) s).2.1.regs dst) =
       toTwo v := by
   have h := canonical_sound (encode v)
   rw [decode_encode] at h

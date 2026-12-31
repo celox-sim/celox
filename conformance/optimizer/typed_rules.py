@@ -8,11 +8,12 @@ and return conventions. Cleanup edges are outside the normal-return model.
 
 import re
 import subprocess
+from functools import lru_cache
 
 
 def compile_mir(root, out):
     result = {}
-    for crate in ("celox-backend-arm64", "celox-backend-x86", "celox-sir-opt"):
+    for crate in ("celox-backend-arm64", "celox-backend-x86", "celox-sir-opt", "celox-sir", "celox-design"):
         path = out / f"{crate}.mir"
         subprocess.run(
             ["cargo", "rustc", "--locked", "-p", crate, "--lib", "--", f"--emit=mir={path}"],
@@ -30,25 +31,79 @@ def unique(items, description):
     return items[0]
 
 
+# Retain all five original dumps while alternating mutants across crates.
+@lru_cache(maxsize=7)
+def headers(text):
+    # Index each compiler dump once. Keep every occurrence so ambiguity
+    # still fails closed, including in a mutated copy of a crate.
+    result = {}
+    # A literal newline prefix lets the regexp engine skip entire bodies.
+    header = r"(?:fn [^(\n]+\(|const [^ \n]+:)"
+    if first := re.match(header, text):
+        result[first[0]] = [0]
+    for hit in re.finditer(r"\n" + header, text):
+        result.setdefault(hit[0][1:], []).append(hit.start() + 1)
+    return result
+
+
+def declaration(text, pattern, description):
+    """Capture one field from a top-level MIR declaration.
+
+    Start the search with a literal prefix. Anchoring the regex at ^ costs
+    a scan of a multi-megabyte dump for each declaration in every mutant.
+    Check the same line boundary on the few candidate matches instead.
+    """
+    return unique(
+        (m[1] for m in re.finditer(pattern, text, re.MULTILINE)
+         if m.start() == 0 or text[m.start() - 1] == "\n"),
+        description,
+    )
+
+
+def integer_constant(text, name, ty="usize"):
+    pattern = rf"const {re.escape(name)}: {ty} = const (\d+)_{ty};$"
+    return declaration(text, pattern, name)
+
+
 def body(text, name, *, const=False):
-    header = "const " + re.escape(name) + ":" if const else "fn " + re.escape(name) + r"\("
-    return unique(re.findall(rf"^{header}.*?^}}", text, re.MULTILINE | re.DOTALL), name)
+    header = "const " + name + ":" if const else "fn " + name + "("
+    start = unique(headers(text).get(header, ()), name)
+    end = text.find("\n}", start)
+    if end == -1:
+        raise ValueError(f"unterminated MIR body for {name}")
+    return _checked_body(text[start : end + 2], name)
+
+
+@lru_cache(maxsize=1024)
+def _checked_body(fn, name):
+    if re.search(r"^(?:fn |const )", fn[1:], re.MULTILINE):
+        raise ValueError(f"unterminated MIR body for {name}")
+    return fn
 
 
 def blocks(text, name, *, const=False):
-    fn = body(text, name, const=const)
-    return {
-        label: " ".join(code.split())
-        for label, code in re.findall(r"^    (bb\d+): \{\n(.*?)^    \}", fn, re.MULTILINE | re.DOTALL)
-    }
+    return _blocks(body(text, name, const=const), name).copy()
+
+
+@lru_cache(maxsize=1024)
+def _blocks(fn, name):
+    labels = re.findall(r"^    (bb\d+):", fn, re.MULTILINE)
+    pairs = re.findall(r"^    (bb\d+): \{\n(.*?)^    \}", fn, re.MULTILINE | re.DOTALL)
+    if not labels or len(labels) != len(set(labels)) or labels != [label for label, _ in pairs]:
+        raise ValueError(f"missing, malformed or duplicate basic block in {name}")
+    return {label: " ".join(code.split()) for label, code in pairs}
 
 
 def check_inputs(text, function, **bindings):
     # The parameters of the modeled guards are locals supplied by the
     # surrounding matcher. Check their names in the same function's debug map.
-    fn = body(text, function)
+    _check_inputs(body(text, function), function, **bindings)
+
+
+@lru_cache(maxsize=1024)
+def _check_inputs(fn, function, **bindings):
     for name, local in bindings.items():
-        if f"debug {name} => {local};" not in fn:
+        if not re.search(rf"^ +debug {re.escape(name)} => {re.escape(local)};$", fn, re.MULTILINE):
             raise ValueError(f"expected {name} at {local} in {function}")
 
 
@@ -56,8 +111,11 @@ def find(graph, marker):
     return unique((b for b in graph.values() if marker in b), f"block containing {marker}")
 
 
-def match(code, pattern, **bound):
-    """$ binds a local, @ a successor and % a word (opcode, literal or type)."""
+# Most local and edge bindings remain identical across mutants. Cache by
+# pattern and bindings, including all bound locals and successors. Match
+# against the actual block every time, even for a previously seen pattern.
+@lru_cache(maxsize=8192)
+def _compile(pattern, **bound):
     pieces = re.split(r"([$@%]\w+)", pattern)
     seen = set()
     regex = re.escape(pieces[0])
@@ -72,7 +130,12 @@ def match(code, pattern, **bound):
             regex += rf"(?P<{key}>{kind})"
             seen.add(key)
         regex += re.escape(suffix)
-    if result := re.fullmatch(regex, code):
+    return re.compile(regex)
+
+
+def match(code, pattern, **bound):
+    """$ binds a local, @ a successor and % a word (opcode, literal or type)."""
+    if result := _compile(pattern, **bound).fullmatch(code):
         return result.groupdict()
     raise ValueError(f"unsupported rustc MIR, expected {pattern}\nfound {code}")
 
@@ -498,3 +561,142 @@ def parity(text):
         COMPARISONS[compare["cmp"]],
         COMPARISONS[zero["cmp"].capitalize()],
     )
+
+
+def instruction_loop(graph, ty):
+    """Follow the complete mutable blocks/insts iterator nest. Return the
+    instruction discriminant, the continuation and the impossible edge."""
+    block = ty.removesuffix("MInst") + "MBlock"
+
+    def loop(start, prefix, kind, vector):
+        enter = match(
+            graph[start],
+            prefix + f"$vec = &mut {vector}; "
+            f"$iter = <&mut Vec<{kind}> as IntoIterator>::into_iter(move $vec)"
+            " -> [return: @setup, unwind continue];",
+        )
+        setup = match(graph[enter["setup"]], "$it = move $iter; goto -> @head;", iter=enter["iter"])
+        fetch = match(
+            graph[setup["head"]],
+            f"$ptr = &mut $it; $item = <std::slice::IterMut<'_, {kind}> as Iterator>::next(copy $ptr)"
+            " -> [return: @test, unwind continue];",
+            it=setup["it"],
+        )
+        branch = match(
+            graph[fetch["test"]],
+            "$disc = discriminant($item); switchInt(move $disc) -> [0: @end, 1: @each, otherwise: @bad];",
+            item=fetch["item"],
+        )
+        match(graph[branch["bad"]], "unreachable;")
+        return {**branch, "item": fetch["item"], "head": setup["head"]}
+
+    outer = loop("bb0", "", block, f"((*_1).1: std::vec::Vec<{block}>)")
+    match(graph[outer["end"]], "_0 = const (); return;")
+    inner = loop(
+        outer["each"],
+        f"$block = move (({outer['item']} as Some).0: &mut {block}); ",
+        ty,
+        f"((*$block).2: std::vec::Vec<{ty}>)",
+    )
+    if inner["end"] != outer["head"]:
+        raise ValueError("unsupported control flow after MIR instruction loop")
+    return inner
+
+
+def equal_selects(text):
+    g = blocks(text, "mir_opt::simplify_equal_value_selects")
+    ty = "native::mir::MInst"
+    reg = "native::mir::VReg"
+    loop = instruction_loop(g, ty)
+    switch, arms = dispatch(
+        g[loop["each"]],
+        f"$inst = move (($item as Some).0: &mut {ty}); $disc = discriminant((*$inst));",
+        item=loop["item"],
+    )
+    fallback = arms.pop()
+    default = match(g[fallback], f"$opt = Option::<{ty}>::None; goto -> @join;")
+    join = match(
+        g[default["join"]],
+        "$disc = discriminant($opt); switchInt(move $disc) -> [1: @some, 0: @next, otherwise: @bad];",
+        opt=default["opt"], next=loop["head"], bad=loop["bad"],
+    )
+    value = match(
+        g[join["some"]],
+        f"$val = move (($opt as Some).0: {ty}); drop((*$inst)) -> [return: @write, unwind: @cleanup];",
+        inst=switch["inst"], opt=default["opt"],
+    )
+    match(g[value["write"]], "(*$inst) = copy $val; goto -> @next;",
+          inst=switch["inst"], val=value["val"], next=loop["head"])
+
+    fields = {"Select": 2, "CmpSelect": 4, "CmpImmSelect": 4, "GuardedCmpSelect": 5}
+    for label in arms:
+        arm = match(
+            g[label],
+            "".join(
+                f"$r{i} = &mut (((*$inst) as %tag).%field{i}: {reg}); $p{i} = &$r{i}; "
+                for i in range(3)
+            )
+            + f"$a = copy $left; $b = copy $right; $test = <&mut {reg} as PartialEq>::%cmp"
+            "(move $a, move $b) -> [return: @test_bb, unwind continue];",
+            inst=switch["inst"],
+        )
+        tag = arm["tag"]
+        first = fields[tag]
+        if [int(arm[f"field{i}"]) for i in range(3)] != [0, first, first + 1]:
+            raise ValueError(f"unexpected {tag} field order")
+        branch = match(
+            g[arm["test_bb"]],
+            "switchInt(move $test) -> [0: @no, otherwise: @yes];",
+            test=arm["test"], no=fallback,
+        )
+        replace = match(
+            g[branch["yes"]],
+            f"$d = copy (*$dst); $s = copy (*$src); $v = {ty}::Mov {{ dst: move $d, src: move $s }}; "
+            f"$opt = Option::<{ty}>::Some(move $v); goto -> @join;",
+            **default,
+        )
+        names = ("dst", "true_val", "false_val")
+        inputs = {arm[f"p{i}"]: name for i, name in enumerate(names)}
+        outputs = {arm[f"r{i}"]: name for i, name in enumerate(names)}
+        yield (tag, inputs[arm["left"]], COMPARISONS[arm["cmp"].capitalize()], inputs[arm["right"]],
+               outputs[replace["dst"]], outputs[replace["src"]])
+
+
+class PathReader:
+    """Follow complete basic blocks and keep named bindings across edges.
+
+    A local or edge whose name starts with '_' is local to one block.
+    @_next selects the following label. Other edge names can be revisited
+    with at(), which checks all shared bindings on both sides of a join.
+    """
+
+    def __init__(self, graph):
+        self.graph = graph
+        self.bound = {}
+        self.label = "bb0"
+        self.seen = set()
+
+    def at(self, name):
+        self.label = self.bound[name]
+        return self
+
+    def block(self, pattern, **values):
+        self.seen.add(self.label)
+        if self.bound.keys() & values.keys():
+            raise ValueError("attempt to shadow a MIR binding")
+        row = match(self.graph[self.label], pattern, **self.bound, **values)
+        self.bound.update((k, v) for k, v in row.items() if not k.startswith("_"))
+        self.label = row.get("_next")
+        return self
+
+    def call(self, pattern, **values):
+        return self.block(pattern + " -> [return: @_next, unwind: @_cleanup];", **values)
+
+    def normal(self, pattern, **values):
+        return self.block(pattern + " -> [return: @_next, unwind continue];", **values)
+
+    def branch(self, no, yes="_next", prefix="", flag="flag"):
+        return self.block(prefix + f"switchInt(move ${flag}) -> [0: @{no}, otherwise: @{yes}];")
+
+    def option(self, key, no, yes="_next", bad="bad"):
+        return self.block(f"$_d = discriminant(${key}); switchInt(move $_d) -> [1: @{yes}, 0: @{no}, otherwise: @{bad}];")
