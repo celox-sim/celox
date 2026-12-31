@@ -60,7 +60,13 @@ fn float_operations_do_not_inherit_integer_algebraic_identities() {
                 rhs,
             );
             assert!(
-                algebraic_replacement(&instruction, &analysis, &types, four_state, None).is_none()
+                algebraic_replacement(
+                    &instruction,
+                    &analysis,
+                    &types,
+                    four_state.then_some(&HashSet::default())
+                )
+                .is_none()
             );
         }
     }
@@ -131,7 +137,7 @@ fn sccp_tracks_backedge_parameters_without_retaining_local_use_sets() {
     for four_state in [false, true] {
         let known_two_state =
             four_state.then(|| super::super::sir_analysis::known_two_state_registers(&eu));
-        let analysis = analyze(&eu, known_two_state.as_ref());
+        let analysis = analyze(&eu, known_two_state.as_ref(), four_state);
         assert_eq!(analysis.executable.len(), 3);
         for register in [RegisterId(1), previous, RegisterId(700)] {
             assert_eq!(
@@ -1098,15 +1104,7 @@ fn a_join_forms_its_correlated_facts_once_per_change() {
     let repeated = repeated_branch_predicates(&ladder.eu, &definitions, None);
     let edges = correlated_edges(&ladder.eu, &cfg);
     INTERSECTIONS.with(|count| count.set(0));
-    let facts = analyze_correlated_facts(
-        &ladder.eu,
-        &cfg,
-        &definitions,
-        &repeated,
-        &edges,
-        false,
-        None,
-    );
+    let facts = analyze_correlated_facts(&ladder.eu, &cfg, &definitions, &repeated, &edges, None);
     let intersections = INTERSECTIONS.with(|count| count.get());
     assert!(intersections <= 2 * arms, "{intersections} intersections");
     // The arms' facts know the selector; the final block's do not.
