@@ -94,7 +94,7 @@ struct Fixture {
     flag_b: RegisterId,
 }
 
-fn fixture(reordered_lanes: bool, writes_between: bool, writes_after: bool) -> Fixture {
+fn raw_fixture(reordered_lanes: bool, writes_between: bool, writes_after: bool) -> Fixture {
     let mut builder = Builder::new();
     let outer = builder.bit(LANES);
     let gate = builder.bit(LANES);
@@ -198,6 +198,17 @@ fn fixture(reordered_lanes: bool, writes_between: bool, writes_after: bool) -> F
     }
 }
 
+fn fixture(reordered_lanes: bool, writes_between: bool, writes_after: bool) -> Fixture {
+    let mut f = raw_fixture(reordered_lanes, writes_between, writes_after);
+    crate::optimizer::passes::differential_tests::normalize_entry_arguments(&mut f.eu);
+    let inputs = &f.eu.blocks[&f.eu.entry_block_id].params;
+    f.outer = inputs[0];
+    f.gate = inputs[1];
+    f.flag_a = inputs[2];
+    f.flag_b = inputs[3];
+    f
+}
+
 fn pass() -> MaskedArrayAnyPass {
     MaskedArrayAnyPass {
         unpacked_arrays: [(
@@ -272,6 +283,7 @@ fn execute(
                 SIRInstruction::Unary(destination, op, source) => {
                     let source = registers[source];
                     let value = match op {
+                        UnaryOp::ToTwoState => source,
                         UnaryOp::Or => u64::from(source != 0),
                         UnaryOp::CountTrailingZeros => source.trailing_zeros() as u64,
                         other => panic!("unsupported test unary operation {other:?}"),
@@ -547,4 +559,40 @@ fn write_after_reduction_does_not_constrain_load_placement() {
             )
         })
     }));
+}
+
+#[test]
+fn a_masked_flag_can_make_the_reduction_unknown() {
+    use crate::optimizer::passes::differential_tests::run_with_memory;
+    let mut eu = raw_fixture(false, false, false).eu;
+    let args = [
+        SIRValue::new(1u8),
+        SIRValue::new(0u8),
+        SIRValue::new_four_state(0u8, 1u8),
+        SIRValue::new(0u8),
+    ];
+    let expected = run_with_memory(&eu, &args, HashMap::default());
+    assert_eq!(expected[&output_address()].mask, 1u8.into());
+    pass().run(&mut eu, &PassOptions::default());
+    assert_eq!(run_with_memory(&eu, &args, HashMap::default()), expected);
+}
+
+#[test]
+fn reduction_after_truncation_cannot_observe_discarded_lanes() {
+    use crate::optimizer::passes::differential_tests::run_with_memory;
+    let mut eu = fixture(false, false, false).eu;
+    let active = eu.blocks[&BlockId(0)]
+        .instructions
+        .iter()
+        .find_map(|inst| match inst {
+            SIRInstruction::Unary(_, UnaryOp::Or, src) => Some(*src),
+            _ => None,
+        })
+        .unwrap();
+    eu.register_map.insert(active, unsigned_bit_type(1));
+    let args = [2u8, 0, 2, 0].map(SIRValue::new);
+    let expected = run_with_memory(&eu, &args, HashMap::default());
+    assert!(!expected.contains_key(&output_address()));
+    pass().run(&mut eu, &PassOptions::default());
+    assert_eq!(run_with_memory(&eu, &args, HashMap::default()), expected);
 }

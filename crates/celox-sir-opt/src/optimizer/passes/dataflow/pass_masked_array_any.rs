@@ -18,6 +18,7 @@
 use super::pass_manager::ExecutionUnitPass;
 use super::pass_vectorize_concat::remove_dead_definitions;
 use super::shared::{def_reg, next_register_id};
+use super::sir_analysis::proven_clear_registers;
 use crate::PassOptions;
 use crate::ir::*;
 use crate::{HashMap, HashSet, OptimizationContext};
@@ -153,6 +154,15 @@ impl ExecutionUnitPass for MaskedArrayAnyPass {
             }
         }
 
+        // The recovered search branches on the active lane mask and
+        // produces only 0 or 1. The eager reduction may instead return X.
+        // For this grammar the clear-mask analysis requires every input of
+        // the AND, OR, Concat and Eq chain to be known.
+        if !plans.is_empty()
+            && let Some(clear) = proven_clear_registers(eu, options)
+        {
+            plans.retain(|plan| clear.contains(&plan.result));
+        }
         if plans.is_empty() {
             return;
         }
@@ -217,7 +227,11 @@ impl Recognizer<'_> {
         body: RegisterId,
     ) -> Option<RewritePlan> {
         let width = unsigned_bit_width(self.eu, outer)?;
-        if width < 2 || unsigned_bit_width(self.eu, body)? != width {
+        // A narrowing AND discards lanes before the final reduction.
+        if width < 2
+            || unsigned_bit_width(self.eu, body)? != width
+            || register_width(self.eu, source)? != width
+        {
             return None;
         }
 
