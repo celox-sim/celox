@@ -631,6 +631,12 @@ fn fold_indexed_load_addresses(func: &mut MFunction) {
     }
 }
 
+/// Each successful allocation advances the dense ID counter by one.
+/// Reject an optional rewrite before its first allocation or CFG edit.
+fn has_vreg_capacity(vregs: &VRegAllocator, additional: usize) -> bool {
+    additional <= (u32::MAX - vregs.count()) as usize
+}
+
 /// Allocate an optional helper before changing a definition. Exhausting
 /// scalar IDs leaves the original instructions and spill table intact.
 fn try_alloc_helper(
