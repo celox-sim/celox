@@ -433,7 +433,9 @@ pub(super) fn lower_initial_processes(
             };
             ProcessSlots {
                 kind: process.kind(),
-                requires_timed_simulation: process.is_scheduled_edge() || process.is_final(),
+                requires_timed_simulation: process.is_scheduled_edge()
+                    || process.is_final()
+                    || process.arms_before_initial(),
                 const_delays: false,
                 program: None,
                 assertion: process.runs_assertion_actions(),

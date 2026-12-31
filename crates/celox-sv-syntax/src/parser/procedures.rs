@@ -264,6 +264,7 @@ impl Parser<'_> {
         let qualifier = if matches!(self.peek(), "unique" | "unique0" | "priority") {
             let text = self.peek().to_owned();
             self.at += 1;
+            while self.directive()? {}
             Some(text)
         } else {
             None
@@ -1216,6 +1217,13 @@ impl Parser<'_> {
                 Job::Parse => {
                     let header = self.statement_header()?;
                     let word = self.peek().to_owned();
+                    if let Some(qualifier) = &header.qualifier
+                        && !matches!(word.as_str(), "if" | "case" | "casex" | "casez")
+                    {
+                        return Err(self.error(format!(
+                            "`{qualifier}` qualifier is only allowed on `if`, `case`, `casex`, or `casez` statements (IEEE 1800-2023 12.4.2, 12.5.3)"
+                        )));
+                    }
                     match word.as_str() {
                         ";" => {
                             self.at += 1;

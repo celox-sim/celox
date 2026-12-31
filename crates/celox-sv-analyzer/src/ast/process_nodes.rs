@@ -217,6 +217,11 @@ impl InitialProcess {
         self.repeats
     }
 
+    /// See [`crate::ir::InitialProcess::arms_before_initial`].
+    pub fn arms_before_initial(&self) -> bool {
+        self.arms_before_initial
+    }
+
     pub fn body(&self) -> &[Stmt] {
         &self.body
     }

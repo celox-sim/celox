@@ -1126,7 +1126,8 @@ impl InterpBackend {
             schema.processes.push(ProcessSlots {
                 kind: p.kind,
                 requires_timed_simulation: p.frame.is_some()
-                    || p.kind == celox_design::ProcessKind::Final,
+                    || p.kind == celox_design::ProcessKind::Final
+                    || p.arms_before_initial,
                 const_delays: p.frame.is_none()
                     && !p.actions.iter().any(|a| {
                         matches!(
@@ -1235,7 +1236,8 @@ impl InterpBackend {
                             })
                         })
                         .collect(),
-                    starts_with_event_wait: matches!(p.actions.first(), Some(Action::Wait(_))),
+                    starts_with_event_wait: p.arms_before_initial
+                        || matches!(p.actions.first(), Some(Action::Wait(_))),
                     event_probes,
                 }
             }));

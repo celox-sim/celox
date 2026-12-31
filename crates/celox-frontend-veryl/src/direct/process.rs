@@ -381,6 +381,7 @@ impl Builder<'_> {
             },
             frame: None,
             repeats: false,
+            arms_before_initial: false,
             waits: Vec::new(),
         })
     }

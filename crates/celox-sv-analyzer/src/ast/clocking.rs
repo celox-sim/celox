@@ -337,11 +337,12 @@ fn block_name(declaration: &ClockingDeclaration) -> Option<String> {
         .then(|| "%default_clocking".to_owned())
 }
 
-/// The default is lexical. A reference and a default declaration select
-/// the same event (14.12).
-pub(super) fn default_event(tree: &AnalysisContext<'_>) -> Converted<String> {
-    let native = tree.declarations();
-    for item in crate::source_tree::unit_items(tree.root_unit()?, native) {
+/// The default clocking event declared directly in `unit`, if any.
+fn unit_default_event(
+    unit: &celox_sv_syntax::Unit,
+    native: &celox_sv_syntax::Declarations,
+) -> Option<String> {
+    for item in crate::source_tree::unit_items(unit, native) {
         if let celox_sv_syntax::BodyItemKind::Clocking(id) = native.body_item(item).kind {
             let declaration = native.clocking(id);
             if matches!(
@@ -349,9 +350,58 @@ pub(super) fn default_event(tree: &AnalysisContext<'_>) -> Converted<String> {
                 ClockingKind::Block { default: true } | ClockingKind::DefaultReference
             ) && let Some(name) = block_name(declaration)
             {
-                return Ok(name);
+                return Some(name);
             }
         }
+    }
+    None
+}
+
+/// The immediately enclosing module, interface, program or package containing `unit`.
+fn enclosing_unit<'a>(
+    native: &'a celox_sv_syntax::Declarations,
+    unit: &'a celox_sv_syntax::Unit,
+) -> Option<&'a celox_sv_syntax::Unit> {
+    native
+        .all_units()
+        .filter(|candidate| {
+            !std::ptr::eq(*candidate, unit)
+                && candidate.tokens.start <= unit.tokens.start
+                && unit.tokens.end <= candidate.tokens.end
+        })
+        .min_by_key(|candidate| candidate.tokens.end - candidate.tokens.start)
+}
+
+/// The default is lexical. A reference and a default declaration select
+/// the same event, and nested modules/interfaces/programs inherit their
+/// enclosing scope's default clocking declaration (14.12).
+pub(super) fn default_event(tree: &AnalysisContext<'_>) -> Converted<String> {
+    let native = tree.declarations();
+    let root = tree.root_unit()?;
+    if let Some(name) = unit_default_event(root, native) {
+        return Ok(name);
+    }
+    let mut current = root;
+    while let Some(parent) = enclosing_unit(native, current) {
+        if matches!(
+            parent.kind,
+            celox_sv_syntax::UnitKind::Module
+                | celox_sv_syntax::UnitKind::Interface
+                | celox_sv_syntax::UnitKind::Program
+        ) && let Some(event) = unit_default_event(parent, native)
+        {
+            let owner = instances::normalize_identifier(&parent.name.spelling);
+            let path = format!("{owner}.{event}");
+            if let Some(bound) = scope::imported(tree).interface_members.get(&path) {
+                return Ok(bound.clone());
+            }
+            return Err(AnalyzerError::HierarchicalReference {
+                path,
+                components: vec![owner, event],
+                interface: None,
+            });
+        }
+        current = parent;
     }
     Err(invalid(
         "a cycle delay requires a default clocking block (IEEE 1800-2023 14.11)",
@@ -536,19 +586,13 @@ pub(super) fn is_global_event(
 /// clocking block of the scope.
 pub(super) fn check_scope(tree: &AnalysisContext<'_>, id: ClockingId) -> Converted<()> {
     let native = tree.declarations();
-    let unit = tree.root_unit()?.body;
-    let declarations: Vec<&ClockingDeclaration> = native
-        .body_items
-        .iter()
-        .filter_map(|item| match item.kind {
-            celox_sv_syntax::BodyItemKind::Clocking(id)
-                if unit.start <= item.tokens.start && item.tokens.end <= unit.end =>
-            {
-                Some(native.clocking(id))
-            }
-            _ => None,
-        })
-        .collect();
+    let declarations: Vec<&ClockingDeclaration> =
+        crate::source_tree::unit_items(tree.root_unit()?, native)
+            .filter_map(|item| match native.body_item(item).kind {
+                celox_sv_syntax::BodyItemKind::Clocking(id) => Some(native.clocking(id)),
+                _ => None,
+            })
+            .collect();
     let count = |default: bool| {
         declarations
             .iter()

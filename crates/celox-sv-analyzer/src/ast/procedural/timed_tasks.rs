@@ -155,6 +155,7 @@ pub(in crate::ast) fn classify(
                     repeats: true,
                     assertion_clock_uses: AssertionClockUses::default(),
                     assertion_actions: false,
+                    arms_before_initial: false,
                     deadline: None,
                 });
                 continue;
@@ -222,6 +223,7 @@ pub(in crate::ast) fn classify(
             repeats: true,
             assertion_clock_uses: AssertionClockUses::default(),
             assertion_actions: false,
+            arms_before_initial: false,
             deadline: None,
         });
     }
@@ -364,6 +366,7 @@ pub(in crate::ast) fn classify(
                 ..Default::default()
             },
             assertion_actions: false,
+            arms_before_initial: false,
             deadline: None,
         });
     }
