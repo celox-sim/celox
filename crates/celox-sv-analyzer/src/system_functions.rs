@@ -1910,8 +1910,11 @@ pub enum ObjectOp {
         time_unit_exponent: i32,
         options: Box<FormatOptions>,
     },
-    /// A computed fixed array passed to an open DPI formal. Its sole
-    /// argument is the flattened value or target in declaration order (H.7.6).
+    /// A computed array passed to an open DPI formal (H.7.6). For a
+    /// fixed array the only argument is its flat value or target in
+    /// declaration order. A sequence with open packed elements has no
+    /// fixed bounds and takes the handle, element width and four-state
+    /// flag, so C can query the packed range even for a null handle.
     DpiArrayValue {
         width: usize,
         bounds: Vec<(i128, i128)>,

@@ -1559,6 +1559,7 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             | "unpacked_structs::conditional_integral_struct_elements"
                             | "unpacked_structs::conditional_record_array_comparisons"
                             | "unpacked_structs::defaults_of_records_in_fixed_array_members"
+                            | "unpacked_structs::typed_dynamic_array_patterns"
                             | "unpacked_structs::cast_to_dynamic_record_array"
                             | "unpacked_structs::cast_unpacked_record_arguments"
                             | "unpacked_structs::concatenate_record_array_arguments"
@@ -1579,6 +1580,16 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             | "unpacked_structs::real_members_copy_and_patterns"
                             | "wide_container_elements::bits_of_popped_record_and_vector",
                         ) => ("compile_error", "compile", "Unpacked structs not supported"),
+                        ("verilator", "unpacked_structs::typed_dynamic_array_patterns") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq first: expected 0x35, got 0x47",
+                        ),
+                        ("xezim", "unpacked_structs::typed_dynamic_array_patterns") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq first: expected 0x35, got 0x0",
+                        ),
                         ("verilator", "unpacked_structs::cast_to_dynamic_record_array") => (
                             "compile_error",
                             "compile",

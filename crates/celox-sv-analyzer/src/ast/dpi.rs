@@ -263,7 +263,7 @@ pub(super) fn properties<'a>(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct OpenArray {
     pub(super) rank: usize,
-    open_packed: bool,
+    pub(super) open_packed: bool,
     output_only: bool,
 }
 

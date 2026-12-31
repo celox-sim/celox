@@ -2034,6 +2034,10 @@
     "sv_dynamic_record_array_arguments": {
       "title": "A dynamic unpacked structure array passed to a subroutine loses its size and elements",
       "standard": "IEEE 1800-2023 6.24.1, 7.6, 7.7, 10.9, 10.10, 13.5.1"
+    },
+    "sv_indexed_dynamic_record_patterns": {
+      "title": "Indexed dynamic array patterns leave unpacked structure elements at their default values",
+      "standard": "IEEE 1800-2023 7.5, 10.9.1"
     }
   },
   "cases": [
@@ -9243,6 +9247,14 @@
       "classification": "xezim_bug",
       "bug": "sv_dynamic_record_array_arguments",
       "note": "xezim 0.11.7 takes the size error path for all three calls. The dynamic formal reports zero elements and reads zero fields even with the casts removed. A separate control constructs a dynamic array of size 2 with n fields 2 and 3, then passes that variable directly. The same formal again reports size 0. The mismatch persists with integral fields in place of real."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::typed_dynamic_array_patterns",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_indexed_dynamic_record_patterns",
+      "note": "xezim 0.11.7 sets the size to 2 but both n fields are X and both scale fields are 0.0. Explicit keys in either order, constant members and a context-determined pattern give the same result. The indexed pattern also calls pick twice. A positional pattern and explicit allocation and stores give n values 5 and 7, scale values 3.5 and 1.5 and one call."
     }
   ]
 }
