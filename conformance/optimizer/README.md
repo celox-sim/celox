@@ -79,6 +79,12 @@ operand widths and propagated signedness.
 | §§11.4.8, 11.4.10, bitwise operators and shifts | [SvOperators.lean](SvOperators.lean) relates four-state XOR trees to guarded parity folding, and unsigned two-state logical right shifts with known counts and low masks to field extraction. |
 | §§11.4.5, 11.4.11, conditional expressions | `direct_mux_iff` gives the exact condition for using a plain SIR Mux. `conditional_sound` proves a reference translation for every pair of equally sized integral arms. |
 
+[SvLogic.lean](SvLogic.lean) and [SvNumeric.lean](SvNumeric.lean) extend
+the reference calculations to more operators from §11.4. In particular,
+logical AND resolves each operand before combining the truth values.
+`2'b1x && 1'b1` evaluates to one. Propagating the first mask without
+checking its known bits would produce X.
+
 The two-state conversion is a language operation. The modeled path for an
 ordinary immediate first clears unknown bits in the payload, as in
 [canonicalize_unit](../../crates/celox-sir/src/two_state.rs), then drops
@@ -196,11 +202,22 @@ dispatch. It quantifies over memory projections, including the identity.
 `valid_optimize` separately proves preservation of the structural CFG
 condition. Both results apply only to the three listed transformations.
 
-For future passes that change block boundaries, `equivalent_of_simulations`
+For passes that change block boundaries, `equivalent_of_simulations`
 reduces equivalence to two simulations starting from the same memory and
 inputs. `bypass_empty_jump` shows that skipping a parameter-free empty jump
 at the current cursor preserves observations for arbitrary continuations.
 It does not verify the Rust CFG simplifier.
+
+### Pass proofs
+
+Each row links to a proof or its composition theorem. The input
+types and hypotheses on that theorem delimit the allowed programs.
+Some modules also contain executable examples checked by the kernel.
+
+| Sequential SIR | Obligation |
+| --- | --- |
+| [Reachability and dead definitions](SirDce.lean) | A finite worklist follows successors and definition uses. Keep the entry signature, observable roots, terminator operands and live edge arguments, even across a backedge. |
+| [Four-state Boolean expressions](SirLogic.lean) | Relate interpreter and native truth bounds to IEEE 1800-2023 §11.4.7. A known one decides a vector operand, including when the remaining chunks contain X or Z. |
 
 ### Connection to the Rust implementation
 
