@@ -1,4 +1,5 @@
 use super::*;
+use crate::optimizer::passes::differential_tests::{normalize_entry_arguments, run_with_memory};
 use celox_design::StateObjectId as VarId;
 use num_traits::ToPrimitive;
 
@@ -106,6 +107,12 @@ impl Builder {
 }
 
 fn fixture(index_step: u64, side_effect: bool) -> ExecutionUnit<RegionedAbsoluteAddr> {
+    let mut unit = raw_fixture(index_step, side_effect);
+    normalize_entry_arguments(&mut unit);
+    unit
+}
+
+fn raw_fixture(index_step: u64, side_effect: bool) -> ExecutionUnit<RegionedAbsoluteAddr> {
     let mut builder = Builder::new();
     let head = builder.bit(2);
 
@@ -655,6 +662,12 @@ fn assert_equivalent(
 }
 
 fn linear_scan_fixture() -> ExecutionUnit<RegionedAbsoluteAddr> {
+    let mut unit = raw_linear_scan_fixture();
+    normalize_entry_arguments(&mut unit);
+    unit
+}
+
+fn raw_linear_scan_fixture() -> ExecutionUnit<RegionedAbsoluteAddr> {
     const SCAN_LANES: usize = 8;
     let mut builder = Builder::new();
     let bound = builder.bit(8);
@@ -967,14 +980,16 @@ fn last_payload_scan_fixture() -> ExecutionUnit<RegionedAbsoluteAddr> {
         ],
         terminator: SIRTerminator::Return,
     };
-    ExecutionUnit {
+    let mut unit = ExecutionUnit {
         entry_block_id: BlockId(0),
         blocks: [preheader, header, selected, carry, latch, exit]
             .into_iter()
             .map(|block| (block.id, block))
             .collect(),
         register_map: builder.types,
-    }
+    };
+    normalize_entry_arguments(&mut unit);
+    unit
 }
 
 fn sparse_bitmap_loop_fixture() -> ExecutionUnit<RegionedAbsoluteAddr> {
@@ -1136,14 +1151,16 @@ fn sparse_bitmap_loop_fixture_with(escaping_constant: bool) -> ExecutionUnit<Reg
         instructions: exit_instructions,
         terminator: SIRTerminator::Return,
     };
-    ExecutionUnit {
+    let mut unit = ExecutionUnit {
         entry_block_id: BlockId(0),
         blocks: [preheader, header, exit]
             .into_iter()
             .map(|block| (block.id, block))
             .collect(),
         register_map: builder.types,
-    }
+    };
+    normalize_entry_arguments(&mut unit);
+    unit
 }
 
 #[test]
@@ -1542,5 +1559,208 @@ fn rejects_fixed_bit_insert_loop_with_escaping_definition() {
     test_pass().run(&mut unit, &PassOptions::default());
 
     unit.verify_result().unwrap();
+    assert_eq!(unit.to_string(), original);
+}
+
+fn compare_scan(mut unit: ExecutionUnit<RegionedAbsoluteAddr>, head: SIRValue) {
+    let run = |eu: &_| {
+        run_with_memory(
+            eu,
+            std::slice::from_ref(&head),
+            [
+                (address(0), SIRValue::new(4u8)),
+                (address(1), SIRValue::new(4u8)),
+            ]
+            .into_iter()
+            .collect(),
+        )
+    };
+    let before = run(&unit);
+    test_pass().run(&mut unit, &PassOptions::default());
+    assert_eq!(run(&unit), before);
+}
+
+#[test]
+fn keeps_the_mask_on_a_caller_supplied_head() {
+    compare_scan(raw_fixture(1, false), SIRValue::new_four_state(1u8, 1u8));
+}
+
+#[test]
+fn circular_age_keeps_intermediate_truncation() {
+    let mut unit = fixture(1, false);
+    let lane = def_reg(&unit.blocks[&BlockId(2)].instructions[1]).unwrap();
+    unit.register_map.insert(lane, unsigned_type(1));
+    compare_scan(unit, SIRValue::new(0u8));
+}
+
+fn compare_bit_map(mut unit: ExecutionUnit<RegionedAbsoluteAddr>) {
+    let run = |eu: &_| {
+        run_with_memory(
+            eu,
+            &[],
+            [(address(0), SIRValue::new(0x1235u16))]
+                .into_iter()
+                .collect(),
+        )
+    };
+    let before = run(&unit);
+    let mut native = unit.clone();
+    recover_native_fixed_bit_map_loops(&mut native);
+    assert_eq!(run(&native), before);
+    test_pass().run(&mut unit, &PassOptions::default());
+    assert_eq!(run(&unit), before);
+}
+
+#[test]
+fn a_loop_invariant_bit_can_come_from_the_preheader() {
+    let mut unit = bit_map_loop_fixture();
+    let load = unit
+        .blocks
+        .get_mut(&BlockId(1))
+        .unwrap()
+        .instructions
+        .remove(0);
+    let bit = def_reg(&load).unwrap();
+    unit.blocks
+        .get_mut(&BlockId(0))
+        .unwrap()
+        .instructions
+        .push(SIRInstruction::Load(
+            bit,
+            address(0),
+            SIROffset::Static(0),
+            1,
+        ));
+    compare_bit_map(unit);
+}
+
+#[test]
+fn fixed_bit_map_preserves_the_shift_result_width() {
+    let mut unit = bit_map_loop_fixture();
+    let shifted = def_reg(&unit.blocks[&BlockId(1)].instructions[5]).unwrap();
+    unit.register_map.insert(shifted, unsigned_type(8));
+    compare_bit_map(unit);
+}
+
+#[test]
+fn fixed_bit_map_accepts_sparse_registers() {
+    let mut unit = bit_map_loop_fixture();
+    let high = RegisterId(usize::MAX);
+    unit.register_map.insert(high, unsigned_type(1));
+    unit.blocks
+        .get_mut(&BlockId(0))
+        .unwrap()
+        .instructions
+        .push(SIRInstruction::Imm(high, SIRValue::new(0u8)));
+    compare_bit_map(unit);
+}
+
+#[test]
+fn fixed_bit_map_takes_the_truth_of_a_multibit_mux_condition() {
+    let mut unit = bit_map_loop_fixture();
+    let bit = def_reg(&unit.blocks[&BlockId(1)].instructions[0]).unwrap();
+    let one = RegisterId(101);
+    let zero = RegisterId(102);
+    unit.register_map.insert(one, unsigned_type(1));
+    unit.register_map.insert(zero, unsigned_type(1));
+    let header = unit.blocks.get_mut(&BlockId(1)).unwrap();
+    header.instructions.splice(
+        0..1,
+        [
+            SIRInstruction::Imm(one, SIRValue::new(1u8)),
+            SIRInstruction::Imm(zero, SIRValue::new(0u8)),
+            SIRInstruction::Mux(bit, header.params[1], one, zero),
+        ],
+    );
+    compare_bit_map(unit);
+}
+
+#[test]
+fn linear_scan_does_not_broadcast_a_masked_argument_as_an_exact_bit() {
+    let mut unit = raw_linear_scan_fixture();
+    let pass = CircularPriorityPass {
+        bit_array_elements: (0..2).map(|i| (address(i).absolute_addr(), 8)).collect(),
+        array_shapes: HashMap::default(),
+    };
+    let run = |eu: &_| {
+        run_with_memory(
+            eu,
+            &[SIRValue::new(8u8), SIRValue::new_four_state(1u8, 1u8)],
+            [(address(1), SIRValue::new(1u8))].into_iter().collect(),
+        )
+    };
+    let before = run(&unit);
+    pass.run(&mut unit, &PassOptions::default());
+    assert_eq!(run(&unit), before);
+}
+
+#[test]
+fn fixed_bit_map_respects_a_wrapping_lane_index() {
+    let mut unit = bit_map_loop_fixture();
+    let header = &unit.blocks[&BlockId(1)];
+    let initial = match &unit.blocks[&BlockId(0)].terminator {
+        SIRTerminator::Jump(_, args) => args[1],
+        _ => unreachable!(),
+    };
+    let next = match &header.terminator {
+        SIRTerminator::Branch { true_block, .. } => true_block.1[1],
+        _ => unreachable!(),
+    };
+    for index in [initial, header.params[1], next] {
+        unit.register_map.insert(index, unsigned_type(3));
+    }
+    compare_bit_map(unit);
+}
+
+#[test]
+fn linear_scan_passes_through_additional_invariant_outputs_only() {
+    let mut unit = linear_scan_fixture();
+    let body = unit.blocks.get_mut(&BlockId(4)).unwrap();
+    let SIRTerminator::Branch { false_block, .. } = &mut body.terminator else {
+        unreachable!()
+    };
+    false_block.1.push(false_block.1[0]);
+    let extra = RegisterId(999);
+    unit.register_map.insert(extra, unsigned_type(4));
+    unit.blocks.get_mut(&BlockId(5)).unwrap().params.push(extra);
+    let original = unit.to_string();
+    unit.verify_result().unwrap();
+    let pass = CircularPriorityPass {
+        bit_array_elements: (0..2).map(|i| (address(i).absolute_addr(), 8)).collect(),
+        array_shapes: HashMap::default(),
+    };
+    pass.run(&mut unit, &PassOptions::default());
+    unit.verify_result().unwrap();
+    assert_eq!(unit.to_string(), original);
+}
+
+#[test]
+fn rotation_cannot_read_a_loop_carried_head_after_removing_the_loop() {
+    let mut unit = fixture(1, false);
+    let best = unit.blocks[&BlockId(1)].params[3];
+    let candidate = unit.blocks.get_mut(&BlockId(2)).unwrap();
+    let SIRInstruction::Binary(_, _, BinaryOp::Sub, head) = &mut candidate.instructions[3] else {
+        unreachable!()
+    };
+    *head = best;
+    compare_scan(unit, SIRValue::new(0u8));
+}
+
+#[test]
+fn sparse_scan_does_not_change_the_counter_used_by_a_lane() {
+    let mut unit = sparse_bitmap_loop_fixture();
+    let header = unit.blocks.get_mut(&BlockId(1)).unwrap();
+    let counter = header.params[0];
+    let SIRInstruction::Binary(_, _, _, enable) = &mut header.instructions[7] else {
+        unreachable!()
+    };
+    *enable = counter;
+    unit.verify_result().unwrap();
+    let original = unit.to_string();
+    let pass = CircularPriorityPass {
+        bit_array_elements: (0..4).map(|i| (address(i).absolute_addr(), 16)).collect(),
+        array_shapes: HashMap::default(),
+    };
+    pass.run(&mut unit, &PassOptions::default());
     assert_eq!(unit.to_string(), original);
 }

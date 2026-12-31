@@ -192,11 +192,12 @@ pub(super) fn recognize_linear_bitmap_scan(
     let exit_found_position = exit_arguments
         .iter()
         .position(|&value| value == found_update)?;
-    if [exit_count_position, exit_best_position, exit_found_position]
-        .into_iter()
-        .collect::<HashSet<_>>()
-        .len()
-        != 3
+    let outputs = [exit_count_position, exit_best_position, exit_found_position];
+    if exit_arguments
+        .iter()
+        .enumerate()
+        .any(|(i, arg)| !outputs.contains(&i) && loop_blocks.contains(&definitions[arg].block()))
+        || outputs.into_iter().collect::<HashSet<_>>().len() != 3
     {
         return None;
     }
@@ -437,7 +438,11 @@ pub(super) fn recognize_last_payload_scan(
             no_match: entry_arguments[header_position],
         });
     }
-    if mapped_positions.len() != header_block.params.len() {
+    if mapped_positions.len() != header_block.params.len()
+        || exit_arguments.iter().enumerate().any(|(i, arg)| {
+            !used_exit_positions.contains(&i) && loop_blocks.contains(&definitions[arg].block())
+        })
+    {
         return None;
     }
 
@@ -629,6 +634,21 @@ pub(super) fn recognize_sparse_bitmap_loop(
         return None;
     }
 
+    // The remaining-count parameter becomes a bitmap. Its old value
+    // must only feed the trip test, never a live lane calculation.
+    let count = header_block.params[count_position];
+    let next_count = backedge_arguments[count_position];
+    for inst in &header_block.instructions {
+        let mut invalid = false;
+        inst.for_each_use(|reg| {
+            invalid |= reg == count && def_reg(inst) != Some(next_count)
+                || reg == next_count && def_reg(inst) != Some(condition)
+                || reg == condition;
+        });
+        if invalid {
+            return None;
+        }
+    }
     let mut common = conjunction_nodes(eu, definitions, update_conditions[0]);
     for &update_condition in &update_conditions[1..] {
         let nodes = conjunction_nodes(eu, definitions, update_condition);
@@ -743,7 +763,14 @@ pub(super) fn match_inserted_bit(
         }
         let (extended, inserted_shift) =
             binary_definition(eu, definitions, shifted, BinaryOp::Shl)?;
-        if inserted_shift != shift {
+        // A narrowed intermediate can clear or discard a lane before
+        // the final OR, even if the loop accumulator is wide enough.
+        if inserted_shift != shift
+            || [cleared, inverted, *onehot, inserted, shifted]
+                .iter()
+                .any(|r| eu.register_map[r].width() != eu.register_map[&current].width())
+            || (eu.register_map[&one].is_signed() && eu.register_map[&one].width() == 1)
+        {
             continue;
         }
         let bit = if eu.register_map.get(&extended).map(RegisterType::width) == Some(1) {
@@ -777,8 +804,10 @@ pub(super) fn shift_is_index(
         return true;
     }
     binary_definition(eu, definitions, shift, BinaryOp::Mul).is_some_and(|(lhs, rhs)| {
-        (lhs == index && immediate(eu, definitions, rhs) == Some(1))
-            || (rhs == index && immediate(eu, definitions, lhs) == Some(1))
+        (lhs == index && immediate(eu, definitions, rhs) == Some(1)
+            || rhs == index && immediate(eu, definitions, lhs) == Some(1))
+            && (!eu.register_map[&lhs].is_signed()
+                || eu.register_map[&lhs].width() >= eu.register_map[&shift].width())
     })
 }
 
