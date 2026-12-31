@@ -162,10 +162,17 @@ pub(super) fn lower(
             }
             None => None,
         };
+        let kind = signals
+            .iter()
+            .find(|signal| signal.name() == name)
+            .map(|signal| signal.net_kind)
+            .or_else(|| target.map(|port| port.net_kind))
+            .unwrap_or_default();
         signals.push(
             Signal::new_net(raw.clone(), ty)
                 .with_unresolved_net(unresolved)
-                .with_net_resolution(resolution),
+                .with_net_resolution(resolution)
+                .with_net_kind(kind),
         );
         dimensions.insert(raw.clone(), shape.clone());
         dimensions

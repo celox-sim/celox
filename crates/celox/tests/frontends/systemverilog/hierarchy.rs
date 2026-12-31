@@ -345,13 +345,16 @@ fn input_port_defaults_preserve_elaborated_parameter_literals() {
             input logic [3:0] extended = F,
             input logic converted = B,
             input logic upper = W[159],
-            output logic normal, zero, high_z, unknown, connected
+            output logic normal, zero, high_z, unknown, open, connected
         );
             Child a(.y(normal));
             defparam b.F = 1'b0;
             Child b(.y(zero));
             Child #(.F(1'bz)) c(.y(high_z));
-            Child #(.F(1'bx)) d(.i(), .y(unknown));
+            Child #(.F(1'bx)) d(.y(unknown));
+            // Explicitly empty `.i()` leaves the input net unconnected (1'bz)
+            // rather than applying the default (IEEE 1800-2023 23.2.2.4).
+            Child #(.F(1'b1)) f(.i(), .y(open));
             Child #(.F(1'bz)) e(.i(1'b1), .y(connected));
         endmodule
     "#;
@@ -366,6 +369,7 @@ fn input_port_defaults_preserve_elaborated_parameter_literals() {
             ("zero", 0, 0),
             ("high_z", 0, 1),
             ("unknown", 1, 1),
+            ("open", 0, 1),
             ("connected", 1, 0),
             ("extended", 0b1111, 0b1110),
             ("converted", 0, 0),
@@ -1086,6 +1090,203 @@ fn default_nettype_none_rejects_undeclared_port_connection_identifiers() {
         assert!(
             error.contains(&format!("`{name}` is not declared")),
             "{error}"
+        );
+    }
+}
+
+/// IEEE 1800-2023 §23.3.2.3 permits implicit `.name` / `.*` connections between
+/// dissimilar net types of the same bit width even when their data types differ
+/// (such as signing), while still rejecting equivalent net types whose data
+/// types are not equivalent.
+#[test]
+fn implicit_port_connection_preserves_net_type_identity_for_dissimilar_exception() {
+    let accepted = r#"
+        module AnsiPull(input tri1 [7:0] p, output logic [7:0] y);
+            assign y = p;
+        endmodule
+        module NonAnsiPull(q, y);
+            input [7:0] q;
+            tri1 [7:0] q;
+            output logic [7:0] y;
+            assign y = q;
+        endmodule
+        module SupplyChild(input supply1 [7:0] r, output logic [7:0] y);
+            assign y = r;
+        endmodule
+        module CrossPull(input tri1 [7:0] s, output logic [7:0] y);
+            assign y = s;
+        endmodule
+        module WildcardPull(input tri1 [7:0] t, output logic [7:0] y);
+            assign y = t;
+        endmodule
+        module Top(
+            output logic [7:0] ya, yb, yc, yd, ye
+        );
+            wire signed [7:0] p;
+            wire signed [7:0] q;
+            wire signed [7:0] r;
+            tri0 signed [7:0] s;
+            wire signed [7:0] t;
+            assign p = 8'h3c;
+            assign t = 8'ha5;
+            AnsiPull u_a(.p, .y(ya));
+            NonAnsiPull u_b(.q, .y(yb));
+            SupplyChild u_c(.r, .y(yc));
+            CrossPull u_d(.s, .y(yd));
+            WildcardPull u_e(.*, .y(ye));
+        endmodule
+    "#;
+    let mut sim =
+        Simulator::from_sv_sources(vec![(accepted, Path::new("dissimilar_nets.sv"))], "Top")
+            .four_state(true)
+            .build_cranelift()
+            .expect("dissimilar same-width nets should be allowed on implicit connections");
+    assert_eq!(sim.get(sim.signal("ya")), 0x3cu8.into());
+    assert_eq!(sim.get(sim.signal("yb")), 0xffu8.into());
+    assert_eq!(sim.get(sim.signal("yc")), 0xffu8.into());
+    assert_eq!(sim.get(sim.signal("ye")), 0xa5u8.into());
+
+    for (label, parent_decl, child_port) in [
+        ("same wire", "wire signed [7:0] p;", "input wire [7:0] p"),
+        (
+            "wire vs tri synonym",
+            "wire signed [7:0] p;",
+            "input tri [7:0] p",
+        ),
+        ("same tri1", "tri1 signed [7:0] p;", "input tri1 [7:0] p"),
+        (
+            "different width",
+            "wire signed [7:0] p;",
+            "input tri1 [3:0] p",
+        ),
+    ] {
+        let source = format!(
+            "module Child({child_port}, output logic [7:0] y); assign y = 8'h00; endmodule
+             module Top(output logic [7:0] y);
+                 {parent_decl}
+                 Child u(.p, .y(y));
+             endmodule"
+        );
+        let error = Simulator::from_sv_sources(
+            vec![(source.as_str(), Path::new("reject_implicit.sv"))],
+            "Top",
+        )
+        .build_cranelift()
+        .expect_err(&format!("{label} must be rejected"))
+        .to_string();
+        assert!(
+            error.contains("equivalent data types"),
+            "{label}: unexpected error: {error}"
+        );
+    }
+}
+
+/// IEEE 1800-2023 §7.4.1 and §23.3.3.5: a packed array of a signed typedef
+/// (`S1 [1:0] b`) is unsigned as a whole, while its distributed elements are
+/// signed (`S1`). Implicit `.name` / `.*` connections across an instance array
+/// must compare the distributed element type rather than the whole array's
+/// signing.
+#[test]
+fn implicit_port_connection_distributes_signed_typedef_packed_arrays() {
+    let accepted = r#"
+        package pkg;
+            typedef logic signed [7:0] S;
+            typedef logic signed S1;
+            typedef enum logic { E0 = 1'b0, E1 = 1'b1 } E1;
+        endpackage
+        module SignedChild(input pkg::S p, output logic [7:0] y);
+            assign y = p;
+        endmodule
+        module BitSignedChild(input pkg::S1 b, output logic y);
+            assign y = b;
+        endmodule
+        module EnumChild(input pkg::E1 e, output logic y);
+            assign y = e;
+        endmodule
+        module FlatChild(input logic [7:0] flat, output logic [7:0] y);
+            assign y = flat;
+        endmodule
+        module Top(
+            output logic [1:0] yb,
+            output logic [1:0] ye,
+            output logic [15:0] yf,
+            output logic [15:0] yu
+        );
+            pkg::S1 [1:0] b;
+            pkg::E1 [1:0] e;
+            logic [15:0] flat;
+            pkg::S p[2];
+            assign b = 2'b10;
+            assign e = {pkg::E1, pkg::E0};
+            assign flat = 16'hbeef;
+            assign p[0] = 8'sd11;
+            assign p[1] = -8'sd3;
+            BitSignedChild u_b[1:0](.*, .y(yb));
+            EnumChild u_e[1:0](.e, .y(ye));
+            FlatChild u_f[1:0](.flat, .y(yf));
+            SignedChild u_u[1:0](.p, .y(yu));
+        endmodule
+    "#;
+    let mut sim = Simulator::from_sv_sources(
+        vec![(accepted, Path::new("distributed_signed_typedef.sv"))],
+        "Top",
+    )
+    .build_cranelift()
+    .expect("distributed signed typedef/enum/flat/unpacked implicit array ports should succeed");
+    assert_eq!(sim.get(sim.signal("yb")), 0b10u8.into());
+    assert_eq!(sim.get(sim.signal("ye")), 0b10u8.into());
+    assert_eq!(sim.get(sim.signal("yf")), 0xbeefu16.into());
+    assert_eq!(sim.get(sim.signal("yu")), 0x0bfdu16.into());
+
+    for (label, parent_decl, child_port) in [
+        (
+            "signed typedef packed array to unsigned formal",
+            "pkg::S1 [1:0] p;",
+            "input logic p",
+        ),
+        (
+            "unsigned packed array to signed formal",
+            "logic [1:0] p;",
+            "input logic signed p",
+        ),
+        (
+            "whole-signed packed vector has unsigned bit-select elements",
+            "logic signed [1:0] p;",
+            "input logic signed p",
+        ),
+        (
+            "packed enum array to non-enum formal",
+            "pkg::E1 [1:0] p;",
+            "input logic p",
+        ),
+        (
+            "unpacked signed typedef array to unsigned formal",
+            "pkg::S p[2];",
+            "input logic [7:0] p",
+        ),
+    ] {
+        let source = format!(
+            "package pkg;
+                 typedef logic signed [7:0] S;
+                 typedef logic signed S1;
+                 typedef enum logic {{ E0 = 1'b0, E1 = 1'b1 }} E1;
+             endpackage
+             module Child({child_port}, output logic y); assign y = 1'b0; endmodule
+             module Top(output logic [1:0] y);
+                 {parent_decl}
+                 Child u[1:0](.p, .y(y));
+             endmodule"
+        );
+        let error = Simulator::from_sv_sources(
+            vec![(source.as_str(), Path::new("reject_distributed.sv"))],
+            "Top",
+        )
+        .build_cranelift()
+        .expect_err(&format!("{label} must be rejected"))
+        .to_string();
+        assert!(
+            error.contains("equivalent data types"),
+            "{label}: unexpected error: {error}"
         );
     }
 }

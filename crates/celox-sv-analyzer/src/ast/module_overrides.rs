@@ -158,6 +158,7 @@ pub(super) fn identity_signal() -> Signal {
         unresolved_net: false,
         net_resolution: NetResolution::Wire,
         net_drive: NetDrive::None,
+        net_kind: NetKind::Wire,
         is_const: false,
         package_variable: None,
         hierarchical: None,

@@ -152,8 +152,10 @@ mod tests {
             .find(|module| module.name() == "M")
             .unwrap();
         let instances = module.instances();
-        assert_eq!(instances[0].port_connections().len(), 2);
-        assert_eq!(instances[0].port_connections()[1].formal(), "c");
+        assert_eq!(instances[0].port_connections().len(), 3);
+        assert_eq!(instances[0].port_connections()[1].formal(), "b");
+        assert!(instances[0].port_connections()[1].actual_expr().is_none());
+        assert_eq!(instances[0].port_connections()[2].formal(), "c");
         assert!(matches!(
             instances[0].port_connections()[0].actual_expr(),
             Some(Expr::Binary {
@@ -223,7 +225,13 @@ mod tests {
                 .unwrap();
             if defect == "connection" {
                 assert_eq!(module.instances().len(), 1);
-                assert!(module.instances()[0].port_connections().is_empty());
+                assert_eq!(module.instances()[0].port_connections().len(), 1);
+                assert_eq!(module.instances()[0].port_connections()[0].formal(), "a");
+                assert!(
+                    module.instances()[0].port_connections()[0]
+                        .actual_expr()
+                        .is_none()
+                );
             } else {
                 assert!(module.instances().is_empty());
             }

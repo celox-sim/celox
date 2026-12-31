@@ -179,6 +179,7 @@ fn publish(
             .with_const(port.is_const())
             .with_unresolved_net(port.is_unresolved_net())
             .with_net_resolution(port.net_resolution())
+            .with_net_kind(port.net_kind())
             .with_default(port.default_with_parameter_literals(&parameter_literals))
             .with_pattern_target(
                 port.r#type()
@@ -208,6 +209,7 @@ fn publish(
                     .with_const(port.is_const())
                     .with_unresolved_net(port.is_unresolved_net())
                     .with_net_resolution(port.net_resolution())
+                    .with_net_kind(port.net_kind())
                 })
             })
             .collect::<Vec<_>>();
@@ -233,7 +235,8 @@ fn publish(
                     )
                     .with_const(port.is_const())
                     .with_unresolved_net(port.is_unresolved_net())
-                    .with_net_resolution(port.net_resolution()),
+                    .with_net_resolution(port.net_resolution())
+                    .with_net_kind(port.net_kind()),
                 );
             }
         }
@@ -257,6 +260,7 @@ fn publish(
                 .with_const(signal.is_const())
                 .with_unresolved_net(signal.is_unresolved_net())
                 .with_net_resolution(signal.net_resolution())
+                .with_net_kind(signal.net_kind())
                 .with_package_variable(signal.package_variable())
                 .with_hierarchical(signal.hierarchical())
                 .with_force_control(signal.force_role())
@@ -306,6 +310,7 @@ fn publish(
         .with_home_handles(module.home_handles().to_vec())
         .with_dpi_imports(module.dpi_imports().to_vec(), module.dpi_properties.clone())
         .with_program(module.is_program())
+        .with_unconnected_drive(module.unconnected_drive())
         .with_imported_parameters(imported_parameters)
         .with_declaration_subroutines(module.declaration_subroutines().to_vec());
         lowered.instance_aliases = std::mem::take(&mut module.instance_aliases);
