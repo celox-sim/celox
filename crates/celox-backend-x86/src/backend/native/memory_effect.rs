@@ -262,6 +262,20 @@ pub(crate) fn reads(inst: &MInst) -> MemoryEffects {
         } => checked_range(*base, *offset, size.bytes() as usize)
             .map(|range| MemoryEffects::static_ranges(&[range]))
             .unwrap_or_else(|| MemoryEffects::unknown(UnknownMemory::Direct(*base))),
+        MInst::BranchPred {
+            predicate:
+                BranchPredicate::MemoryRangeNonZero {
+                    base,
+                    offset,
+                    byte_len,
+                },
+            ..
+        } => checked_range(*base, *offset, usize::from(*byte_len))
+            .map(|range| MemoryEffects::static_ranges(&[range]))
+            .unwrap_or_else(|| MemoryEffects::unknown(UnknownMemory::Direct(*base))),
+        MInst::BranchlessFlagPublish { .. } => {
+            MemoryEffects::unknown(UnknownMemory::Direct(BaseReg::SimState))
+        }
         MInst::LoadIndexed {
             base, alias_range, ..
         } => alias_range
@@ -361,6 +375,9 @@ pub(crate) fn writes(inst: &MInst) -> MemoryEffects {
         } => checked_range(*base, *offset, size.bytes() as usize)
             .map(|range| MemoryEffects::static_ranges(&[range]))
             .unwrap_or_else(|| MemoryEffects::unknown(UnknownMemory::Direct(*base))),
+        MInst::BranchlessFlagPublish { .. } => {
+            MemoryEffects::unknown(UnknownMemory::Direct(BaseReg::SimState))
+        }
         MInst::MemCopy {
             dst_offset,
             byte_len,

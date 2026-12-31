@@ -8,6 +8,8 @@
 use std::fmt;
 use std::num::NonZeroUsize;
 
+use serde::{Deserialize, Serialize};
+
 use crate::HashMap;
 
 use crate::RegionedAbsoluteAddr;
@@ -127,7 +129,7 @@ impl IntoIterator for Uses {
 
 /// Virtual register index. Allocated linearly during ISel; the spilling
 /// phase may allocate additional VRegs for reload results.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct VReg(pub u32);
 
 impl fmt::Debug for VReg {
@@ -146,7 +148,7 @@ impl fmt::Display for VReg {
 /// Vector values deliberately have a namespace and register class separate
 /// from scalar [`VReg`]s.  Treating an XMM-resident value as a scalar VReg
 /// would make the GPR allocator create pointless copies and spills.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct X86VecReg(pub u32);
 
 impl fmt::Debug for X86VecReg {
@@ -165,7 +167,7 @@ impl fmt::Display for X86VecReg {
 ///
 /// The emitter materializes table addresses relative to the generated code,
 /// so MIR refers to tables by identity rather than embedding host pointers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ConstantTableId(pub usize);
 
 impl fmt::Display for ConstantTableId {
@@ -175,7 +177,7 @@ impl fmt::Display for ConstantTableId {
 }
 
 /// Allocator for virtual registers.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VRegAllocator {
     next: u32,
 }
@@ -482,7 +484,7 @@ impl SpillDesc {
 // Block identifiers
 // ────────────────────────────────────────────────────────────────
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct BlockId(pub u32);
 
 impl fmt::Debug for BlockId {
@@ -501,7 +503,7 @@ impl fmt::Display for BlockId {
 // ────────────────────────────────────────────────────────────────
 
 /// Operand size for memory and ALU operations.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum OpSize {
     S8,
     S16,
@@ -535,7 +537,7 @@ impl OpSize {
 // ────────────────────────────────────────────────────────────────
 
 /// Base pointer for memory operations.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum BaseReg {
     /// Simulation state base pointer (passed as function argument).
     SimState,
@@ -552,7 +554,7 @@ pub enum BaseReg {
 /// metadata on the memory operation, not a bit width or range type attached to
 /// the index VReg. `None` means that the whole base remains the conservative
 /// alias set.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct MemoryAliasRange {
     offset: i32,
     // Use the length niche for absent ranges. A packed lane comparison
@@ -585,7 +587,7 @@ impl MemoryAliasRange {
 // Comparison kinds
 // ────────────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CmpKind {
     Eq,
     Ne,
@@ -601,7 +603,7 @@ pub enum CmpKind {
 
 /// A condition consumed directly by a machine branch without first
 /// materializing a zero/one SSA value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum BranchPredicate {
     Compare {
         lhs: VReg,
@@ -632,9 +634,17 @@ pub enum BranchPredicate {
         offset: i32,
         size: OpSize,
     },
+    /// Test whether any byte in `[base + offset .. base + offset + byte_len]`
+    /// (`byte_len >= 16`, multiple of 16) is non-zero using 128-bit AVX loads
+    /// and `vptest xmm0, xmm0` (clobbers `xmm0`).
+    MemoryRangeNonZero {
+        base: BaseReg,
+        offset: i32,
+        byte_len: u16,
+    },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum PackedLaneCompareRhs {
     Scalar(VReg),
     Memory {
@@ -645,7 +655,7 @@ pub enum PackedLaneCompareRhs {
 
 /// One immutable row consumed by the sparse-region worklist commit loop.
 /// Rows are stored as eight u64 values in a function-local constant table.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SparseCommitDescriptor {
     pub src_offset: u64,
     pub dst_offset: u64,
@@ -657,7 +667,7 @@ pub struct SparseCommitDescriptor {
     pub four_state: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum X86SimdBinaryOp {
     And,
     Or,
@@ -686,7 +696,7 @@ impl SparseCommitDescriptor {
 /// These are executable x86 recipes, not architecture-neutral vector
 /// semantics. Scalar MIR remains the semantic fallback when a pack is not
 /// legal or profitable for this target.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum X86SimdInst {
     /// A short-lived vector temporary owned by the following recipe.
     ///
@@ -761,7 +771,7 @@ pub const SPARSE_SUMMARY_GROUP: usize = 4;
 ///
 /// Instructions use 3-operand form (dst, src1, src2). The emit phase
 /// handles x86-64's 2-operand constraint by inserting mov when needed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MInst {
     /// Scalar IEEE operation on raw GPR payloads. Emission uses XMM0/XMM1;
     /// their clobbers are visible to vector allocation and spill caching.
@@ -1176,6 +1186,18 @@ pub enum MInst {
         false_val: VReg,
     },
 
+    /// Conditionally publish `settle_flags` bytes without branching: evaluates
+    /// `predicate` (or tests `cond != 0`), materializes `0` or `0x0101_0101`
+    /// into `scratch`, and executes `or [SimState + offset], scratch` for each
+    /// `(offset, size)` target.
+    BranchlessFlagPublish {
+        cond: Option<VReg>,
+        predicate: Option<BranchPredicate>,
+        invert: bool,
+        scratch: VReg,
+        targets: Box<[(i32, OpSize)]>,
+    },
+
     // ── Control flow ───────────────────────────────────────────
     /// Conditional branch: if cond != 0 then goto true_bb else goto false_bb
     Branch {
@@ -1291,6 +1313,13 @@ impl fmt::Display for MInst {
                 size,
                 imm,
             } => write!(f, "store_imm.{size} [{base} + {offset}], {imm:#x}"),
+            MInst::BranchlessFlagPublish {
+                scratch, targets, ..
+            } => write!(
+                f,
+                "{scratch} = branchless_flag_publish ({} targets)",
+                targets.len()
+            ),
             MInst::LoadPtr {
                 dst,
                 ptr,
@@ -1694,6 +1723,7 @@ impl MInst {
             | MInst::CmpSelect { dst, .. }
             | MInst::CmpImmSelect { dst, .. }
             | MInst::GuardedCmpSelect { dst, .. }
+            | MInst::BranchlessFlagPublish { scratch: dst, .. }
             | MInst::ExternResult { dst } => Some(*dst),
 
             MInst::Store { .. }
@@ -1790,6 +1820,7 @@ impl MInst {
             | MInst::CmpSelect { dst, .. }
             | MInst::CmpImmSelect { dst, .. }
             | MInst::GuardedCmpSelect { dst, .. }
+            | MInst::BranchlessFlagPublish { scratch: dst, .. }
             | MInst::ExternResult { dst } => Some(dst),
 
             MInst::Store { .. }
@@ -1943,6 +1974,27 @@ impl MInst {
                 ..
             } => Uses::five(*guard, *lhs, *rhs, *true_val, *false_val),
             MInst::Branch { cond, .. } => Uses::one(*cond),
+            MInst::BranchlessFlagPublish {
+                cond, predicate, ..
+            } => {
+                if let Some(c) = cond {
+                    Uses::one(*c)
+                } else {
+                    match predicate {
+                        Some(BranchPredicate::Compare { lhs, rhs, .. }) => Uses::two(*lhs, *rhs),
+                        Some(
+                            BranchPredicate::CompareImm { lhs, .. }
+                            | BranchPredicate::BitTest { lhs, .. }
+                            | BranchPredicate::TestImm { lhs, .. },
+                        ) => Uses::one(*lhs),
+                        Some(
+                            BranchPredicate::MemoryNonZero { .. }
+                            | BranchPredicate::MemoryRangeNonZero { .. },
+                        )
+                        | None => Uses::none(),
+                    }
+                }
+            }
             MInst::BranchPred {
                 predicate: BranchPredicate::Compare { lhs, rhs, .. },
                 ..
@@ -1955,7 +2007,8 @@ impl MInst {
                 ..
             } => Uses::one(*lhs),
             MInst::BranchPred {
-                predicate: BranchPredicate::MemoryNonZero { .. },
+                predicate:
+                    BranchPredicate::MemoryNonZero { .. } | BranchPredicate::MemoryRangeNonZero { .. },
                 ..
             } => Uses::none(),
             MInst::JumpTable {
@@ -2240,8 +2293,39 @@ impl MInst {
                         *lhs = new;
                     }
                 }
-                BranchPredicate::MemoryNonZero { .. } => {}
+                BranchPredicate::MemoryNonZero { .. }
+                | BranchPredicate::MemoryRangeNonZero { .. } => {}
             },
+            MInst::BranchlessFlagPublish {
+                cond, predicate, ..
+            } => {
+                if let Some(c) = cond
+                    && *c == old
+                {
+                    *c = new;
+                }
+                if let Some(pred) = predicate {
+                    match pred {
+                        BranchPredicate::Compare { lhs, rhs, .. } => {
+                            if *lhs == old {
+                                *lhs = new;
+                            }
+                            if *rhs == old {
+                                *rhs = new;
+                            }
+                        }
+                        BranchPredicate::CompareImm { lhs, .. }
+                        | BranchPredicate::BitTest { lhs, .. }
+                        | BranchPredicate::TestImm { lhs, .. } => {
+                            if *lhs == old {
+                                *lhs = new;
+                            }
+                        }
+                        BranchPredicate::MemoryNonZero { .. }
+                        | BranchPredicate::MemoryRangeNonZero { .. } => {}
+                    }
+                }
+            }
             MInst::JumpTable {
                 index,
                 table_base,
@@ -2336,7 +2420,7 @@ impl MInst {
 
 /// A phi node at block entry: `dst = phi(pred1: src1, pred2: src2, ...)`.
 /// Maintains SSA: each VReg has exactly one definition point.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PhiNode {
     pub dst: VReg,
     pub sources: Vec<(BlockId, VReg)>,
@@ -2344,7 +2428,7 @@ pub struct PhiNode {
 
 /// A basic block containing a sequence of MIR instructions.
 /// The last instruction must be a terminator.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MBlock {
     pub id: BlockId,
     /// Phi nodes at block entry (SSA merge points).
@@ -2391,7 +2475,7 @@ impl MBlock {
 
 /// A MIR function: the unit of compilation for the native backend.
 /// Corresponds to one SIR execution unit.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MFunction {
     /// Entered from generated code with its state base and pinned XMMs live.
     #[cfg(any(target_arch = "x86_64", feature = "cross-codegen"))]
@@ -2400,6 +2484,7 @@ pub struct MFunction {
     /// no block may branch back to it; loops therefore have a distinct header.
     pub blocks: Vec<MBlock>,
     /// Spill descriptors indexed by VReg number.
+    #[serde(skip)]
     pub spill_descs: Vec<SpillDesc>,
     /// VReg allocator (for the spilling phase to allocate reload regs).
     pub vregs: VRegAllocator,
@@ -2418,6 +2503,7 @@ pub struct MFunction {
     pub(crate) call_stack: Option<celox_state_layout::CallStackLayout>,
     /// The frame window of a function unit, which addresses the frame its
     /// caller passes from a reserved register; `None` for other functions.
+    #[serde(skip)]
     pub(crate) frame_window: Option<super::function_unit::FrameWindow>,
     /// Physical settle-flag bytes, used only to cluster clean guard paths.
     #[cfg_attr(
@@ -2428,6 +2514,7 @@ pub struct MFunction {
     /// Proven upper-zero bit widths of `Load` / `LoadIndexed` results emitted by
     /// ISel, keyed by destination VReg together with `(is_indexed, base, offset, size)`
     /// so any pass that widens or rewrites a load safely falls back to `size`.
+    #[serde(skip)]
     pub(crate) load_known_bits: crate::HashMap<VReg, (bool, BaseReg, i32, OpSize, u8)>,
 }
 

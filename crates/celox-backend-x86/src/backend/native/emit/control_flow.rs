@@ -248,7 +248,97 @@ pub(super) fn emit_branch_predicate(
             }
             Ok(EmittedBranchCondition::NonZero)
         }
+        BranchPredicate::MemoryRangeNonZero {
+            base,
+            offset,
+            byte_len,
+        } => {
+            debug_assert!(byte_len >= 16 && byte_len % 16 == 0);
+            let first = mem_operand_flag_access(&context, base, offset);
+            asm.vmovdqu(xmm0, xmmword_ptr(first))?;
+            let mut delta = 16i32;
+            while delta < i32::from(byte_len) {
+                let next = mem_operand_flag_access(&context, base, offset + delta);
+                asm.vpor(xmm0, xmm0, xmmword_ptr(next))?;
+                delta += 16;
+            }
+            asm.vptest(xmm0, xmm0)?;
+            Ok(EmittedBranchCondition::NonZero)
+        }
     }
+}
+
+fn emit_condition_set(
+    asm: &mut EmitAssembler,
+    dst8: AsmRegister8,
+    condition: EmittedBranchCondition,
+    set_when_true: bool,
+) -> Result<(), IcedError> {
+    match (condition, set_when_true) {
+        (EmittedBranchCondition::NonZero, true) => asm.setne(dst8),
+        (EmittedBranchCondition::NonZero, false) => asm.sete(dst8),
+        (EmittedBranchCondition::Compare(kind), true) => emit_setcc(asm, dst8, kind),
+        (EmittedBranchCondition::Compare(kind), false) => emit_inverse_setcc(asm, dst8, kind),
+        (EmittedBranchCondition::CarrySet, true) | (EmittedBranchCondition::CarryClear, false) => {
+            asm.setb(dst8)
+        }
+        (EmittedBranchCondition::CarrySet, false) | (EmittedBranchCondition::CarryClear, true) => {
+            asm.setae(dst8)
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn emit_branchless_flag_publish(
+    asm: &mut EmitAssembler,
+    assignment: &AssignmentMap,
+    cond: Option<VReg>,
+    predicate: Option<BranchPredicate>,
+    invert: bool,
+    scratch: VReg,
+    targets: &[(i32, OpSize)],
+) -> Result<(), IcedError> {
+    let context = asm.context;
+    let condition = if let Some(pred) = predicate {
+        emit_branch_predicate(asm, pred, assignment)?
+    } else {
+        let c = cond.expect("BranchlessFlagPublish requires cond or predicate");
+        asm.test_zero(resolve(assignment, c))?;
+        EmittedBranchCondition::NonZero
+    };
+    let s = resolve(assignment, scratch);
+    let s8 = preg_to_reg8(s);
+    let s16 = preg_to_reg16(s);
+    let s32 = preg_to_reg32(s);
+    emit_condition_set(asm, s8, condition, !invert)?;
+    let needs_wide = targets.iter().any(|&(_, sz)| sz != OpSize::S8);
+    if needs_wide {
+        asm.movzx(s32, s8)?;
+        asm.imul_3(s32, s32, 0x0101_0101i32)?;
+    }
+    for &(offset, size) in targets {
+        match size {
+            OpSize::S8 => {
+                let mem = mem_operand_flag_access(&context, BaseReg::SimState, offset);
+                asm.or(byte_ptr(mem), s8)?;
+            }
+            OpSize::S16 => {
+                let mem = mem_operand_flag_access(&context, BaseReg::SimState, offset);
+                asm.or(word_ptr(mem), s16)?;
+            }
+            OpSize::S32 => {
+                let mem = mem_operand_flag_access(&context, BaseReg::SimState, offset);
+                asm.or(dword_ptr(mem), s32)?;
+            }
+            OpSize::S64 => {
+                let mem0 = mem_operand_flag_access(&context, BaseReg::SimState, offset);
+                asm.or(dword_ptr(mem0), s32)?;
+                let mem1 = mem_operand_flag_access(&context, BaseReg::SimState, offset + 4);
+                asm.or(dword_ptr(mem1), s32)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn emit_condition_jump(
@@ -284,16 +374,25 @@ impl BlockLabels {
         assignment: &AssignmentMap,
         plan: &SsaDestructionPlan,
         block_order: &[usize],
+        cold_split_order_idx: Option<usize>,
+        block_counters: Option<&[Option<i32>]>,
     ) -> Self {
         let mut labels = Vec::new();
         let mut canonical = HashMap::default();
 
         for (position, &block_index) in block_order.iter().enumerate().rev() {
             let block = &func.blocks[block_index];
-            let next = block_order
-                .get(position + 1)
-                .map(|&next_index| func.blocks[next_index].id);
-            let canonical_index = next
+            let has_counter = block_counters.is_some_and(|c| c[block_index].is_some());
+            let next = if cold_split_order_idx == Some(position + 1) {
+                None
+            } else {
+                block_order
+                    .get(position + 1)
+                    .map(|&next_index| func.blocks[next_index].id)
+            };
+            let canonical_index = (!has_counter)
+                .then_some(next)
+                .flatten()
                 .filter(|&next| block_is_empty_fallthrough(block, next, assignment, plan))
                 .and_then(|next| canonical.get(&next).copied())
                 .unwrap_or_else(|| {
