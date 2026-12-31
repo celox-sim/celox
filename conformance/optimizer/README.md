@@ -222,6 +222,7 @@ Some modules also contain executable examples checked by the kernel.
 | [Scheduling and store grouping](SirSchedule.lean) | Commute independent operations without crossing an observation, failure or alias. Store coalescing requires contiguous unobserved ranges and a safe insertion point. |
 | [Store forwarding and aliases](SirStoreForward.lean) | Prove the lookup invariant while partially overwriting a cached range. Check readiness of the representative of each copy before using it. |
 | [Partial forwarding](SirPartial.lean) | Maintain a disjoint partition of stored pieces. Reconstruct a covered load in bit order and preserve its mask, including when a contributing register is wider than the store. |
+| [Unit pipeline](SirPasses.lean) | Compose local rules, unreachable code and dead definition removal, forwarding, scheduling, coalescing, commit splitting and sinking. The unit proof permits every projection of the final memory. |
 
 ### Connection to the Rust implementation
 

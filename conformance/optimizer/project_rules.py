@@ -11,6 +11,7 @@ from pathlib import Path
 
 import algebraic_rules
 import alias_rules
+import commit_rules
 import dce_rules
 import fold_rules
 import forwarding_rules
@@ -326,6 +327,7 @@ def _parts(root, mir=None):
     yield read(dce_rules, None, arm, x86.with_suffix("") / "algebraic.rs", sir)
 
 
+    yield read(commit_rules, SIR, memory / "commit_ops.rs")
     yield read(partial_rules, SIR, memory / "pass_partial_forward.rs")
     yield read(forwarding_rules, SIR, memory / "pass_store_load_forwarding.rs", passes / "analysis/sir_analysis.rs")
     yield read(alias_rules, SIR, passes / "analysis/shared.rs", memory / "pass_store_load_forwarding.rs")
