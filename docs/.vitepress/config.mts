@@ -56,6 +56,10 @@ export default defineConfig({
                       link: "/ja/guide/systemverilog-reference",
                     },
                     {
+                      text: "実行モデル",
+                      link: "/ja/guide/systemverilog-execution",
+                    },
+                    {
                       text: "DPI-C",
                       link: "/ja/guide/systemverilog-dpi",
                     },
@@ -189,6 +193,10 @@ export default defineConfig({
                 {
                   text: "Conformance and Deviations",
                   link: "/guide/systemverilog-reference",
+                },
+                {
+                  text: "Execution Model",
+                  link: "/guide/systemverilog-execution",
                 },
                 {
                   text: "DPI-C",
