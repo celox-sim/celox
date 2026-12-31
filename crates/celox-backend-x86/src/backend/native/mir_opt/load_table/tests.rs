@@ -63,6 +63,34 @@ fn bank(offsets: &[i32; 8]) -> MFunction {
 }
 
 #[test]
+fn bank_loads_keep_their_frame_base() {
+    use super::super::tests::run_frame_load;
+
+    for mixed in [true, false] {
+        let mut offsets = [0, 3, 1, 4, 2, 5, 6, 7].map(|i| 128 + i * 4);
+        if mixed {
+            offsets[0] = 32;
+        }
+        let mut f = bank(&offsets);
+        f.frame_window = Some(FrameWindow {
+            base: 128,
+            size: 64,
+        });
+        let MInst::Store { offset, .. } = &mut f.blocks[11].insts[0] else {
+            unreachable!()
+        };
+        *offset = 8;
+        // Key 9 selects the last frame load even if the minimum offset
+        // belongs to the state. The same frame-only bank should still fold.
+        let before = run_frame_load(f.clone(), 9);
+        assert_eq!(before, 0x7a);
+        run(&mut f);
+        assert_eq!(run_frame_load(f.clone(), 9), before);
+        assert_eq!(f.blocks.len(), if mixed { 12 } else { 4 });
+    }
+}
+
+#[test]
 fn bank_offsets_select_one_load_and_preserve_constant_arms() {
     for (stride, entry_size) in [(3, OpSize::S8), (100, OpSize::S16), (10000, OpSize::S32)] {
         let offsets = [7, 2, 4, 1, 0, 6, 5, 3].map(|i| 31 + i * stride);
