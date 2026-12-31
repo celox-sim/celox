@@ -289,3 +289,43 @@ fn circular_bitmap_scans_keep_side_effects_non_circular_masks_and_other_outputs(
         assert_eq!(format!("{function:?}"), before);
     }
 }
+
+#[test]
+fn circular_scan_checks_all_temporaries_before_editing() {
+    fn scan() -> Scan {
+        Scan {
+            entry: BlockId(0),
+            latch: BlockId(5),
+            exit: BlockId(6),
+            blocks: (1..=5).map(BlockId).collect(),
+            found: VReg(20),
+            distance: VReg(21),
+            origin: VReg(6),
+            width: 8,
+            bitmap: Bitmap::Or(
+                Box::new(Bitmap::Word(VReg(2))),
+                Box::new(Bitmap::And(
+                    Box::new(Bitmap::Constant(true)),
+                    Box::new(Bitmap::Not(Box::new(Bitmap::Broadcast(VReg(3))))),
+                )),
+            ),
+        }
+    }
+
+    let mut success = fixture(8, 0);
+    let before = success.vregs.count();
+    apply(&mut success, vec![scan()]);
+    success.verify();
+    let required = success.vregs.count() - before;
+    assert_eq!(required, 18);
+    let mut exact = success.vregs.clone();
+    exact.set_next_for_test(u32::MAX - required);
+    assert!(has_vreg_capacity(&exact, scan().bitmap.temporaries() + 12));
+    for free in 0..required {
+        let mut function = fixture(8, 0);
+        function.vregs.set_next_for_test(u32::MAX - free);
+        let before = format!("{function:?}");
+        apply(&mut function, vec![scan()]);
+        assert_eq!(format!("{function:?}"), before);
+    }
+}
