@@ -148,12 +148,9 @@ impl Ff<'_, '_> {
     pub(super) fn default_reg(&mut self, id: SourceVarId) -> RegisterId {
         let var = self.m.var(id);
         let width = var.width;
+        // Preserve both planes. The default of a four-state variable is
+        // X (Table 6-7). Clearing its value plane would produce Z.
         let (value, mask) = var.default_bits(self.m.four_state);
-        let value = if var.union_default.is_some() {
-            value
-        } else {
-            BigUint::zero()
-        };
         let reg = if mask.is_zero() {
             self.b.alloc_bit(width, false)
         } else {
