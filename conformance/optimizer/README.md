@@ -4,7 +4,8 @@
 
 Run `python3 -B conformance/optimizer/check.py` from the repository root
 with the repository's Rust toolchain, Lean 4.30.0 and Std. Use
-`--lean /path/to/lean` to select a binary.
+`--lean /path/to/lean` to select a binary. `--jobs N` bounds the number
+of parallel Lean processes (default up to four).
 This checks the following theorems once for **all programs in the models**.
 There is no per-compilation solver or fallback.
 
@@ -130,15 +131,18 @@ the Rust frontend's construction or scheduling of the instruction list.
 
 [SirExecution.lean](SirExecution.lean) defines `Execution.Equivalent`. For
 every initial memory and every finite sequence of input patches and requests,
-the two programs must have the same observations. Choose a memory projection
+including caller arguments, the two programs must have the same observations. Choose a memory projection
 to expose the output objects, or use the identity to compare all storage.
 Inputs write fixed bit ranges before each request.
 
 * Runtime events expose the site and the ordered argument values, including
   both payload and mask. Each completed request exposes its kind and the
   projected memory. An error reports its code and projected memory.
-* Each unit starts with fresh registers. Blocks run their instructions in
-  order. Jump arguments read a common predecessor snapshot. Branch and Switch
+* Each unit starts with fresh registers. Its positional arguments supply
+  payload and mask, truncated to the formal widths. A missing argument list
+  defaults to the empty list. A wrong arity stops with `invalid`. A loop
+  back to the entry uses the edge arguments. Blocks run in instruction order.
+  Jump arguments read a common predecessor snapshot. Branch and Switch
   use raw payload bits as in the [interpreter](../../crates/celox-sir/src/interp.rs).
   Missing blocks, bad transfers and missing roots have a distinct invalid status.
 * Input patches and memory retain both planes. A two-state Load of at
@@ -162,13 +166,19 @@ changes an observable X to Z and that a silent loop diverges. It also
 checks parallel argument swaps, event order before a fatal error and a
 FromInputs update that publishes a driven Z.
 
-The model covers sequential update roots, the local rules above, immediates,
-ordinary contiguous loads, stores and copies between storage regions, and
-runtime events. It assumes valid memory ranges and initialized register
-uses. It omits dynamic layouts, sparse commit scheduling, trigger delivery,
-function calls, process suspension and parallel execution. The structural
-CFG condition covers entries, successors, argument counts and widths.
-The full Rust verifier has additional obligations.
+The machine also models contiguous commits, trigger notifications, captures
+and effectful instructions that can return a value, emit events, update
+memory or stop execution. A call can use a shared response function with
+explicit arguments. Its implementation and the runtime scheduler remain
+outside the proof. Structural validity covers entries, successors, argument
+counts and widths. A proof that uses SSA states its extra assumptions.
+
+[SirSimulation.lean](SirSimulation.lean) lifts per-unit simulations to every
+root and input sequence. `equivalent_aligned` permits different control
+paths. A nonempty segment on each side produces the same events and
+related endpoints. This progress requirement prevents a transformation
+from silently losing divergence. Memory views may hide private objects
+only when the relation is preserved by every permitted input and step.
 
 ### Lifting the Rust decisions to sequential programs
 
@@ -194,52 +204,44 @@ It does not verify the Rust CFG simplifier.
 
 ### Connection to the Rust implementation
 
-[check.py](check.py) invokes `cargo rustc --locked --lib` for the SIR optimizer
-and both native backends with their default features in the dev profile.
-It asks rustc to emit its type-checked mid-level IR. This compiler IR
-describes the Rust functions that transform Celox SIR and MIR.
+[check.py](check.py) runs `cargo rustc --locked --lib` on the SIR, design,
+SIR optimizer and native backend crates with the dev profile and default
+features. The emitted rustc MIR describes the **Rust optimizer**. Celox MIR
+is the target-specific program that this optimizer transforms.
 
-[typed_rules.py](typed_rules.py) reads selected basic blocks and follows
-their operands and successors. It extracts the following decisions.
+[typed_rules.py](typed_rules.py) matches selected basic blocks, operands,
+successors and return values in this compiler output. The initial rules
+cover immediate identities on both architectures, x86 selects with equal
+inputs, the equal-arm SIR Mux rule and the final guards in the field and
+XOR rewrites. The path reader checks shared bindings across branches.
+[project_rules.py](project_rules.py) emits Lean definitions and proof
+obligations. A separate reader starts from the Rust source and must produce
+byte-for-byte identical Lean. `Projected.lean` is generated in a fresh
+directory under `work/` with all other temporary proof inputs and outputs.
 
-* AArch64 and x86-64 immediate identities, including immediate types,
-  register operands, move construction and writeback.
-* The equal-arm Mux comparison and replacement when SCCP reaches that case.
-* The final bounds and width comparisons for bit extraction. For XOR
-  folding, check that the guard consults the replacement source in the
-  two-state set, plus the leaf count, collisions and nonempty mask.
-
-[project_rules.py](project_rules.py) emits Lean definitions and equivalence
-proofs against the modeled rules. A second reader checks the surrounding
-Rust source patterns and must produce the same obligations. The runner
-checks the reported axioms against `propext`, `Classical.choice` and
-`Quot.sound`. For each of five negative tests it independently edits a
-temporary source copy and the corresponding rustc output in memory. The
-projections must agree and Lean must reject the resulting proof. Temporary
-MIR and Lean files stay in a fresh directory under `work/`.
-
-The CI lint job runs these checks for full Rust coverage and for changes
-whose test scope includes any of the three crates. Run the reader tests with
+The runner checks imports before their users. It compares every requested
+axiom report with the registry in `check.py` and permits only `propext`,
+`Classical.choice` and `Quot.sound`. Each negative test changes an isolated
+source copy and the corresponding typed dump in memory. Both readers must
+still agree. Lean must reject the named theorem with a proof failure.
+A parse error, timeout, unchanged output or failure of another theorem
+fails the test. Run the reader tests with
 `python3 -B -m unittest discover -s conformance/optimizer`.
 
-Both readers and rustc are trusted. The printed MIR format, closure names
-and debug bindings depend on the pinned compiler. An unsupported block
-shape in the selected fragments can require a reader update even if a
-refactor preserves behavior. Review such changes against fresh compiler
-output. The translation covers normal returns and assumes the surrounding
-control flow reaches the matched regions with the indicated inputs.
-The proof assumes correct IR semantics, types, valid addresses, representable
-offsets, sound effect summaries and correct identification of expression
-regions with private temporaries. SSA matching, construction of fresh
-registers, the Rust dependency graph and its worklist implementation are
-outside the correspondence check. The x86-64 marking model assumes unique
-scalar definitions and observable roots without scalar destinations.
+### Trusted boundary
 
-These results leave open the other optimizer passes, the full Rust pass
-dispatch and the correspondence of the models with the executable IR.
-Transformations that change scheduling, block boundaries or loop structure
-still need pass-specific simulations or another proof of equivalence.
-The Z3 tests below exercise the Rust implementation on selected programs.
+Both readers and rustc are trusted. The printed MIR format, closure names
+and debug bindings depend on the pinned compiler. Review matching changes
+against fresh compiler output. The correspondence checks the selected
+fragments on normal returns. It assumes control reaches them with the
+indicated operands. A pass proof in Lean also needs its modeled traversal,
+state, layout and effects to agree with the actual caller. The executable
+Rust optimizer as a whole has no end-to-end refinement proof here.
+
+Each theorem applies only to its stated input language.
+In particular, valid addresses, representable widths and matching effect
+summaries are required where assumed in the model. The Z3 tests below
+exercise the Rust implementation on selected programs.
 
 ## Z3 checks
 

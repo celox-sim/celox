@@ -26,38 +26,37 @@ theorem normalize_sound {c : Nat} (cond : Sir.Word c) (yes no : Sir.Word w) :
   · simp only [ne_eq, one, not_false_eq_true, ↓reduceIte, false_and]
     rfl
 
-/-- Four fresh register IDs per assignment. Reuse the operand register
+/-- Five fresh register IDs per assignment. Reuse the operand register
     for identical arms so the projected equal-arm rule can actually fire. -/
 def capture (i : Nat) : RHS → List (Op w)
   | .read src => [.load i src 0]
   | .select cond yes no =>
     [.load (i+1) cond 0, .load (i+2) yes 0] ++
-    (if yes = no then [.localOp (.mux i (i+1) (i+2) (i+2) rfl rfl)]
-    else [.load (i+3) no 0, .localOp (.mux i (i+1) (i+2) (i+3) rfl rfl)]) ++
-    [.normalizeConditional i (i+1)]
+    (if yes = no then [.localOp (.mux (i+4) (i+1) (i+2) (i+2) rfl rfl)]
+    else [.load (i+3) no 0, .localOp (.mux (i+4) (i+1) (i+2) (i+3) rfl rfl)]) ++
+    [.normalizeConditional i (i+1) (i+4) rfl]
 
 def captures (w i : Nat) : List Assignment → List (Op w)
   | [] => []
-  | a :: xs => capture i a.rhs ++ captures w (i+4) xs
+  | a :: xs => capture i a.rhs ++ captures w (i+5) xs
 
 def stores (w i : Nat) : List Assignment → List (Op w)
   | [] => []
-  | a :: xs => .store a.dst 0 w i (Nat.le_refl _) :: stores w (i+4) xs
+  | a :: xs => .store a.dst 0 w i (Nat.le_refl _) :: stores w (i+5) xs
 
 abbrev run (code : List (Op w)) (s : Regs w) := body true (fun _ => false) code s
 
 private theorem run_append (xs ys : List (Op w)) (s : Regs w) :
     run (xs ++ ys) s =
-      let (es, t) := run xs s
-      let (fs, u) := run ys t
-      (es ++ fs, u) := by
-  unfold run
-  induction xs generalizing s with
-  | nil => rfl
-  | cons i xs ih => simp only [List.cons_append, body, ih, List.append_assoc]
+      let (es, t, stop) := run xs s
+      match stop with
+      | some status => (es, t, some status)
+      | none =>
+        let (fs, u, result) := run ys t
+        (es ++ fs, u, result) := body_append true (fun _ => false) xs ys s
 
 private theorem one (i : Nat) (rhs : RHS) (s : Regs w) :
-    ∃ t : Regs w, run (capture i rhs) s = ([], t) ∧ t.world = s.world ∧
+    ∃ t : Regs w, run (capture i rhs) s = ([], t, none) ∧ t.world = s.world ∧
       decode (t.regs i) = evaluate (view w s.world) rhs ∧
       ∀ j < i, t.regs j = s.regs j := by
   cases rhs with
@@ -72,25 +71,25 @@ private theorem one (i : Nat) (rhs : RHS) (s : Regs w) :
     by_cases same : y = n
     · subst n
       simp [run, body, execute, capture, Sir.step, Sir.write, Sir.mux_same] at mux ⊢
-      exact ⟨mux, fun j hj => by simp [show i ≠ j by omega, show i+1 ≠ j by omega, show i+2 ≠ j by omega]⟩
+      exact ⟨mux, fun j hj => by simp [show i ≠ j by omega, show i+1 ≠ j by omega, show i+2 ≠ j by omega, show i+4 ≠ j by omega]⟩
     · simp [run, body, execute, capture, same, Sir.step, Sir.write]
       exact ⟨mux, fun j hj => by
-        simp [show i ≠ j by omega, show i+1 ≠ j by omega, show i+2 ≠ j by omega, show i+3 ≠ j by omega]⟩
+        simp [show i ≠ j by omega, show i+1 ≠ j by omega, show i+2 ≠ j by omega, show i+4 ≠ j by omega, show i+3 ≠ j by omega]⟩
 
 /-- Interpret the live result registers as an ordered queue of NBA updates. -/
 def queued (i : Nat) (s : Regs w) : List Assignment → List (Update w)
   | [] => []
-  | a :: xs => (a.dst, decode (s.regs i)) :: queued (i+4) s xs
+  | a :: xs => (a.dst, decode (s.regs i)) :: queued (i+5) s xs
 
 theorem capture_sound (xs : List Assignment) (i : Nat) (s : Regs w) :
-    ∃ t : Regs w, run (captures w i xs) s = ([], t) ∧ t.world = s.world ∧
+    ∃ t : Regs w, run (captures w i xs) s = ([], t, none) ∧ t.world = s.world ∧
       queued i t xs = sample (view w s.world) xs ∧
       ∀ j < i, t.regs j = s.regs j := by
   induction xs generalizing i s with
   | nil => exact ⟨s, rfl, rfl, rfl, fun _ _ => rfl⟩
   | cons a xs ih =>
     obtain ⟨t, first, mem, value, older⟩ := one i a.rhs s
-    obtain ⟨u, rest, mem', values, kept⟩ := ih (i+4) t
+    obtain ⟨u, rest, mem', values, kept⟩ := ih (i+5) t
     refine ⟨u, ?_, mem'.trans mem, ?_, fun j hj => (kept j (by omega)).trans (older j hj)⟩
     · simp only [captures, run_append, first, rest, List.nil_append]
     · rw [queued, values, mem, kept i (by omega), value]
@@ -104,18 +103,18 @@ private theorem view_store (m : Memory) (dst : Nat) (x : Sir.Word w) :
   · simp [view, put, load, store, same]
 
 theorem publish_sound (xs : List Assignment) (i : Nat) (s : Regs w) :
-    ∃ t : Regs w, run (stores w i xs) s = ([], t) ∧
+    ∃ t : Regs w, run (stores w i xs) s = ([], t, none) ∧
       view w t.world = publish (queued i s xs) (view w s.world) := by
   induction xs generalizing i s with
   | nil => exact ⟨s, rfl, rfl⟩
   | cons a xs ih =>
     let next := { s with world := store s.world a.dst 0 w (unpack (s.regs i)) }
-    obtain ⟨t, rest, result⟩ := ih (i+4) next
+    obtain ⟨t, rest, result⟩ := ih (i+5) next
     refine ⟨t, ?_, ?_⟩
     · unfold run at rest ⊢
       simp only [stores, body, execute, List.nil_append]
       exact rest
-    · have same : queued (i+4) next xs = queued (i+4) s xs := by
+    · have same : queued (i+5) next xs = queued (i+5) s xs := by
         suffices ∀ (k : Nat) (ys : List Assignment), queued k next ys = queued k s ys from this _ _
         intro k ys
         induction ys generalizing k with
@@ -128,7 +127,7 @@ def code (w : Nat) (xs : List Assignment) : List (Op w) :=
   captures w 0 xs ++ stores w 0 xs
 
 theorem slot_sound (xs : List Assignment) (s : Regs w) :
-    ∃ t : Regs w, run (code w xs) s = ([], t) ∧ view w t.world = slot (view w s.world) xs := by
+    ∃ t : Regs w, run (code w xs) s = ([], t, none) ∧ view w t.world = slot (view w s.world) xs := by
   obtain ⟨t, captured, unchanged, queue, _⟩ := capture_sound xs 0 s
   obtain ⟨u, stored, result⟩ := publish_sound xs 0 t
   refine ⟨u, ?_, ?_⟩
@@ -145,7 +144,7 @@ def program (w : Nat) (xs : List Assignment) : SirProgram :=
     | _, _ => none⟩
 
 def request := Request.update 0 .transition
-def inputs : List Input := [⟨[], request⟩]
+def inputs : List Input := [⟨[], request, []⟩]
 
 theorem valid_program (w : Nat) (xs : List Assignment) : ValidRoots (program w xs) := by
   constructor
@@ -156,21 +155,23 @@ theorem valid_program (w : Nat) (xs : List Assignment) : ValidRoots (program w x
     simp only [List.mem_singleton] at mem
     subst u
     constructor
-    · exact ⟨.ret, rfl⟩
+    · exact ⟨_, .ret, rfl⟩
     · intro pc ps term eq
       cases pc <;> simp [layout, unit] at eq
       obtain ⟨rfl, rfl⟩ := eq
       simp [successors]
 
-private theorem completed (xs : List Assignment) (m : Memory) :
-    let final := slot (view w m) xs
-    Sir.Trace.eval (machine (view w) ((program w xs).map (lower true))) 5 (.ready m inputs) =
+private theorem completed {V : Type} (project : State w → V) (xs : List Assignment) (m : Memory) :
+    let final := project (slot (view w m) xs)
+    Sir.Trace.eval (machine (project ∘ view w) ((program w xs).map (lower true))) 5 (.ready m inputs) =
       some ([.completed request final], .returned, final) := by
   obtain ⟨t, codeResult, result⟩ := slot_sound xs (initial (fun _ => w) m)
-  unfold run at codeResult
+  unfold run initial at codeResult
+  unfold initial at result
   simp only [Sir.Trace.eval, machine, inputs, request, select, Roots.map, program, unit, lower,
     Option.map_some, List.map_cons, List.map_nil, ↓reduceIte, Input.drive, List.foldl_nil,
-    codeResult, finish, choose, result]
+    signature, Option.getD_some, List.headD_nil, List.length_nil, bindArguments, List.zip_nil_left,
+    codeResult, finish, choose, Function.comp_apply, result]
   rfl
 
 /-- Composition with the Rust-projected rules. Only the unoptimized trace
@@ -180,7 +181,7 @@ theorem optimized_slot (xs : List Assignment) (m : Memory) (stages : List Stage)
     observe true (view w) (optimize true stages (program w xs)) m inputs
       (.finished [.completed request final] (.returned, final)) := by
   rw [← optimizer_correct true (view w) stages (program w xs) m inputs]
-  exact Sir.Trace.eval_sound (completed xs m (w := w))
+  exact Sir.Trace.eval_sound (completed id xs m (w := w))
 
 def memory (s : State w) : Memory := fun a => unpack (encode (s a))
 
