@@ -8,6 +8,11 @@ impl super::super::super::SimBackend for NativeBackend {
     fn finish_background_work(&mut self) {
         self.parallel_dispatch.stop_tier3_worker();
         self.speculative.finish_run();
+        let retired_pgo = self.pgo.finish_run();
+        if retired_pgo.is_some() {
+            self.install_extern_functions();
+        }
+        drop(retired_pgo);
         #[cfg(lazy_native_functions)]
         if let Some(functions) = self.compiled.lazy_functions() {
             functions.finish();
@@ -29,19 +34,28 @@ impl super::super::super::SimBackend for NativeBackend {
     }
 
     fn compiled_scheduler_budget(&self) -> u64 {
-        self.speculative.scheduler_budget()
+        self.speculative
+            .scheduler_budget()
+            .min(self.pgo.scheduler_budget())
     }
 
     fn account_compiled_slots(&mut self, count: u64) {
+        self.pgo.note_compiled_scheduler();
         self.speculative_poll_and_adopt(count);
+        self.pgo_poll_and_adopt(count);
     }
 
     fn eval_comb(&mut self) -> Result<(), SimulatorErrorCode> {
         self.sync_tier3_memory();
+        self.pgo.note_comb();
         self.speculative_poll_and_adopt(1);
+        self.pgo_poll_and_adopt(1);
         if let Some(entry) = self.speculative.active_comb() {
             let tier1 = self.compiled.comb_func;
             return self.call_speculative_or_tier1(entry, tier1, true);
+        }
+        if let Some(pgo_comb) = self.pgo.active_comb() {
+            return self.call_func_timed(pgo_comb);
         }
         if self.lane_comb_kernel() && !self.compiled.layout.settle_check() {
             let compiled = Arc::clone(&self.compiled);
@@ -98,9 +112,14 @@ impl super::super::super::SimBackend for NativeBackend {
 
     fn eval_apply_ff_at(&mut self, event: NativeEventRef) -> Result<(), SimulatorErrorCode> {
         self.sync_tier3_memory();
+        self.pgo.note_event(event.id);
         self.speculative_poll_and_adopt(1);
+        self.pgo_poll_and_adopt(1);
         if let Some(entry) = self.speculative.active_event(event.id) {
             return self.call_speculative_or_tier1(entry, event.func, false);
+        }
+        if let Some(pgo_ev) = self.pgo.active_event(event.id) {
+            return self.call_func_timed(pgo_ev);
         }
         if self.lane_event_kernel(event) {
             let compiled = Arc::clone(&self.compiled);
@@ -152,7 +171,9 @@ impl super::super::super::SimBackend for NativeBackend {
 
     fn eval_comb_apply_ff_at(&mut self, event: NativeEventRef) -> Result<(), SimulatorErrorCode> {
         self.sync_tier3_memory();
+        self.pgo.note_comb_apply(event.id);
         self.speculative_poll_and_adopt(1);
+        self.pgo_poll_and_adopt(1);
         if self.speculative.is_active() {
             if let Some(entry) = self.speculative.active_comb_apply(event.id) {
                 let tier1 = event.comb_apply_func.unwrap_or(event.func);
@@ -160,6 +181,9 @@ impl super::super::super::SimBackend for NativeBackend {
             }
             self.eval_comb()?;
             return self.eval_apply_ff_at(event);
+        }
+        if let Some(pgo_ca) = self.pgo.active_comb_apply(event.id) {
+            return self.call_func_timed(pgo_ca);
         }
         // Partitioned fused comb+FF runs as a single cross-phase kernel,
         // competing with the sequential fused (or sequential comb+FF) path.
@@ -261,7 +285,9 @@ impl super::super::super::SimBackend for NativeBackend {
             return (0, Ok(()));
         }
         self.sync_tier3_memory();
+        self.pgo.note_comb_apply(event.id);
         self.speculative_poll_and_adopt(0);
+        self.pgo_poll_and_adopt(0);
         if self.speculative.is_active() {
             if let Some(entry) = self.speculative.active_comb_apply(event.id) {
                 if self.compiled.options.native_tick_loop && !entry.has_guards {
@@ -271,10 +297,17 @@ impl super::super::super::SimBackend for NativeBackend {
             }
             return (1, self.eval_comb_apply_ff_at(event));
         }
-        let spec_budget = self.speculative.scheduler_budget();
+        let spec_budget = self
+            .speculative
+            .scheduler_budget()
+            .min(self.pgo.scheduler_budget());
         if spec_budget < u64::MAX {
             let batch = count.min(spec_budget);
-            let (completed, result) = if let Some(comb_apply_func) = event.comb_apply_func {
+            let comb_apply_func = self
+                .pgo
+                .active_comb_apply(event.id)
+                .or(event.comb_apply_func);
+            let (completed, result) = if let Some(comb_apply_func) = comb_apply_func {
                 if self.compiled.options.native_tick_loop {
                     self.call_func_many_timed(comb_apply_func, batch)
                 } else {
@@ -284,7 +317,15 @@ impl super::super::super::SimBackend for NativeBackend {
                 (1, self.eval_comb_apply_ff_at(event))
             };
             self.speculative_poll_and_adopt(completed);
+            self.pgo_poll_and_adopt(completed);
             return (completed, result);
+        }
+        if let Some(pgo_ca) = self.pgo.active_comb_apply(event.id) {
+            return if self.compiled.options.native_tick_loop {
+                self.call_func_many_timed(pgo_ca, count)
+            } else {
+                (1, self.call_func_timed(pgo_ca))
+            };
         }
         let has_parallel = self.lane_fused_kernel(event)
             || self.lane_comb_kernel()
@@ -376,19 +417,24 @@ impl super::super::super::SimBackend for NativeBackend {
     }
 
     fn eval_only_ff_at(&mut self, event: NativeEventRef) -> Result<(), SimulatorErrorCode> {
+        self.pgo.note_eval_only(event.addr);
         self.speculative_poll_and_adopt(1);
+        self.pgo_poll_and_adopt(1);
         self.pending_split_applies = self.pending_split_applies.saturating_add(1);
         if let Some(entry) = self.speculative.active_eval_only(&event.addr) {
             return self.call_speculative_or_tier1(entry, event.func, false);
         }
-        self.call_func_timed(event.func)
+        let func = self.pgo.active_eval_only(&event.addr).unwrap_or(event.func);
+        self.call_func_timed(func)
     }
 
     fn apply_ff_at(&mut self, event: NativeEventRef) -> Result<(), SimulatorErrorCode> {
+        self.pgo.note_apply(event.addr);
         let res = if let Some(entry) = self.speculative.active_apply(&event.addr) {
             self.call_speculative_or_tier1(entry, event.func, false)
         } else {
-            self.call_func_timed(event.func)
+            let func = self.pgo.active_apply(&event.addr).unwrap_or(event.func);
+            self.call_func_timed(func)
         };
         self.pending_split_applies = self.pending_split_applies.saturating_sub(1);
         res
@@ -400,11 +446,13 @@ impl super::super::super::SimBackend for NativeBackend {
 
     fn run_process(&mut self, index: usize) -> Result<(), SimulatorErrorCode> {
         self.sync_tier3_memory();
+        self.pgo.note_process(index);
         self.speculative_poll_and_adopt(0);
-        let func = *self
-            .compiled
-            .process_funcs
-            .get(index)
+        self.pgo_poll_and_adopt(0);
+        let func = self
+            .pgo
+            .active_process(index)
+            .or_else(|| self.compiled.process_funcs.get(index).copied())
             .ok_or(SimulatorErrorCode::InternalError)?;
         let res = self.call_func_timed(func);
         if self.speculative.take_deopt_pending() {
@@ -416,9 +464,14 @@ impl super::super::super::SimBackend for NativeBackend {
     fn prepare_process(&mut self, index: usize) -> Option<celox_runtime::backend::PreparedProcess> {
         self.sync_tier3_memory();
         self.speculative_poll_and_adopt(0);
+        self.pgo_poll_and_adopt(0);
         self.compiled.process_funcs.get(index)?;
+        let code: Arc<dyn celox_runtime::backend::NativeProcessCode> = self
+            .pgo
+            .active_process_code()
+            .unwrap_or_else(|| self.compiled.clone());
         Some(celox_runtime::backend::PreparedProcess::new(
-            self.compiled.clone(),
+            code,
             self.memory.owner(),
             index,
             self.memory.as_mut_ptr().cast(),
