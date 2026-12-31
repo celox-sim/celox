@@ -1174,20 +1174,20 @@ pub(super) fn check_implicit_port_connections(
         {
             continue;
         }
-        let (actual_ty, actual_is_net, actual_is_interconnect, actual_net_resolution) =
+        let (actual_ty, actual_is_net, actual_is_interconnect, actual_net_kind) =
             if let Some(port) = parent.ports().iter().find(|p| p.name() == actual_name) {
                 (
                     port.r#type(),
                     port.is_net(),
                     port.is_interconnect(),
-                    port.net_resolution(),
+                    port.net_kind(),
                 )
             } else if let Some(signal) = parent.signals().iter().find(|s| s.name() == actual_name) {
                 (
                     signal.r#type(),
                     signal.is_net(),
                     signal.is_interconnect(),
-                    signal.net_resolution(),
+                    signal.net_kind(),
                 )
             } else {
                 continue;
@@ -1205,7 +1205,7 @@ pub(super) fn check_implicit_port_connections(
         // same bit width.
         if actual_is_net
             && formal_port.is_net()
-            && actual_net_resolution != formal_port.net_resolution()
+            && actual_net_kind != formal_port.net_kind()
             && actual_ty.unpacked_ranges().is_empty()
             && formal_ty.unpacked_ranges().is_empty()
             && actual_ty.resolved_width().is_some()
@@ -1232,7 +1232,13 @@ pub(super) fn check_implicit_port_connections(
                         unpacked_range_size(a).is_some()
                             && unpacked_range_size(a) == unpacked_range_size(b)
                     })
-                    && actual_ty.resolved_width() == formal_ty.resolved_width();
+                    && match (actual_ty.resolved_width(), formal_ty.resolved_width()) {
+                        (Some(actual_width), Some(formal_width)) => {
+                            formal_width.checked_mul(count) == Some(actual_width)
+                        }
+                        (None, None) => true,
+                        _ => false,
+                    };
                 let distributed_packed = actual_dims.is_empty()
                     && formal_dims.is_empty()
                     && integral_four_state(actual_ty).is_some()

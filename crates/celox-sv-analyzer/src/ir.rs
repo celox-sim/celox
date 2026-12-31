@@ -1336,6 +1336,7 @@ pub struct Port {
     is_net: bool,
     unresolved_net: bool,
     net_resolution: crate::ast::NetResolution,
+    net_kind: crate::ast::NetKind,
     default: Option<ConstExpr>,
     pattern_target: Option<crate::ast::Type>,
     site: Option<SourceSpan>,
@@ -1352,6 +1353,7 @@ impl PartialEq for Port {
             && self.is_net == other.is_net
             && self.unresolved_net == other.unresolved_net
             && self.net_resolution == other.net_resolution
+            && self.net_kind == other.net_kind
             && self.default == other.default
             && self.pattern_target == other.pattern_target
     }
@@ -1365,6 +1367,7 @@ pub struct Signal {
     is_net: bool,
     unresolved_net: bool,
     net_resolution: crate::ast::NetResolution,
+    net_kind: crate::ast::NetKind,
     package_variable: Option<(String, String)>,
     hierarchical: Option<String>,
     pub(crate) shared_process_control: bool,
@@ -1381,6 +1384,7 @@ impl PartialEq for Signal {
             && self.is_net == other.is_net
             && self.unresolved_net == other.unresolved_net
             && self.net_resolution == other.net_resolution
+            && self.net_kind == other.net_kind
             && self.package_variable == other.package_variable
             && self.hierarchical == other.hierarchical
             && self.shared_process_control == other.shared_process_control
@@ -1439,6 +1443,7 @@ impl Signal {
             is_net,
             unresolved_net: false,
             net_resolution: crate::ast::NetResolution::Wire,
+            net_kind: crate::ast::NetKind::Wire,
             package_variable: None,
             hierarchical: None,
             shared_process_control: false,
@@ -1561,6 +1566,16 @@ impl Signal {
         self.net_resolution = resolution;
         self
     }
+
+    /// The authored net-type identity of the net (IEEE 1800-2023 6.6, 23.3.2.3).
+    pub fn net_kind(&self) -> crate::ast::NetKind {
+        self.net_kind
+    }
+
+    pub(crate) fn with_net_kind(mut self, kind: crate::ast::NetKind) -> Self {
+        self.net_kind = kind;
+        self
+    }
 }
 
 impl Port {
@@ -1575,6 +1590,7 @@ impl Port {
             is_net,
             unresolved_net: false,
             net_resolution: crate::ast::NetResolution::Wire,
+            net_kind: crate::ast::NetKind::Wire,
             default: None,
             pattern_target: None,
             site: None,
@@ -1680,6 +1696,16 @@ impl Port {
 
     pub(crate) fn with_net_resolution(mut self, resolution: crate::ast::NetResolution) -> Self {
         self.net_resolution = resolution;
+        self
+    }
+
+    /// The authored net-type identity of the port's net (IEEE 1800-2023 6.6, 23.3.2.3).
+    pub fn net_kind(&self) -> crate::ast::NetKind {
+        self.net_kind
+    }
+
+    pub(crate) fn with_net_kind(mut self, kind: crate::ast::NetKind) -> Self {
+        self.net_kind = kind;
         self
     }
 

@@ -43,6 +43,7 @@ pub(super) fn ports_from_scope(
     let mut inherited_unresolved = false;
     let mut inherited_resolution = NetResolution::Wire;
     let mut inherited_drive = NetDrive::None;
+    let mut inherited_net_kind = NetKind::Wire;
     // A port type names a type visible in the design element (IEEE
     // 1800-2023 6.18, 23.2.2).
     let declarations = types::scope_type_declarations(syntax_tree)?;
@@ -273,6 +274,13 @@ pub(super) fn ports_from_scope(
         } else {
             inherited_drive
         };
+        inherited_net_kind = if let Some(net_type) = &native.net_type {
+            NetKind::of(net_type)
+        } else if native.direction.is_some() || variable {
+            NetKind::Wire
+        } else {
+            inherited_net_kind
+        };
         let port_site = procedural::source_span_in(native.tokens, syntax_tree.declarations());
         let mut port = Port::new(
             native_port_name(native)?,
@@ -284,6 +292,7 @@ pub(super) fn ports_from_scope(
         .with_unresolved_net(inherited_unresolved)
         .with_net_resolution(inherited_resolution)
         .with_net_drive(inherited_drive)
+        .with_net_kind(inherited_net_kind)
         .with_default(default)
         .with_expression(expression.flatten())
         .with_site(port_site);

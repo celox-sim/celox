@@ -296,6 +296,7 @@ impl Signal {
             unresolved_net: false,
             net_resolution: NetResolution::Wire,
             net_drive: NetDrive::None,
+            net_kind: NetKind::Wire,
             is_const: false,
             package_variable: None,
             hierarchical: None,
@@ -314,6 +315,7 @@ impl Signal {
             unresolved_net: false,
             net_resolution: NetResolution::Wire,
             net_drive: NetDrive::None,
+            net_kind: NetKind::Wire,
             is_const: false,
             package_variable: None,
             hierarchical: None,
@@ -413,6 +415,16 @@ impl Signal {
         self
     }
 
+    /// The authored net-type identity of the net (6.6, 23.3.2.3).
+    pub(crate) fn net_kind(&self) -> NetKind {
+        self.net_kind
+    }
+
+    pub(crate) fn with_net_kind(mut self, kind: NetKind) -> Self {
+        self.net_kind = kind;
+        self
+    }
+
     /// How several drivers of the net combine (6.6).
     pub(crate) fn net_resolution(&self) -> NetResolution {
         self.net_resolution
@@ -446,6 +458,7 @@ impl Port {
             unresolved_net: false,
             net_resolution: NetResolution::Wire,
             net_drive: NetDrive::None,
+            net_kind: NetKind::Wire,
             default: None,
             expression: None,
             site: None,
@@ -531,6 +544,16 @@ impl Port {
 
     pub(crate) fn with_net_drive(mut self, drive: NetDrive) -> Self {
         self.net_drive = drive;
+        self
+    }
+
+    /// The authored net-type identity of the port's net (6.6, 23.3.2.3).
+    pub(crate) fn net_kind(&self) -> NetKind {
+        self.net_kind
+    }
+
+    pub(crate) fn with_net_kind(mut self, kind: NetKind) -> Self {
+        self.net_kind = kind;
         self
     }
 

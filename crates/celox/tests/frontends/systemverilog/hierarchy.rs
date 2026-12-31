@@ -1093,3 +1093,90 @@ fn default_nettype_none_rejects_undeclared_port_connection_identifiers() {
         );
     }
 }
+
+/// IEEE 1800-2023 §23.3.2.3 permits implicit `.name` / `.*` connections between
+/// dissimilar net types of the same bit width even when their data types differ
+/// (such as signing), while still rejecting equivalent net types whose data
+/// types are not equivalent.
+#[test]
+fn implicit_port_connection_preserves_net_type_identity_for_dissimilar_exception() {
+    let accepted = r#"
+        module AnsiPull(input tri1 [7:0] p, output logic [7:0] y);
+            assign y = p;
+        endmodule
+        module NonAnsiPull(q, y);
+            input [7:0] q;
+            tri1 [7:0] q;
+            output logic [7:0] y;
+            assign y = q;
+        endmodule
+        module SupplyChild(input supply1 [7:0] r, output logic [7:0] y);
+            assign y = r;
+        endmodule
+        module CrossPull(input tri1 [7:0] s, output logic [7:0] y);
+            assign y = s;
+        endmodule
+        module WildcardPull(input tri1 [7:0] t, output logic [7:0] y);
+            assign y = t;
+        endmodule
+        module Top(
+            output logic [7:0] ya, yb, yc, yd, ye
+        );
+            wire signed [7:0] p;
+            wire signed [7:0] q;
+            wire signed [7:0] r;
+            tri0 signed [7:0] s;
+            wire signed [7:0] t;
+            assign p = 8'h3c;
+            assign t = 8'ha5;
+            AnsiPull u_a(.p, .y(ya));
+            NonAnsiPull u_b(.q, .y(yb));
+            SupplyChild u_c(.r, .y(yc));
+            CrossPull u_d(.s, .y(yd));
+            WildcardPull u_e(.*, .y(ye));
+        endmodule
+    "#;
+    let mut sim =
+        Simulator::from_sv_sources(vec![(accepted, Path::new("dissimilar_nets.sv"))], "Top")
+            .four_state(true)
+            .build_cranelift()
+            .expect("dissimilar same-width nets should be allowed on implicit connections");
+    assert_eq!(sim.get(sim.signal("ya")), 0x3cu8.into());
+    assert_eq!(sim.get(sim.signal("yb")), 0xffu8.into());
+    assert_eq!(sim.get(sim.signal("yc")), 0xffu8.into());
+    assert_eq!(sim.get(sim.signal("ye")), 0xa5u8.into());
+
+    for (label, parent_decl, child_port) in [
+        ("same wire", "wire signed [7:0] p;", "input wire [7:0] p"),
+        (
+            "wire vs tri synonym",
+            "wire signed [7:0] p;",
+            "input tri [7:0] p",
+        ),
+        ("same tri1", "tri1 signed [7:0] p;", "input tri1 [7:0] p"),
+        (
+            "different width",
+            "wire signed [7:0] p;",
+            "input tri1 [3:0] p",
+        ),
+    ] {
+        let source = format!(
+            "module Child({child_port}, output logic [7:0] y); assign y = 8'h00; endmodule
+             module Top(output logic [7:0] y);
+                 {parent_decl}
+                 Child u(.p, .y(y));
+             endmodule"
+        );
+        let error = Simulator::from_sv_sources(
+            vec![(source.as_str(), Path::new("reject_implicit.sv"))],
+            "Top",
+        )
+        .build_cranelift()
+        .expect_err(&format!("{label} must be rejected"))
+        .to_string();
+        assert!(
+            error.contains("equivalent data types"),
+            "{label}: unexpected error: {error}"
+        );
+    }
+}

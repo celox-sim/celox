@@ -563,6 +563,7 @@ impl ModuleBinding<'_> {
                         unresolved_net: port.unresolved_net,
                         net_resolution: port.net_resolution,
                         net_drive: NetDrive::None,
+                        net_kind: port.net_kind,
                         is_const: false,
                         package_variable: None,
                         hierarchical: None,

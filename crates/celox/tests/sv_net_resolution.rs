@@ -1702,3 +1702,255 @@ fn other_drivers_stay_rejected() {
         assert!(error.contains(diagnostic), "{source}: {error}");
     }
 }
+
+/// A continuous driver on a `trireg` must evaluate its RHS once per update even
+/// when lowered with separate visible and raw charge-storage paths, both for
+/// inlined and out-of-line calls and for partial bit-select drivers.
+#[test]
+fn trireg_continuous_driver_evaluates_effectful_rhs_once() {
+    let stateful_source = r#"`timescale 1ns/1ns
+      module Top;
+        int count;
+        logic en = 1'b0;
+        trireg [7:0] q;
+        function automatic logic [7:0] next_val(input logic enable);
+          count = count + 1;
+          return enable ? count[7:0] : 8'bz;
+        endfunction
+        assign q = next_val(en);
+        initial begin
+          int c0, c1, c2;
+          logic [7:0] v1, v2;
+          #1;
+          c0 = count;
+          en = 1'b1;
+          #1;
+          c1 = count;
+          v1 = q;
+          en = 1'b0;
+          #1;
+          c2 = count;
+          v2 = q;
+          $display("dc1=%0d dc2=%0d match=%0d nonzero=%0d", c1 - c0, c2 - c1, v1 === v2, v1 === c1[7:0]);
+        end
+      endmodule"#;
+
+    let observed_write_source = r#"`timescale 1ns/1ns
+      module Top;
+        logic d = 1'b0;
+        logic side;
+        trireg q;
+        function automatic logic record(input logic x);
+          side = !x;
+          return x;
+        endfunction
+        assign q = record(d);
+        initial begin
+          #1;
+          $display("t1:%b:%b", q, side);
+          d = 1'b1;
+          #1;
+          $display("t2:%b:%b", q, side);
+          d = 1'bz;
+          #1;
+          $display("t3:%b:%b", q, side);
+        end
+      endmodule"#;
+
+    let partial_source = r#"`timescale 1ns/1ns
+      module Top;
+        int c0;
+        int c1;
+        logic [1:0] d = 2'b00;
+        trireg [1:0] q;
+        function automatic logic f0(input logic v);
+          c0 = c0 + 1;
+          return v;
+        endfunction
+        function automatic logic f1(input logic v);
+          c1 = c1 + 1;
+          return v;
+        endfunction
+        assign q[0] = f0(d[0]);
+        assign q[1] = f1(d[1]);
+        initial begin
+          int b0, b1;
+          #1;
+          b0 = c0;
+          b1 = c1;
+          d = 2'b10;
+          #1;
+          $display("a:%b:%0d:%0d", q, c0 - b0, c1 - b1);
+          d = 2'b11;
+          #1;
+          $display("b:%b", q);
+          d = 2'bz0;
+          #1;
+          $display("c:%b", q);
+        end
+      endmodule"#;
+
+    let display_call_source = r#"`timescale 1ns/1ns
+      module Top(output logic q1, q2, q3);
+        logic d = 1'b0;
+        trireg q;
+        function automatic logic log_drive(input logic x);
+          $display("drv:%b", x);
+          return x;
+        endfunction
+        assign q = log_drive(d);
+        initial begin
+          #1;
+          q1 = q;
+          d = 1'b1;
+          #1;
+          q2 = q;
+          d = 1'bz;
+          #1;
+          q3 = q;
+        end
+      endmodule"#;
+
+    let partial_observed_source = r#"`timescale 1ns/1ns
+      module Top;
+        logic [1:0] d = 2'b00;
+        logic s0, s1;
+        trireg [1:0] q;
+        function automatic logic f0(input logic v);
+          s0 = !v;
+          return v;
+        endfunction
+        function automatic logic f1(input logic v);
+          s1 = !v;
+          return v;
+        endfunction
+        assign q[0] = f0(d[0]);
+        assign q[1] = f1(d[1]);
+        initial begin
+          #1;
+          d = 2'b10;
+          #1;
+          $display("a:%b:%b:%b", q, s0, s1);
+          d = 2'b11;
+          #1;
+          $display("b:%b:%b:%b", q, s0, s1);
+          d = 2'bz0;
+          #1;
+          $display("c:%b", q);
+        end
+      endmodule"#;
+
+    let run = |source: &str,
+               four_state: bool,
+               out_of_line: bool,
+               backend: &str,
+               outputs: &[&str]|
+     -> (Vec<String>, Vec<(BigUint, BigUint)>) {
+        let builder =
+            Simulation::from_sv_sources(vec![(source, Path::new("trireg_call.sv"))], "Top")
+                .four_state(four_state);
+        let builder = if out_of_line {
+            builder.force_out_of_line_calls()
+        } else {
+            builder
+        };
+        macro_rules! finish {
+            ($sim:expr) => {{
+                let mut sim = $sim.unwrap();
+                sim.run_until(100).unwrap();
+                let values = outputs
+                    .iter()
+                    .map(|name| {
+                        let sig = sim.signal(name);
+                        sim.get_four_state(sig)
+                    })
+                    .collect();
+                let lines = sim
+                    .drain_runtime_events()
+                    .into_iter()
+                    .filter_map(|event| match event {
+                        celox::RuntimeEvent::Display { message } => {
+                            Some(String::from_utf8_lossy(&message).into_owned())
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                (lines, values)
+            }};
+        }
+        match backend {
+            "interpreter" => finish!(builder.build_interpreter()),
+            "cranelift" => finish!(builder.build()),
+            "wasm" => finish!(builder.build_wasm()),
+            #[cfg(target_arch = "x86_64")]
+            "native" => finish!(builder.build_native()),
+            other => unreachable!("{other}"),
+        }
+    };
+
+    // Stateful self-incrementing counters in continuous calls run on the
+    // timed-direct interpreter; verify each update invokes the RHS once and
+    // stores the exact driven value into charge retention.
+    for out_of_line in [false, true] {
+        assert_eq!(
+            run(stateful_source, true, out_of_line, "interpreter", &[]).0,
+            ["dc1=1 dc2=1 match=1 nonzero=1"],
+            "stateful trireg, out_of_line={out_of_line}"
+        );
+        assert_eq!(
+            run(partial_source, true, out_of_line, "interpreter", &[]).0,
+            ["a:10:0:1", "b:11", "c:10"],
+            "partial trireg 4-state, out_of_line={out_of_line}"
+        );
+        assert_eq!(
+            run(partial_source, false, out_of_line, "interpreter", &[]).0,
+            ["a:10:0:1", "b:11", "c:00"],
+            "partial trireg 2-state, out_of_line={out_of_line}"
+        );
+    }
+
+    let mut backends = vec!["interpreter", "cranelift", "wasm"];
+    if cfg!(target_arch = "x86_64") {
+        backends.push("native");
+    }
+    for &backend in &backends {
+        for out_of_line in [false, true] {
+            assert_eq!(
+                run(observed_write_source, true, out_of_line, backend, &[]).0,
+                ["t1:0:1", "t2:1:0", "t3:1:x"],
+                "observed write trireg, backend={backend}, out_of_line={out_of_line}"
+            );
+            let (lines, values) = run(
+                display_call_source,
+                true,
+                out_of_line,
+                backend,
+                &["q1", "q2", "q3"],
+            );
+            assert_eq!(
+                lines,
+                ["drv:0", "drv:1", "drv:z"],
+                "display call trireg lines, backend={backend}, out_of_line={out_of_line}"
+            );
+            assert_eq!(
+                values,
+                vec![
+                    (0u8.into(), 0u8.into()),
+                    (1u8.into(), 0u8.into()),
+                    (1u8.into(), 0u8.into()),
+                ],
+                "display call trireg values, backend={backend}, out_of_line={out_of_line}"
+            );
+            assert_eq!(
+                run(partial_observed_source, true, out_of_line, backend, &[]).0,
+                ["a:10:1:0", "b:11:0:0", "c:10"],
+                "partial observed trireg 4-state, backend={backend}, out_of_line={out_of_line}"
+            );
+            assert_eq!(
+                run(partial_observed_source, false, out_of_line, backend, &[]).0,
+                ["a:10:1:0", "b:11:0:0", "c:00"],
+                "partial observed trireg 2-state, backend={backend}, out_of_line={out_of_line}"
+            );
+        }
+    }
+}

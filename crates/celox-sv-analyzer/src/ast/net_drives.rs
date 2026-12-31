@@ -39,6 +39,7 @@ pub(super) fn lower(ports: &mut [Port], signals: &mut [Signal], processes: &mut 
                 continue;
             }
             port.net_resolution = NetResolution::Wire;
+            port.net_kind = signal.net_kind;
         }
         // Keep the implicit driver even when the net connects to a child.
         // Collapsing an inout joins its drivers to this wire, so a child

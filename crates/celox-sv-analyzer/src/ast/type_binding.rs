@@ -313,6 +313,7 @@ fn net_signal(
         .with_unresolved_net(net_type == "uwire")
         .with_net_resolution(NetResolution::of(net_type))
         .with_net_drive(drive)
+        .with_net_kind(NetKind::of(net_type))
 }
 
 /// The implicit scalar net `name` of net type `net_type` (IEEE 1800-2023

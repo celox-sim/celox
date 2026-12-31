@@ -503,11 +503,47 @@ pub struct Port {
     unresolved_net: bool,
     net_resolution: NetResolution,
     net_drive: NetDrive,
+    net_kind: NetKind,
     default: Option<ConstExpr>,
     /// The expression of an explicitly named port (IEEE 1800-2023
     /// 23.2.2.2), which a continuous connection joins to the port.
     expression: Option<celox_sv_syntax::ExprId>,
     site: Option<crate::procedural::SourceSpan>,
+}
+
+/// The authored net-type identity of a net (IEEE 1800-2023 6.6, 23.3.2.3).
+/// Preserved across pull/supply/trireg lowering so implicit port checks can
+/// distinguish dissimilar net types after resolution normalization.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NetKind {
+    #[default]
+    Wire,
+    Uwire,
+    Wand,
+    Wor,
+    Tri0,
+    Tri1,
+    Supply0,
+    Supply1,
+    Trireg,
+    Interconnect,
+}
+
+impl NetKind {
+    pub(crate) fn of(net_type: &str) -> Self {
+        match net_type {
+            "uwire" => Self::Uwire,
+            "wand" | "triand" => Self::Wand,
+            "wor" | "trior" => Self::Wor,
+            "tri0" => Self::Tri0,
+            "tri1" => Self::Tri1,
+            "supply0" => Self::Supply0,
+            "supply1" => Self::Supply1,
+            "trireg" => Self::Trireg,
+            "interconnect" => Self::Interconnect,
+            _ => Self::Wire,
+        }
+    }
 }
 
 /// The capacitive charge strength of a `trireg` net (IEEE 1800-2023 6.6.4.1,
@@ -587,6 +623,7 @@ pub struct Signal {
     unresolved_net: bool,
     net_resolution: NetResolution,
     net_drive: NetDrive,
+    net_kind: NetKind,
     /// The package variable the signal denotes, as `(package, variable)`.
     package_variable: Option<(String, String)>,
     /// The hierarchical name of the signal of another instance the signal
