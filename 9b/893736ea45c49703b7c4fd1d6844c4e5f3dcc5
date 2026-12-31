@@ -1,0 +1,1 @@
+Address review 5113415575. Detect assignment, increment and decrement syntax before a saved temporary can hide side effects from an asynchronous PLA watcher. Check the diagnostic and preserve synchronous evaluation.
