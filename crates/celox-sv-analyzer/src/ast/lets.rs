@@ -13,8 +13,9 @@
 
 use super::*;
 use celox_sv_syntax::{
-    BodyItemKind, Declarations, Expr, ExprId, ExprKind, LetDeclaration, LocalDeclaration,
-    StatementId, StatementKind, TokenRange, TypeId, UnitKind,
+    BodyItemKind, DataTypeKind, Declarations, Expr, ExprId, ExprKind, Field, LetDeclaration,
+    LocalDeclaration, StatementId, StatementKind, TokenRange, TypeAlias, TypeAliasTarget, TypeId,
+    Unit, UnitKind,
 };
 
 /// A call to expand: the `let` it calls and the actual of each formal,
@@ -47,6 +48,7 @@ pub(crate) fn expand(tree: &mut SyntaxTree) -> Converted<()> {
     }
     let mut claimed = HashSet::default();
     let mut expansions = Vec::new();
+    let mut struct_keys = HashSet::default();
     for handle in tree.root_scopes()? {
         let scoped = tree.scoped(handle)?;
         if scoped.root_unit()?.kind == UnitKind::Package {
@@ -54,7 +56,7 @@ pub(crate) fn expand(tree: &mut SyntaxTree) -> Converted<()> {
         }
         let context = AnalysisContext::unspecialized(&scoped);
         let first = expansions.len();
-        plan(&context, &mut claimed, &mut expansions)?;
+        plan(&context, &mut claimed, &mut expansions, &mut struct_keys)?;
         for capture in expansions[first..].iter().flat_map(|e| &e.qualified) {
             if let Capture::Parameter(id, _) = capture {
                 Arc::make_mut(&mut tree.let_parameters).insert(*id);
@@ -76,7 +78,7 @@ pub(crate) fn expand(tree: &mut SyntaxTree) -> Converted<()> {
     expansions.sort_by_key(|expansion| native.expression(expansion.call).tokens.start);
     // The arenas' index is built again once every call is expanded.
     let mut native = tree.declarations_mut();
-    let mut protected = HashSet::default();
+    let mut protected = struct_keys;
     for expansion in &expansions {
         apply(&mut native, expansion, &mut protected);
     }
@@ -97,19 +99,94 @@ struct ScopedLet {
     scope: TokenRange,
 }
 
-/// Collect let declarations with their enclosing sequential/parallel block or
-/// subroutine. Statements outside a nested block retain the enclosing scope.
-fn procedural_lets(
+#[derive(Clone, Copy)]
+struct ScopedTypeAlias<'a> {
+    alias: &'a TypeAlias,
+    scope: TokenRange,
+}
+
+#[derive(Clone)]
+struct ScopedImport {
+    package: String,
+    item: Option<String>,
+    scope: TokenRange,
+    tokens: TokenRange,
+}
+
+fn record_type_alias<'a>(
+    native: &'a Declarations,
+    id: celox_sv_syntax::TypeAliasId,
+    scope: TokenRange,
+    aliases: &mut HashMap<String, Vec<ScopedTypeAlias<'a>>>,
+) {
+    let alias = native.type_alias(id);
+    if matches!(alias.target, TypeAliasTarget::DataType(_)) {
+        aliases
+            .entry(name(&alias.name))
+            .or_default()
+            .push(ScopedTypeAlias { alias, scope });
+    }
+}
+
+fn record_package_imports(
     native: &Declarations,
+    id: celox_sv_syntax::PackageBindingId,
+    scope: TokenRange,
+    imports: &mut Vec<ScopedImport>,
+) {
+    let binding = native.package_binding(id);
+    if binding.kind != celox_sv_syntax::PackageBindingKind::Import {
+        return;
+    }
+    for item in &binding.items {
+        match &item.kind {
+            celox_sv_syntax::PackageBindingItemKind::Wildcard(pkg) => imports.push(ScopedImport {
+                package: name(pkg),
+                item: None,
+                scope,
+                tokens: item.tokens,
+            }),
+            celox_sv_syntax::PackageBindingItemKind::Named { package, name: sym } => {
+                imports.push(ScopedImport {
+                    package: name(package),
+                    item: Some(name(sym)),
+                    scope,
+                    tokens: item.tokens,
+                });
+            }
+            celox_sv_syntax::PackageBindingItemKind::All => {}
+        }
+    }
+}
+
+/// Collect let declarations, typedefs, and imports with their enclosing
+/// sequential/parallel block or subroutine. Statements outside a nested block
+/// retain the enclosing scope.
+fn procedural_items<'a>(
+    native: &'a Declarations,
     roots: &[StatementId],
     scope: TokenRange,
-    items: &mut HashMap<usize, TokenRange>,
+    lets: Option<&mut HashMap<usize, TokenRange>>,
+    aliases: &mut HashMap<String, Vec<ScopedTypeAlias<'a>>>,
+    imports: &mut Vec<ScopedImport>,
 ) {
+    let mut lets = lets;
     let mut pending: Vec<_> = roots.iter().map(|id| (*id, scope)).collect();
     while let Some((id, scope)) = pending.pop() {
         let statement = native.statement(id);
-        if let StatementKind::Declaration(LocalDeclaration::Let(tokens)) = statement.kind {
-            items.insert(tokens.start, scope);
+        match statement.kind {
+            StatementKind::Declaration(LocalDeclaration::Let(tokens)) => {
+                if let Some(lets) = lets.as_deref_mut() {
+                    lets.insert(tokens.start, scope);
+                }
+            }
+            StatementKind::Declaration(LocalDeclaration::TypeAlias(alias_id)) => {
+                record_type_alias(native, alias_id, scope, aliases);
+            }
+            StatementKind::Declaration(LocalDeclaration::PackageBinding(binding_id)) => {
+                record_package_imports(native, binding_id, scope, imports);
+            }
+            _ => {}
         }
         let scope = match statement.kind {
             StatementKind::Block { .. } | StatementKind::Parallel { .. } => statement.tokens,
@@ -193,12 +270,18 @@ fn plan(
     tree: &AnalysisContext<'_>,
     claimed: &mut HashSet<usize>,
     expansions: &mut Vec<Expansion>,
+    struct_keys: &mut HashSet<ExprId>,
 ) -> Converted<()> {
     let native = tree.declarations();
     let unit = tree.root_unit()?;
     // A generate region groups items in the surrounding scope. Each block
     // or conditional/loop branch owns the declarations of its own scope (27.3).
     let mut items = HashMap::default();
+    let mut scoped_aliases: HashMap<String, Vec<ScopedTypeAlias<'_>>> = HashMap::default();
+    let mut scoped_imports: Vec<ScopedImport> = Vec::new();
+    for &binding_id in &unit.package_bindings {
+        record_package_imports(native, binding_id, unit.tokens, &mut scoped_imports);
+    }
     let mut pending: Vec<_> = unit.items.iter().map(|id| (*id, unit.tokens)).collect();
     while let Some((id, owner)) = pending.pop() {
         let item = native.body_item(id);
@@ -225,13 +308,33 @@ fn plan(
                 arms.iter()
                     .map(|arm| (arm.body, native.body_item(arm.body).tokens)),
             ),
+            BodyItemKind::TypeAlias(alias_id) => {
+                record_type_alias(native, *alias_id, owner, &mut scoped_aliases);
+            }
+            BodyItemKind::PackageBinding(binding_id) => {
+                record_package_imports(native, *binding_id, owner, &mut scoped_imports);
+            }
             BodyItemKind::Procedure(id) => {
                 let procedure = native.procedure(*id);
-                procedural_lets(native, &[procedure.body], item.tokens, &mut items);
+                procedural_items(
+                    native,
+                    &[procedure.body],
+                    item.tokens,
+                    Some(&mut items),
+                    &mut scoped_aliases,
+                    &mut scoped_imports,
+                );
             }
             BodyItemKind::Subroutine(id) => {
                 let subroutine = native.subroutine(*id);
-                procedural_lets(native, &subroutine.items, subroutine.tokens, &mut items);
+                procedural_items(
+                    native,
+                    &subroutine.items,
+                    subroutine.tokens,
+                    Some(&mut items),
+                    &mut scoped_aliases,
+                    &mut scoped_imports,
+                );
             }
             BodyItemKind::Unconverted { category, .. } if category == "let" => {
                 items.insert(item.tokens.start, owner);
@@ -270,19 +373,108 @@ fn plan(
         }
         same_name.push(*entry);
     }
-    // The names each body resolves where it is declared, through the
-    // bodies of the earlier `let` declarations it calls.
-    let mut free: HashMap<usize, Vec<String>> = HashMap::default();
-    for entry in &lets {
-        let names = free_names(tree, &native.lets[entry.index], &named, &free)?;
-        free.insert(entry.index, names);
-    }
     // A nested element has a scope of its own.
     let children = unit
         .children
         .iter()
         .map(|id| native.unit(*id).tokens)
         .collect::<Vec<_>>();
+    // Collect class- and method-local typedefs/imports in this unit with their
+    // own enclosing scopes, plus enclosing parent units' visible typedefs.
+    for class in &native.classes {
+        if !contains(unit.tokens, class.tokens)
+            || children.iter().any(|child| contains(*child, class.tokens))
+        {
+            continue;
+        }
+        for &alias_id in &class.type_aliases {
+            record_type_alias(native, alias_id, class.tokens, &mut scoped_aliases);
+        }
+        for method in &class.methods {
+            let subroutine = native.subroutine(method.subroutine);
+            procedural_items(
+                native,
+                &subroutine.items,
+                subroutine.tokens,
+                None,
+                &mut scoped_aliases,
+                &mut scoped_imports,
+            );
+        }
+    }
+    for parent in &native.units {
+        if parent.tokens == unit.tokens || !contains(parent.tokens, unit.tokens) {
+            continue;
+        }
+        for &binding_id in &parent.package_bindings {
+            record_package_imports(native, binding_id, parent.tokens, &mut scoped_imports);
+        }
+        let mut parent_pending: Vec<_> =
+            parent.items.iter().map(|id| (*id, parent.tokens)).collect();
+        while let Some((id, owner)) = parent_pending.pop() {
+            let item = native.body_item(id);
+            match &item.kind {
+                BodyItemKind::Region(nested) => {
+                    parent_pending.extend(nested.iter().map(|id| (*id, owner)))
+                }
+                BodyItemKind::Block { items, .. } if contains(item.tokens, unit.tokens) => {
+                    parent_pending.extend(items.iter().map(|child| (*child, item.tokens)));
+                }
+                BodyItemKind::Loop { body, .. }
+                    if contains(native.body_item(*body).tokens, unit.tokens) =>
+                {
+                    parent_pending.push((*body, native.body_item(*body).tokens));
+                }
+                BodyItemKind::Conditional {
+                    then_body,
+                    otherwise,
+                    ..
+                } => {
+                    for id in std::iter::once(then_body).chain(otherwise) {
+                        let tokens = native.body_item(*id).tokens;
+                        if contains(tokens, unit.tokens) {
+                            parent_pending.push((*id, tokens));
+                        }
+                    }
+                }
+                BodyItemKind::Case { arms, .. } => {
+                    for arm in arms {
+                        let tokens = native.body_item(arm.body).tokens;
+                        if contains(tokens, unit.tokens) {
+                            parent_pending.push((arm.body, tokens));
+                        }
+                    }
+                }
+                BodyItemKind::TypeAlias(alias_id) => {
+                    record_type_alias(native, *alias_id, owner, &mut scoped_aliases);
+                }
+                BodyItemKind::PackageBinding(binding_id) => {
+                    record_package_imports(native, *binding_id, owner, &mut scoped_imports);
+                }
+                _ => {}
+            }
+        }
+    }
+    let type_scopes = PatternTypeScopes {
+        aliases: &scoped_aliases,
+        imports: &scoped_imports,
+    };
+    collect_struct_pattern_keys(
+        native,
+        unit,
+        &children,
+        &type_scopes,
+        &named,
+        &lets,
+        struct_keys,
+    );
+    // The names each body resolves where it is declared, through the
+    // bodies of the earlier `let` declarations it calls.
+    let mut free: HashMap<usize, Vec<String>> = HashMap::default();
+    for entry in &lets {
+        let names = free_names(tree, &native.lets[entry.index], &named, &free, struct_keys)?;
+        free.insert(entry.index, names);
+    }
     let callees = native
         .expression_nodes()
         .filter_map(|(_, node)| match &node.kind {
@@ -419,6 +611,9 @@ fn plan(
 
     let covergroups = &tree.spans().covergroups;
     for (id, node) in native.expression_nodes() {
+        if struct_keys.contains(&id) {
+            continue;
+        }
         let at = node.tokens;
         if !contains(unit.tokens, at) || children.iter().any(|child| contains(*child, at)) {
             continue;
@@ -525,6 +720,479 @@ fn plan(
     Ok(())
 }
 
+struct PatternTypeScopes<'a> {
+    aliases: &'a HashMap<String, Vec<ScopedTypeAlias<'a>>>,
+    imports: &'a [ScopedImport],
+}
+
+#[derive(Clone, Copy)]
+enum PatternType<'a> {
+    Struct {
+        fields: &'a [Field],
+        scope_at: TokenRange,
+        package: Option<&'a Unit>,
+    },
+    ArrayOfStruct {
+        dims: usize,
+        fields: &'a [Field],
+        scope_at: TokenRange,
+        package: Option<&'a Unit>,
+    },
+    NonStruct,
+}
+
+fn in_hidden_class(native: &Declarations, alias_tokens: TokenRange, at: TokenRange) -> bool {
+    native
+        .classes
+        .iter()
+        .any(|class| contains(class.tokens, alias_tokens) && !contains(class.tokens, at))
+}
+
+fn in_hidden_subroutine(native: &Declarations, alias_tokens: TokenRange, at: TokenRange) -> bool {
+    native
+        .subroutines
+        .iter()
+        .any(|sub| contains(sub.tokens, alias_tokens) && !contains(sub.tokens, at))
+}
+
+fn find_package_unit<'a>(native: &'a Declarations, package: &str) -> Option<&'a Unit> {
+    native
+        .units
+        .iter()
+        .find(|u| u.kind == UnitKind::Package && name(&u.name) == package)
+}
+
+fn lookup_package_alias<'a>(
+    native: &'a Declarations,
+    pkg_unit: &'a Unit,
+    wanted: &str,
+    at: TokenRange,
+) -> Option<&'a TypeAlias> {
+    pkg_unit
+        .type_aliases
+        .iter()
+        .map(|id| native.type_alias(*id))
+        .filter(|alias| {
+            matches!(alias.target, TypeAliasTarget::DataType(_))
+                && name(&alias.name) == wanted
+                && (!contains(pkg_unit.tokens, at) || alias.tokens.start <= at.start)
+        })
+        .max_by_key(|alias| alias.tokens.start)
+}
+
+fn resolve_type_alias<'a>(
+    native: &'a Declarations,
+    scopes: &PatternTypeScopes<'a>,
+    package: Option<&'a Unit>,
+    wanted: &str,
+    at: TokenRange,
+) -> Option<(&'a TypeAlias, Option<&'a Unit>)> {
+    if let Some(pkg_unit) = package {
+        if let Some(alias) = lookup_package_alias(native, pkg_unit, wanted, at) {
+            return Some((alias, Some(pkg_unit)));
+        }
+        // A package typedef can refer to a $unit typedef declared earlier.
+        return resolve_unit_top_level_alias(native, wanted, at).map(|alias| (alias, None));
+    }
+
+    let local = scopes
+        .aliases
+        .get(wanted)
+        .into_iter()
+        .flatten()
+        .filter(|entry| contains(entry.scope, at) && entry.alias.tokens.start <= at.start)
+        .min_by_key(|entry| {
+            (
+                entry.scope.end - entry.scope.start,
+                std::cmp::Reverse(entry.alias.tokens.start),
+            )
+        });
+
+    let imported = scopes
+        .imports
+        .iter()
+        .filter(|imp| {
+            contains(imp.scope, at)
+                && imp.tokens.start <= at.start
+                && imp.item.as_deref().is_none_or(|sym| sym == wanted)
+        })
+        .filter_map(|imp| {
+            let pkg_unit = find_package_unit(native, &imp.package)?;
+            let alias = lookup_package_alias(native, pkg_unit, wanted, at)?;
+            let explicit_rank = usize::from(imp.item.is_none());
+            Some((
+                alias,
+                pkg_unit,
+                imp.scope.end - imp.scope.start,
+                explicit_rank,
+                imp.tokens.start,
+            ))
+        })
+        .min_by_key(|&(_, _, scope_len, explicit_rank, start)| {
+            (scope_len, explicit_rank, std::cmp::Reverse(start))
+        });
+
+    match (local, imported) {
+        (Some(local), Some((imp_alias, imp_pkg, imp_scope_len, _, _))) => {
+            let local_scope_len = local.scope.end - local.scope.start;
+            if imp_scope_len < local_scope_len {
+                return Some((imp_alias, Some(imp_pkg)));
+            }
+            return Some((local.alias, None));
+        }
+        (Some(local), None) => return Some((local.alias, None)),
+        (None, Some((imp_alias, imp_pkg, _, _, _))) => return Some((imp_alias, Some(imp_pkg))),
+        (None, None) => {}
+    }
+
+    if let Some(alias) = resolve_unit_top_level_alias(native, wanted, at) {
+        return Some((alias, None));
+    }
+
+    // Compilation-unit (`$unit`) package imports.
+    native
+        .package_bindings
+        .iter()
+        .filter(|binding| {
+            binding.kind == celox_sv_syntax::PackageBindingKind::Import
+                && binding.tokens.start <= at.start
+                && !native
+                    .units
+                    .iter()
+                    .any(|u| contains(u.tokens, binding.tokens))
+        })
+        .flat_map(|binding| binding.items.iter())
+        .filter_map(|item| {
+            let (pkg_name, explicit_rank) = match &item.kind {
+                celox_sv_syntax::PackageBindingItemKind::Named { package, name: sym }
+                    if name(sym) == wanted =>
+                {
+                    (name(package), 0usize)
+                }
+                celox_sv_syntax::PackageBindingItemKind::Wildcard(package) => {
+                    (name(package), 1usize)
+                }
+                _ => return None,
+            };
+            let pkg_unit = find_package_unit(native, &pkg_name)?;
+            let alias = lookup_package_alias(native, pkg_unit, wanted, at)?;
+            Some((alias, pkg_unit, explicit_rank, item.tokens.start))
+        })
+        .min_by_key(|&(_, _, explicit_rank, start)| (explicit_rank, std::cmp::Reverse(start)))
+        .map(|(alias, pkg_unit, _, _)| (alias, Some(pkg_unit)))
+}
+
+fn resolve_unit_top_level_alias<'a>(
+    native: &'a Declarations,
+    wanted: &str,
+    at: TokenRange,
+) -> Option<&'a TypeAlias> {
+    native
+        .type_aliases
+        .iter()
+        .filter(|alias| {
+            matches!(alias.target, TypeAliasTarget::DataType(_))
+                && name(&alias.name) == wanted
+                && alias.tokens.start <= at.start
+                && !native
+                    .units
+                    .iter()
+                    .any(|u| contains(u.tokens, alias.tokens))
+                && !in_hidden_class(native, alias.tokens, at)
+                && !in_hidden_subroutine(native, alias.tokens, at)
+        })
+        .max_by_key(|alias| alias.tokens.start)
+}
+
+fn resolve_pattern_type<'a>(
+    native: &'a Declarations,
+    scopes: &PatternTypeScopes<'a>,
+    mut package: Option<&'a Unit>,
+    mut type_id: TypeId,
+    mut dims: usize,
+    mut at: TokenRange,
+) -> Option<PatternType<'a>> {
+    let mut visited = HashSet::default();
+    visited.insert(type_id);
+    loop {
+        let data_type = native.data_type(type_id);
+        dims += data_type.packed_dimensions.len();
+        match &data_type.kind {
+            DataTypeKind::Struct {
+                union: false,
+                fields,
+                ..
+            } => {
+                return Some(if dims == 0 {
+                    PatternType::Struct {
+                        fields,
+                        scope_at: at,
+                        package,
+                    }
+                } else {
+                    PatternType::ArrayOfStruct {
+                        dims,
+                        fields,
+                        scope_at: at,
+                        package,
+                    }
+                });
+            }
+            DataTypeKind::Named(segments) => {
+                let (alias, alias_pkg) = match segments.as_slice() {
+                    [segment] => {
+                        resolve_type_alias(native, scopes, package, &name(&segment.name), at)
+                    }
+                    [pkg, segment] => {
+                        let pkg_unit = find_package_unit(native, &name(&pkg.name))?;
+                        resolve_type_alias(native, scopes, Some(pkg_unit), &name(&segment.name), at)
+                    }
+                    _ => None,
+                }?;
+                let TypeAliasTarget::DataType(next) = alias.target else {
+                    return None;
+                };
+                dims += alias.dimensions.len();
+                if !visited.insert(next) {
+                    return None;
+                }
+                type_id = next;
+                at = alias.tokens;
+                package = alias_pkg;
+            }
+            _ => return Some(PatternType::NonStruct),
+        }
+    }
+}
+
+fn resolve_target_pattern_type<'a>(
+    native: &'a Declarations,
+    scopes: &PatternTypeScopes<'a>,
+    target: ExprId,
+    at: TokenRange,
+) -> Option<PatternType<'a>> {
+    let target = expression_binding::ungroup(target, native);
+    match &native.expression(target).kind {
+        ExprKind::Type(type_id) => resolve_pattern_type(native, scopes, None, *type_id, 0, at),
+        ExprKind::Name(type_name) => {
+            let (alias, alias_pkg) =
+                resolve_type_alias(native, scopes, None, &name(type_name), at)?;
+            let TypeAliasTarget::DataType(type_id) = alias.target else {
+                return None;
+            };
+            resolve_pattern_type(
+                native,
+                scopes,
+                alias_pkg,
+                type_id,
+                alias.dimensions.len(),
+                alias.tokens,
+            )
+        }
+        ExprKind::Member {
+            expression,
+            separator,
+            name: type_name,
+        } if separator == "::" => {
+            let ExprKind::Name(pkg) = &native.expression(*expression).kind else {
+                return None;
+            };
+            let pkg_unit = find_package_unit(native, &name(pkg))?;
+            let (alias, alias_pkg) =
+                resolve_type_alias(native, scopes, Some(pkg_unit), &name(type_name), at)?;
+            let TypeAliasTarget::DataType(type_id) = alias.target else {
+                return None;
+            };
+            resolve_pattern_type(
+                native,
+                scopes,
+                alias_pkg,
+                type_id,
+                alias.dimensions.len(),
+                alias.tokens,
+            )
+        }
+        _ => None,
+    }
+}
+
+/// Collect bare-identifier `PatternItem.key` expressions that name structure
+/// members (not array index expressions) so `let` free-name analysis, call
+/// detection and substitution leave member names untouched (IEEE 1800-2023
+/// 10.9.2, 11.12).
+fn collect_struct_pattern_keys<'a>(
+    native: &'a Declarations,
+    unit: &Unit,
+    children: &[TokenRange],
+    type_scopes: &PatternTypeScopes<'a>,
+    named: &HashMap<String, Vec<ScopedLet>>,
+    lets: &[ScopedLet],
+    struct_keys: &mut HashSet<ExprId>,
+) {
+    let mut non_member_keys: HashSet<String> = named.keys().cloned().collect();
+    for parameter in unit
+        .parameters
+        .iter()
+        .flatten()
+        .chain(&unit.body_parameters)
+    {
+        non_member_keys.insert(name(&parameter.name));
+    }
+    for decl in &native.parameter_declarations {
+        for parameter in &decl.parameters {
+            non_member_keys.insert(name(&parameter.name));
+        }
+    }
+    for body_item in &native.body_items {
+        if contains(unit.tokens, body_item.tokens)
+            && let BodyItemKind::Loop { variable, .. } = &body_item.kind
+        {
+            non_member_keys.insert(name(variable));
+        }
+    }
+    for data_type in &native.types {
+        if let DataTypeKind::Enum { items, .. } = &data_type.kind {
+            for item in items {
+                non_member_keys.insert(name(&item.name));
+            }
+        }
+    }
+    for alias in &native.type_aliases {
+        non_member_keys.insert(name(&alias.name));
+    }
+
+    let mut patterns = Vec::new();
+    let mut nested_patterns = HashSet::default();
+    for (id, node) in native.expression_nodes() {
+        if !contains(unit.tokens, node.tokens)
+            || children.iter().any(|child| contains(*child, node.tokens))
+        {
+            continue;
+        }
+        if let ExprKind::Pattern { items, .. } = &node.kind {
+            patterns.push(id);
+            for item in items {
+                let value = expression_binding::ungroup(item.value, native);
+                if matches!(native.expression(value).kind, ExprKind::Pattern { .. }) {
+                    nested_patterns.insert(value);
+                }
+            }
+        }
+    }
+    if patterns.is_empty() {
+        return;
+    }
+
+    let mut pending: Vec<(ExprId, Option<PatternType<'_>>)> = patterns
+        .into_iter()
+        .filter(|id| !nested_patterns.contains(id))
+        .map(|id| (id, None))
+        .collect();
+    while let Some((pattern_id, expected)) = pending.pop() {
+        let node = native.expression(pattern_id);
+        let ExprKind::Pattern { target, items } = &node.kind else {
+            continue;
+        };
+        let effective = match target {
+            Some(target) => resolve_target_pattern_type(native, type_scopes, *target, node.tokens),
+            None => expected,
+        };
+        let is_struct = match effective {
+            Some(PatternType::Struct { .. }) => true,
+            Some(PatternType::ArrayOfStruct { .. } | PatternType::NonStruct) => false,
+            None => {
+                let enclosing = lets
+                    .iter()
+                    .map(|entry| &native.lets[entry.index])
+                    .find(|other| contains(other.tokens, node.tokens));
+                let is_formal = |wanted: &str| {
+                    enclosing.is_some_and(|other| {
+                        other.ports.iter().any(|port| name(&port.name) == wanted)
+                    })
+                };
+                let has_non_name_index = items.iter().filter_map(|item| item.key).any(|key| {
+                    let kind = &native.expression(key).kind;
+                    !matches!(kind, ExprKind::Name(_) | ExprKind::Type(_))
+                        && !matches!(kind, ExprKind::Literal(text) if text == "default")
+                });
+                !has_non_name_index
+                    && items.iter().filter_map(|item| item.key).any(|key| {
+                        let ExprKind::Name(key_name) = &native.expression(key).kind else {
+                            return false;
+                        };
+                        let key_name = name(key_name);
+                        !is_formal(&key_name) && !non_member_keys.contains(&key_name)
+                    })
+            }
+        };
+        if is_struct {
+            for item in items {
+                if let Some(key_id) = item.key
+                    && matches!(native.expression(key_id).kind, ExprKind::Name(_))
+                {
+                    struct_keys.insert(key_id);
+                }
+            }
+        }
+        for (index, item) in items.iter().enumerate() {
+            let value = expression_binding::ungroup(item.value, native);
+            if !matches!(native.expression(value).kind, ExprKind::Pattern { .. }) {
+                continue;
+            }
+            let child_expected = match effective {
+                Some(PatternType::ArrayOfStruct {
+                    dims,
+                    fields,
+                    scope_at,
+                    package,
+                }) => Some(if dims > 1 {
+                    PatternType::ArrayOfStruct {
+                        dims: dims - 1,
+                        fields,
+                        scope_at,
+                        package,
+                    }
+                } else {
+                    PatternType::Struct {
+                        fields,
+                        scope_at,
+                        package,
+                    }
+                }),
+                Some(PatternType::Struct {
+                    fields,
+                    scope_at,
+                    package,
+                }) => {
+                    let field = match item.key {
+                        None => fields.get(index),
+                        Some(key_id) => match &native.expression(key_id).kind {
+                            ExprKind::Name(key_name) => {
+                                let wanted = name(key_name);
+                                fields.iter().find(|field| name(&field.name) == wanted)
+                            }
+                            _ => None,
+                        },
+                    };
+                    field.and_then(|field| {
+                        resolve_pattern_type(
+                            native,
+                            type_scopes,
+                            package,
+                            field.data_type,
+                            field.dimensions.len(),
+                            scope_at,
+                        )
+                    })
+                }
+                Some(PatternType::NonStruct) => Some(PatternType::NonStruct),
+                None => None,
+            };
+            pending.push((value, child_expected));
+        }
+    }
+}
+
 /// The names `declaration` refers to other than its formals, in its body,
 /// in the defaults and in the types of its formals; for a call of another
 /// `let` of `named`, the names of that one, from `free`.
@@ -533,6 +1201,7 @@ fn free_names(
     declaration: &LetDeclaration,
     named: &HashMap<String, Vec<ScopedLet>>,
     free: &HashMap<usize, Vec<String>>,
+    struct_keys: &HashSet<ExprId>,
 ) -> Converted<Vec<String>> {
     enum Part {
         Expression(ExprId),
@@ -553,6 +1222,9 @@ fn free_names(
     while let Some(part) = pending.pop() {
         match part {
             Part::Expression(id) => {
+                if struct_keys.contains(&id) {
+                    continue;
+                }
                 let expression = native.expression(id);
                 match &expression.kind {
                     ExprKind::Name(used) => {
@@ -577,7 +1249,7 @@ fn free_names(
             }
             Part::Type(id) => {
                 let data_type = native.data_type(id);
-                if let celox_sv_syntax::DataTypeKind::Named(segments) = &data_type.kind
+                if let DataTypeKind::Named(segments) = &data_type.kind
                     && let Some(segment) = segments.first()
                 {
                     names.push(name(&segment.name));

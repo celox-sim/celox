@@ -545,9 +545,16 @@ pub(super) fn pattern_type(
     }
 }
 
+enum ConcatPart {
+    String,
+    Packed { width: u128, four_state: bool },
+}
+
 /// The type of `{a, b, ...}` (11.4.12): of string items a string, of
-/// integral items an unsigned vector of their widths' sum. An empty
-/// concatenation is no value of a self-determined type.
+/// integral items an unsigned vector of their widths' sum. Zero-count
+/// replications `{0{...}}` inside a concatenation have width zero and are
+/// ignored as long as the concatenation has positive total width (11.4.12.1).
+/// An empty or zero-width concatenation is no value of a self-determined type.
 pub(super) fn concatenation(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
@@ -559,14 +566,32 @@ pub(super) fn concatenation(
     let mut four_state = false;
     let mut string = false;
     for item in items {
-        let ty = type_of(tree, session, *item, native, dims).ok()?;
-        match session.types.data(ty) {
-            TyData::String => string = true,
-            TyData::Packed(packed) => {
-                width = width.checked_add(packed.bits())?;
-                four_state |= packed.four_state;
+        let item = ungroup(*item, native);
+        let part = match &native.expression(item).kind {
+            ExprKind::Replication { count, expressions } => {
+                replication_part(tree, session, *count, expressions, native, dims)?
             }
-            _ => return None,
+            _ => {
+                let ty = type_of(tree, session, item, native, dims).ok()?;
+                match session.types.data(ty) {
+                    TyData::String => ConcatPart::String,
+                    TyData::Packed(packed) => ConcatPart::Packed {
+                        width: packed.bits(),
+                        four_state: packed.four_state,
+                    },
+                    _ => return None,
+                }
+            }
+        };
+        match part {
+            ConcatPart::String => string = true,
+            ConcatPart::Packed {
+                width: item_width,
+                four_state: item_four_state,
+            } => {
+                width = width.checked_add(item_width)?;
+                four_state |= item_four_state;
+            }
         }
     }
     if string {
@@ -575,16 +600,14 @@ pub(super) fn concatenation(
     integral(&mut session.types, width, false, four_state)
 }
 
-/// The type of `{n{a, b, ...}}` (11.4.12.1): the concatenation's, `n` times
-/// as wide; `n` is constant.
-pub(super) fn replication(
+fn replication_part(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     count: ExprId,
     items: &[ExprId],
     native: &Declarations,
     dims: &PackedDimensions,
-) -> Option<TyId> {
+) -> Option<ConcatPart> {
     // The count is a constant, resolved in an isolated session as cast
     // sizes are.
     let value =
@@ -596,14 +619,35 @@ pub(super) fn replication(
     )?)
     .ok()?;
     let inner = concatenation(tree, session, items, native, dims)?;
-    match session.types.data(inner).clone() {
-        TyData::String => Some(inner),
-        TyData::Packed(packed) => integral(
-            &mut session.types,
-            packed.bits().checked_mul(count)?,
-            false,
-            packed.four_state,
-        ),
+    match session.types.data(inner) {
+        TyData::String => Some(ConcatPart::String),
+        TyData::Packed(_) if count == 0 => Some(ConcatPart::Packed {
+            width: 0,
+            four_state: false,
+        }),
+        TyData::Packed(packed) => Some(ConcatPart::Packed {
+            width: packed.bits().checked_mul(count)?,
+            four_state: packed.four_state,
+        }),
         _ => None,
+    }
+}
+
+/// The type of `{n{a, b, ...}}` (11.4.12.1): the concatenation's, `n` times
+/// as wide; `n` is constant. A standalone zero-count integral replication
+/// has no valid type.
+pub(super) fn replication(
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    count: ExprId,
+    items: &[ExprId],
+    native: &Declarations,
+    dims: &PackedDimensions,
+) -> Option<TyId> {
+    match replication_part(tree, session, count, items, native, dims)? {
+        ConcatPart::String => Some(session.types.intern(TyData::String)),
+        ConcatPart::Packed { width, four_state } => {
+            integral(&mut session.types, width, false, four_state)
+        }
     }
 }

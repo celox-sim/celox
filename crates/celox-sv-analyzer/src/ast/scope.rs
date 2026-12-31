@@ -482,7 +482,7 @@ pub(super) fn imported(tree: &AnalysisContext<'_>) -> Arc<ScopeSymbols> {
 /// The name a constant-environment marker key describes, with the marker
 /// text before it.
 pub(super) fn split_marker(key: &str) -> Option<(&str, &str)> {
-    const FIXED: [&str; 16] = [
+    const FIXED: [&str; 17] = [
         "__parameter::element_members::",
         "__parameter::local::",
         "__parameter::members::",
@@ -491,6 +491,7 @@ pub(super) fn split_marker(key: &str) -> Option<(&str, &str)> {
         "__parameter::width::",
         "__parameter::signed_element::",
         "__parameter::signed::",
+        "__parameter::two_state::",
         "__parameter::dimensions::",
         "__parameter::rank::",
         "__enum::",

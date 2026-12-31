@@ -422,6 +422,20 @@ pub(super) fn named_type(
         &tree.functions,
         &context.const_env,
     );
+    if let Decl::Class(decl) = session.types.class(&name)
+        && session.types.decl(decl).arguments.is_none()
+        && let Some(arg) = semantic_types::of_declared(
+            &mut session.types,
+            &tree.functions,
+            &message,
+            &context.const_env,
+        )
+    {
+        session.types.record_class_arguments(
+            decl,
+            std::sync::Arc::from([semantic_types::ClassArgument::Type(arg)]),
+        );
+    }
     Ok(Some(Box::new(classes::handle(&mut session.types, &name))))
 }
 

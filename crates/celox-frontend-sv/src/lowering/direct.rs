@@ -2976,7 +2976,8 @@ impl<'module> Context<'module> {
                     let (value, mask) = unbased_fill_value(fill, width)?;
                     Op::Const(value, mask)
                 } else {
-                    let literal = sv::typecheck::parse_integral_literal(text)?;
+                    let literal =
+                        sv::typecheck::parse_integral_literal_for_width(text, Some(width))?;
                     let value = Expr {
                         width: literal.width,
                         signed: literal.signed,

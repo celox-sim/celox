@@ -757,6 +757,9 @@ impl Type {
     /// of the declared base, as do file words and associative keys.
     pub fn enum_member_bits(&self) -> Option<Vec<u128>> {
         let domain = self.enum_domain()?;
+        if domain.has_unknown() {
+            return None;
+        }
         let mask = if domain.width == 128 {
             u128::MAX
         } else {

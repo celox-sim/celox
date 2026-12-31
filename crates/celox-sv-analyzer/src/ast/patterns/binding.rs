@@ -27,6 +27,47 @@ struct Selected<'a> {
     default: bool,
     check: bool,
 }
+#[derive(Clone)]
+struct Fallback {
+    typed: Arc<[(semantic_types::TyId, Pair)]>,
+    default: Option<Pair>,
+}
+enum SelectedItem<'a> {
+    Value(Selected<'a>),
+    Fallback {
+        shape: Shape<'a>,
+        fallback: Fallback,
+    },
+}
+enum SlotValue {
+    Explicit(Pair),
+    Default(Pair),
+    Fallback(Fallback),
+}
+
+fn packed_element_shape(
+    shape: &VariableDimensions,
+    rest: &[PackedDimension],
+) -> VariableDimensions {
+    VariableDimensions::new(VariableShape {
+        declared: type_names::Declared::default(),
+        chandle: false,
+        randomizable: true,
+        real: false,
+        shortreal: false,
+        string: false,
+        packed: rest.to_vec(),
+        unpacked: Vec::new(),
+        signed: shape.signed_element_depth == Some(1),
+        is_2state: shape.is_2state,
+        members: shape.members.clone(),
+        signed_element_depth: shape
+            .signed_element_depth
+            .and_then(|depth| depth.checked_sub(1))
+            .filter(|depth| *depth > 0),
+    })
+}
+
 /// The type an assignment-pattern type key names (10.9).
 fn key_type(
     tree: &AnalysisContext<'_>,
@@ -35,6 +76,20 @@ fn key_type(
     dims: &PackedDimensions,
 ) -> Converted<semantic_types::TyId> {
     expression_types::cast_type(tree, session, id, tree.declarations(), dims)
+        .ok_or_else(|| unsupported("assignment pattern type key"))
+}
+
+fn type_alias_key(
+    session: &mut Session,
+    functions: &const_functions::ConstantFunctions,
+    dims: &PackedDimensions,
+    name: &str,
+) -> Converted<Option<semantic_types::TyId>> {
+    let Some(ty) = dims.type_aliases.get(name) else {
+        return Ok(None);
+    };
+    semantic_types::of_type(&mut session.types, functions, ty, &dims.const_env)
+        .map(Some)
         .ok_or_else(|| unsupported("assignment pattern type key"))
 }
 
@@ -51,13 +106,96 @@ fn type_matches(
         .is_some_and(|element| session.types.matches(element, key))
 }
 
+/// Whether any type key in `typed` matches a descendant element or member of
+/// aggregate `shape` (IEEE 1800-2023 10.9.1, 10.9.2).
+fn has_nested_type_match(
+    shape: &VariableDimensions,
+    typed: &[(semantic_types::TyId, Pair)],
+    session: &mut Session,
+    functions: &const_functions::ConstantFunctions,
+    dims: &PackedDimensions,
+) -> bool {
+    if typed.is_empty() {
+        return false;
+    }
+    let mut pending = vec![Shape::Borrowed(shape)];
+    while let Some(current) = pending.pop() {
+        if current.container().is_some() && current.unpacked.is_empty() {
+            continue;
+        }
+        if let Some(aggregate) = current.unpacked_struct_in(&session.types).cloned()
+            && current.unpacked.is_empty()
+        {
+            for member in aggregate.members() {
+                if typed
+                    .iter()
+                    .any(|(key, _)| type_matches(session, functions, dims, &member.r#type, *key))
+                {
+                    return true;
+                }
+                pending.push(Shape::Owned(Arc::new(current.member_shape(
+                    &session.types,
+                    &member.name,
+                    &member.r#type,
+                ))));
+            }
+            continue;
+        }
+        if !current.unpacked.is_empty() {
+            let sub = current.unpacked_element(&session.types);
+            let element_type = sub.type_id(&mut session.types, functions, &dims.const_env);
+            if element_type.is_some_and(|element| {
+                typed
+                    .iter()
+                    .any(|(key, _)| session.types.matches(element, *key))
+            }) {
+                return true;
+            }
+            pending.push(Shape::Owned(Arc::new(sub)));
+            continue;
+        }
+        if let Some((_, rest)) = current.packed.split_first()
+            && !rest.is_empty()
+        {
+            let sub = packed_element_shape(&current, rest);
+            let element_type = sub.type_id(&mut session.types, functions, &dims.const_env);
+            if element_type.is_some_and(|element| {
+                typed
+                    .iter()
+                    .any(|(key, _)| session.types.matches(element, *key))
+            }) {
+                return true;
+            }
+            pending.push(Shape::Owned(Arc::new(sub)));
+            continue;
+        }
+        if !current.members.is_empty() && !current.members[0].in_union() {
+            for member in &current.members {
+                if typed
+                    .iter()
+                    .any(|(key, _)| type_matches(session, functions, dims, member.r#type(), *key))
+                {
+                    return true;
+                }
+                pending.push(Shape::Owned(Arc::new(current.member_shape(
+                    &session.types,
+                    member.name(),
+                    member.r#type(),
+                ))));
+            }
+        }
+    }
+    false
+}
+
 fn indexed_items(
     kind: NativeKind,
     bindings: Vec<Pair>,
     count: usize,
     index_offset: impl Fn(i128) -> Option<usize>,
     type_fill: Option<Pair>,
-) -> Converted<Vec<(Pair, bool)>> {
+    nested_typed: Arc<[(semantic_types::TyId, Pair)]>,
+) -> Converted<Vec<SlotValue>> {
     match kind {
         NativeKind::List => {
             if bindings.len() != count {
@@ -66,7 +204,7 @@ fn indexed_items(
                     bindings.len()
                 )));
             }
-            Ok(bindings.into_iter().map(|value| (value, false)).collect())
+            Ok(bindings.into_iter().map(SlotValue::Explicit).collect())
         }
         NativeKind::Repeat(times) => {
             let size = times
@@ -82,7 +220,7 @@ fn indexed_items(
                 .copied()
                 .cycle()
                 .take(count)
-                .map(|value| (value, false))
+                .map(SlotValue::Explicit)
                 .collect())
         }
         NativeKind::Keyed(keys) => {
@@ -98,12 +236,12 @@ fn indexed_items(
                                     "assignment pattern index {index} outside the target"
                                 ))
                             })?;
-                        if slot.replace((value, false)).is_some() {
+                        if slot.replace(value).is_some() {
                             return Err(unsupported("duplicate assignment pattern key"));
                         }
                     }
                     Key::Default => {
-                        if default.replace((value, true)).is_some() {
+                        if default.replace(value).is_some() {
                             return Err(unsupported("duplicate assignment pattern key"));
                         }
                     }
@@ -119,28 +257,40 @@ fn indexed_items(
                 .into_iter()
                 .enumerate()
                 .map(|(at, value)| {
-                    // A type key that matches the element type fills the
-                    // elements no index key sets, before the default does
-                    // (10.9.1).
-                    value
-                        .or_else(|| type_fill.map(|value| (value, false)))
-                        .or(default)
-                        .ok_or_else(|| {
-                            unsupported(format!(
-                                "assignment pattern without a value for element {at}"
-                            ))
-                        })
+                    // Explicit index key > direct type key > nested type keys
+                    // (propagated with default) > default (10.9.1).
+                    if let Some(value) = value.or(type_fill) {
+                        Ok(SlotValue::Explicit(value))
+                    } else if !nested_typed.is_empty() {
+                        Ok(SlotValue::Fallback(Fallback {
+                            typed: nested_typed.clone(),
+                            default,
+                        }))
+                    } else if let Some(value) = default {
+                        Ok(SlotValue::Default(value))
+                    } else {
+                        Err(unsupported(format!(
+                            "assignment pattern without a value for element {at}"
+                        )))
+                    }
                 })
                 .collect()
         }
     }
 }
-/// Split the type keys out of a keyed array pattern: the rest of the
-/// pattern, and the value of the last type key that matches the element
-/// type, which fills the elements no index key sets (10.9.1). A type key
-/// that matches no element type at this level sets nothing here; descent
-/// into subarrays and structure elements is not supported.
-fn extract_type_fill(
+
+struct ExtractedTypeKeys {
+    kind: NativeKind,
+    bindings: Vec<Pair>,
+    fill: Option<Pair>,
+    nested: Arc<[(semantic_types::TyId, Pair)]>,
+}
+
+/// Split the type keys out of a keyed array pattern: the remaining pattern,
+/// the value of the last type key that matches the immediate element type (if
+/// any), and the type keys to propagate when a descendant matches (10.9.1,
+/// 10.9.2).
+fn extract_type_keys(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     functions: &const_functions::ConstantFunctions,
@@ -148,16 +298,30 @@ fn extract_type_fill(
     bindings: Vec<Pair>,
     element: &VariableDimensions,
     dims: &PackedDimensions,
-) -> Converted<(NativeKind, Vec<Pair>, Option<Pair>)> {
+) -> Converted<ExtractedTypeKeys> {
     let NativeKind::Keyed(keys) = kind else {
-        return Ok((kind, bindings, None));
+        return Ok(ExtractedTypeKeys {
+            kind,
+            bindings,
+            fill: None,
+            nested: Vec::new().into(),
+        });
     };
-    if !keys.iter().any(|key| matches!(key, Key::Type(_))) {
-        return Ok((NativeKind::Keyed(keys), bindings, None));
+    if !keys
+        .iter()
+        .any(|key| matches!(key, Key::Type(_) | Key::Member(_)))
+    {
+        return Ok(ExtractedTypeKeys {
+            kind: NativeKind::Keyed(keys),
+            bindings,
+            fill: None,
+            nested: Vec::new().into(),
+        });
     }
     let element_type = element.type_id(&mut session.types, functions, &dims.const_env);
     let mut kept = Vec::new();
     let mut kept_bindings = Vec::new();
+    let mut typed = Vec::new();
     let mut fill = None;
     for (key, value) in keys.into_iter().zip(bindings) {
         match key {
@@ -166,6 +330,18 @@ fn extract_type_fill(
                 if element_type.is_some_and(|element| session.types.matches(element, key)) {
                     fill = Some(value);
                 }
+                typed.push((key, value));
+            }
+            Key::Member(name) => {
+                if let Some(key) = type_alias_key(session, functions, dims, &name)? {
+                    if element_type.is_some_and(|element| session.types.matches(element, key)) {
+                        fill = Some(value);
+                    }
+                    typed.push((key, value));
+                } else {
+                    kept.push(Key::Member(name));
+                    kept_bindings.push(value);
+                }
             }
             key => {
                 kept.push(key);
@@ -173,7 +349,18 @@ fn extract_type_fill(
             }
         }
     }
-    Ok((NativeKind::Keyed(kept), kept_bindings, fill))
+    let nested =
+        if fill.is_none() && has_nested_type_match(element, &typed, session, functions, dims) {
+            typed.into()
+        } else {
+            Vec::new().into()
+        };
+    Ok(ExtractedTypeKeys {
+        kind: NativeKind::Keyed(kept),
+        bindings: kept_bindings,
+        fill,
+        nested,
+    })
 }
 
 fn select<'a>(
@@ -184,7 +371,7 @@ fn select<'a>(
     bindings: Vec<Pair>,
     shape: Shape<'a>,
     dims: &PackedDimensions,
-) -> Converted<(Vec<Selected<'a>>, bool, bool)> {
+) -> Converted<(Vec<SelectedItem<'a>>, bool, bool)> {
     if let Some(aggregate) = shape.unpacked_struct_in(&session.types).cloned()
         && shape.unpacked.is_empty()
     {
@@ -199,8 +386,12 @@ fn select<'a>(
     if let Some(dim) = shape.unpacked.first() {
         let (left, right, count) = dimension_bounds(functions, &dim.left, &dim.right, dims)?;
         let sub = Shape::Owned(Arc::new(shape.unpacked_element(&session.types)));
-        let (kind, bindings, fill) =
-            extract_type_fill(tree, session, functions, kind, bindings, &sub, dims)?;
+        let ExtractedTypeKeys {
+            kind,
+            bindings,
+            fill,
+            nested,
+        } = extract_type_keys(tree, session, functions, kind, bindings, &sub, dims)?;
         let items = indexed_items(
             kind,
             bindings,
@@ -212,15 +403,28 @@ fn select<'a>(
                     .flatten()
             },
             fill,
+            nested,
         )?;
         return Ok((
             items
                 .into_iter()
-                .map(|(value, default)| Selected {
-                    value,
-                    shape: sub.clone(),
-                    default,
-                    check: !default,
+                .map(|slot| match slot {
+                    SlotValue::Explicit(value) => SelectedItem::Value(Selected {
+                        value,
+                        shape: sub.clone(),
+                        default: false,
+                        check: true,
+                    }),
+                    SlotValue::Default(value) => SelectedItem::Value(Selected {
+                        value,
+                        shape: sub.clone(),
+                        default: true,
+                        check: false,
+                    }),
+                    SlotValue::Fallback(fallback) => SelectedItem::Fallback {
+                        shape: sub.clone(),
+                        fallback,
+                    },
                 })
                 .collect(),
             true,
@@ -231,25 +435,13 @@ fn select<'a>(
         && !rest.is_empty()
     {
         let (left, right, count) = dimension_bounds(functions, &dim.left, &dim.right, dims)?;
-        let sub = Shape::Owned(Arc::new(VariableDimensions::new(VariableShape {
-            declared: type_names::Declared::default(),
-            chandle: false,
-            randomizable: true,
-            real: false,
-            shortreal: false,
-            string: false,
-            packed: rest.to_vec(),
-            unpacked: Vec::new(),
-            signed: shape.signed_element_depth == Some(1),
-            is_2state: shape.is_2state,
-            members: shape.members.clone(),
-            signed_element_depth: shape
-                .signed_element_depth
-                .and_then(|depth| depth.checked_sub(1))
-                .filter(|depth| *depth > 0),
-        })));
-        let (kind, bindings, fill) =
-            extract_type_fill(tree, session, functions, kind, bindings, &sub, dims)?;
+        let sub = Shape::Owned(Arc::new(packed_element_shape(&shape, rest)));
+        let ExtractedTypeKeys {
+            kind,
+            bindings,
+            fill,
+            nested,
+        } = extract_type_keys(tree, session, functions, kind, bindings, &sub, dims)?;
         let items = indexed_items(
             kind,
             bindings,
@@ -261,15 +453,28 @@ fn select<'a>(
                     .flatten()
             },
             fill,
+            nested,
         )?;
         return Ok((
             items
                 .into_iter()
-                .map(|(value, default)| Selected {
-                    value,
-                    shape: sub.clone(),
-                    default,
-                    check: false,
+                .map(|slot| match slot {
+                    SlotValue::Explicit(value) => SelectedItem::Value(Selected {
+                        value,
+                        shape: sub.clone(),
+                        default: false,
+                        check: false,
+                    }),
+                    SlotValue::Default(value) => SelectedItem::Value(Selected {
+                        value,
+                        shape: sub.clone(),
+                        default: true,
+                        check: false,
+                    }),
+                    SlotValue::Fallback(fallback) => SelectedItem::Fallback {
+                        shape: sub.clone(),
+                        fallback,
+                    },
                 })
                 .collect(),
             false,
@@ -281,7 +486,7 @@ fn select<'a>(
         if members[0].in_union() {
             return Err(AnalyzerError::UnionAssignmentPattern);
         }
-        let values = match kind {
+        let items = match kind {
             NativeKind::List => {
                 if bindings.len() != members.len() {
                     return Err(unsupported(format!(
@@ -290,7 +495,22 @@ fn select<'a>(
                         members.len()
                     )));
                 }
-                bindings.into_iter().map(|value| (value, false)).collect()
+                members
+                    .iter()
+                    .zip(bindings)
+                    .map(|(member, value)| {
+                        SelectedItem::Value(Selected {
+                            value,
+                            shape: Shape::Owned(Arc::new(shape.member_shape(
+                                &session.types,
+                                member.name(),
+                                member.r#type(),
+                            ))),
+                            default: false,
+                            check: false,
+                        })
+                    })
+                    .collect()
             }
             NativeKind::Keyed(keys) => {
                 let mut named = Vec::new();
@@ -298,76 +518,105 @@ fn select<'a>(
                 let mut default = None;
                 for (key, value) in keys.into_iter().zip(bindings) {
                     match key {
-                        Key::Member(name) => named.push((name, value)),
+                        Key::Member(name) => {
+                            if members.iter().any(|member| member.name() == name) {
+                                if named.iter().any(|(seen, _)| seen == &name) {
+                                    return Err(unsupported("duplicate assignment pattern key"));
+                                }
+                                named.push((name, value));
+                            } else if let Some(key) =
+                                type_alias_key(session, functions, dims, &name)?
+                            {
+                                typed.push((key, value));
+                            } else {
+                                return Err(unsupported(format!(
+                                    "assignment pattern key `{name}` that is not a structure member"
+                                )));
+                            }
+                        }
                         Key::Type(id) => {
                             typed.push((key_type(tree, session, id, dims)?, value));
                         }
-                        Key::Default => default = Some(value),
+                        Key::Default => {
+                            if default.replace(value).is_some() {
+                                return Err(unsupported("duplicate assignment pattern key"));
+                            }
+                        }
                         Key::Index(_) | Key::Name { .. } => {
                             return Err(unsupported("structure assignment pattern form"));
                         }
                     }
                 }
-                if let Some((name, _)) = named
-                    .iter()
-                    .find(|(name, _)| !members.iter().any(|member| member.name() == name))
-                {
-                    return Err(unsupported(format!(
-                        "assignment pattern key `{name}` that is not a structure member"
-                    )));
-                }
+                let typed: Arc<[(semantic_types::TyId, Pair)]> = typed.into();
                 // A member key sets its member; a type key sets each
                 // member of a matching type that no member key set, the
-                // last of a type winning; the default sets the rest
-                // (10.9.2).
-                let mut values = Vec::new();
+                // last of a type winning; unmatched aggregate members
+                // propagate type keys and default recursively; the default
+                // sets the rest (10.9.2).
+                let mut items = Vec::with_capacity(members.len());
                 for member in members {
-                    let value = named
-                        .iter()
-                        .find(|(name, _)| name == member.name())
-                        .map(|(_, value)| (*value, false))
-                        .or_else(|| {
-                            typed
-                                .iter()
-                                .rev()
-                                .find(|(key, _)| {
-                                    type_matches(session, functions, dims, member.r#type(), *key)
-                                })
-                                .map(|(_, value)| (*value, false))
-                        })
-                        .or(default.map(|value| (value, true)))
-                        .ok_or_else(|| {
-                            unsupported(format!(
-                                "assignment pattern without a value for member `{}`",
-                                member.name()
-                            ))
-                        })?;
-                    values.push(value);
-                }
-                values
-            }
-            _ => return Err(unsupported("structure assignment pattern form")),
-        };
-        return Ok((
-            members
-                .iter()
-                .zip(values)
-                .map(|(member, (value, default))| Selected {
-                    value,
-                    shape: Shape::Owned(Arc::new(shape.member_shape(
+                    let member_shape = Shape::Owned(Arc::new(shape.member_shape(
                         &session.types,
                         member.name(),
                         member.r#type(),
-                    ))),
-                    default,
-                    check: false,
-                })
-                .collect(),
-            false,
-            false,
-        ));
+                    )));
+                    let item = if let Some((_, value)) =
+                        named.iter().find(|(name, _)| name == member.name())
+                    {
+                        SelectedItem::Value(Selected {
+                            value: *value,
+                            shape: member_shape,
+                            default: false,
+                            check: false,
+                        })
+                    } else if let Some((_, value)) = typed.iter().rev().find(|(key, _)| {
+                        type_matches(session, functions, dims, member.r#type(), *key)
+                    }) {
+                        SelectedItem::Value(Selected {
+                            value: *value,
+                            shape: member_shape,
+                            default: false,
+                            check: false,
+                        })
+                    } else if has_nested_type_match(&member_shape, &typed, session, functions, dims)
+                    {
+                        SelectedItem::Fallback {
+                            shape: member_shape,
+                            fallback: Fallback {
+                                typed: typed.clone(),
+                                default,
+                            },
+                        }
+                    } else if let Some(value) = default {
+                        SelectedItem::Value(Selected {
+                            value,
+                            shape: member_shape,
+                            default: true,
+                            check: false,
+                        })
+                    } else {
+                        return Err(unsupported(format!(
+                            "assignment pattern without a value for member `{}`",
+                            member.name()
+                        )));
+                    };
+                    items.push(item);
+                }
+                items
+            }
+            _ => return Err(unsupported("structure assignment pattern form")),
+        };
+        return Ok((items, false, false));
     }
     let width = vector_pattern_width(functions, &shape, dims)?;
+    let dim = shape
+        .packed
+        .first()
+        .ok_or_else(|| unsupported("assignment pattern target bounds"))?;
+    let (left, right, count) = dimension_bounds(functions, &dim.left, &dim.right, dims)?;
+    if count != width {
+        return Err(mismatch());
+    }
     let bit = Shape::Owned(Arc::new(VariableDimensions::new(VariableShape {
         declared: type_names::Declared::default(),
         chandle: false,
@@ -385,28 +634,238 @@ fn select<'a>(
     let items = indexed_items(
         kind,
         bindings,
-        width,
+        count,
         |index| {
-            usize::try_from(index)
-                .ok()
-                .filter(|index| *index < width)
-                .map(|index| width - 1 - index)
+            (left.min(right)..=left.max(right))
+                .contains(&index)
+                .then(|| usize::try_from(index.abs_diff(left)).ok())
+                .flatten()
         },
         None,
+        Vec::new().into(),
     )?;
     Ok((
         items
             .into_iter()
-            .map(|(value, _)| Selected {
-                value,
-                shape: bit.clone(),
-                default: false,
-                check: false,
+            .map(|slot| match slot {
+                SlotValue::Explicit(value) | SlotValue::Default(value) => {
+                    SelectedItem::Value(Selected {
+                        value,
+                        shape: bit.clone(),
+                        default: false,
+                        check: false,
+                    })
+                }
+                SlotValue::Fallback(_) => unreachable!("1D vectors do not carry nested type keys"),
             })
             .collect(),
         false,
         false,
     ))
+}
+
+/// Apply propagated type keys and optional `default` recursively to an
+/// unmatched nested aggregate element or member (IEEE 1800-2023 10.9.1,
+/// 10.9.2).
+fn select_fallback<'a>(
+    session: &mut Session,
+    functions: &const_functions::ConstantFunctions,
+    fallback: Fallback,
+    shape: Shape<'a>,
+    dims: &PackedDimensions,
+) -> Converted<(Vec<SelectedItem<'a>>, bool, bool)> {
+    if let Some(aggregate) = shape.unpacked_struct_in(&session.types).cloned()
+        && shape.unpacked.is_empty()
+    {
+        let members = aggregate.members();
+        let mut items = Vec::with_capacity(members.len());
+        for member in members {
+            let member_shape = Shape::Owned(Arc::new(shape.member_shape(
+                &session.types,
+                &member.name,
+                &member.r#type,
+            )));
+            let item = if let Some((_, value)) = fallback
+                .typed
+                .iter()
+                .rev()
+                .find(|(key, _)| type_matches(session, functions, dims, &member.r#type, *key))
+            {
+                SelectedItem::Value(Selected {
+                    value: *value,
+                    shape: member_shape,
+                    default: false,
+                    check: false,
+                })
+            } else if has_nested_type_match(
+                &member_shape,
+                &fallback.typed,
+                session,
+                functions,
+                dims,
+            ) {
+                SelectedItem::Fallback {
+                    shape: member_shape,
+                    fallback: fallback.clone(),
+                }
+            } else if let Some(value) = fallback.default {
+                SelectedItem::Value(Selected {
+                    value,
+                    shape: member_shape,
+                    default: true,
+                    check: false,
+                })
+            } else {
+                return Err(unsupported(format!(
+                    "assignment pattern without a value for member `{}`",
+                    member.name
+                )));
+            };
+            items.push(item);
+        }
+        return Ok((items, false, true));
+    }
+    if let Some(dim) = shape.unpacked.first() {
+        let (_, _, count) = dimension_bounds(functions, &dim.left, &dim.right, dims)?;
+        let sub = Shape::Owned(Arc::new(shape.unpacked_element(&session.types)));
+        let element_type = sub.type_id(&mut session.types, functions, &dims.const_env);
+        let fill = fallback.typed.iter().rev().find_map(|(key, value)| {
+            element_type
+                .is_some_and(|element| session.types.matches(element, *key))
+                .then_some(*value)
+        });
+        let items = if let Some(value) = fill {
+            (0..count)
+                .map(|_| {
+                    SelectedItem::Value(Selected {
+                        value,
+                        shape: sub.clone(),
+                        default: false,
+                        check: true,
+                    })
+                })
+                .collect()
+        } else if has_nested_type_match(&sub, &fallback.typed, session, functions, dims) {
+            (0..count)
+                .map(|_| SelectedItem::Fallback {
+                    shape: sub.clone(),
+                    fallback: fallback.clone(),
+                })
+                .collect()
+        } else if let Some(value) = fallback.default {
+            (0..count)
+                .map(|_| {
+                    SelectedItem::Value(Selected {
+                        value,
+                        shape: sub.clone(),
+                        default: true,
+                        check: false,
+                    })
+                })
+                .collect()
+        } else {
+            return Err(unsupported(
+                "assignment pattern without a value for element 0",
+            ));
+        };
+        return Ok((items, true, false));
+    }
+    if let Some((dim, rest)) = shape.packed.split_first()
+        && !rest.is_empty()
+    {
+        let (_, _, count) = dimension_bounds(functions, &dim.left, &dim.right, dims)?;
+        let sub = Shape::Owned(Arc::new(packed_element_shape(&shape, rest)));
+        let element_type = sub.type_id(&mut session.types, functions, &dims.const_env);
+        let fill = fallback.typed.iter().rev().find_map(|(key, value)| {
+            element_type
+                .is_some_and(|element| session.types.matches(element, *key))
+                .then_some(*value)
+        });
+        let items = if let Some(value) = fill {
+            (0..count)
+                .map(|_| {
+                    SelectedItem::Value(Selected {
+                        value,
+                        shape: sub.clone(),
+                        default: false,
+                        check: false,
+                    })
+                })
+                .collect()
+        } else if has_nested_type_match(&sub, &fallback.typed, session, functions, dims) {
+            (0..count)
+                .map(|_| SelectedItem::Fallback {
+                    shape: sub.clone(),
+                    fallback: fallback.clone(),
+                })
+                .collect()
+        } else if let Some(value) = fallback.default {
+            (0..count)
+                .map(|_| {
+                    SelectedItem::Value(Selected {
+                        value,
+                        shape: sub.clone(),
+                        default: true,
+                        check: false,
+                    })
+                })
+                .collect()
+        } else {
+            return Err(unsupported(
+                "assignment pattern without a value for element 0",
+            ));
+        };
+        return Ok((items, false, true));
+    }
+    if !shape.members.is_empty() && !shape.members[0].in_union() {
+        let mut items = Vec::with_capacity(shape.members.len());
+        for member in &shape.members {
+            let member_shape = Shape::Owned(Arc::new(shape.member_shape(
+                &session.types,
+                member.name(),
+                member.r#type(),
+            )));
+            let item = if let Some((_, value)) = fallback
+                .typed
+                .iter()
+                .rev()
+                .find(|(key, _)| type_matches(session, functions, dims, member.r#type(), *key))
+            {
+                SelectedItem::Value(Selected {
+                    value: *value,
+                    shape: member_shape,
+                    default: false,
+                    check: false,
+                })
+            } else if has_nested_type_match(
+                &member_shape,
+                &fallback.typed,
+                session,
+                functions,
+                dims,
+            ) {
+                SelectedItem::Fallback {
+                    shape: member_shape,
+                    fallback: fallback.clone(),
+                }
+            } else if let Some(value) = fallback.default {
+                SelectedItem::Value(Selected {
+                    value,
+                    shape: member_shape,
+                    default: true,
+                    check: false,
+                })
+            } else {
+                return Err(unsupported(format!(
+                    "assignment pattern without a value for member `{}`",
+                    member.name()
+                )));
+            };
+            items.push(item);
+        }
+        return Ok((items, false, false));
+    }
+    Err(mismatch())
 }
 /// A pattern used as a DPI copy-out target is positional. Use the same
 /// element and member shapes as for a read, but exclude any conversion
@@ -440,6 +899,9 @@ pub(in crate::ast) fn check_output_pattern(
             dims,
         )?;
         for item in items {
+            let SelectedItem::Value(item) = item else {
+                return Err(mismatch());
+            };
             let value = expression_binding::ungroup(item.value, native);
             let kind = &native.expression(value).kind;
             if !matches!(kind, ExprKind::Pattern { target: None, .. }) {
@@ -559,6 +1021,7 @@ pub(in crate::ast) fn bind_pattern(
 ) -> Converted<Expr> {
     enum Job<'a> {
         Pattern(ExprId, Shape<'a>, Option<&'a ContainerType>),
+        Fallback(Shape<'a>, Fallback, Option<&'a ContainerType>),
         Value(Selected<'a>, Option<&'a ContainerType>),
         Finish {
             count: usize,
@@ -601,7 +1064,29 @@ pub(in crate::ast) fn bind_pattern(
                     storage,
                 });
                 let inner = storage.and_then(|s| s.element.container().map(AsRef::as_ref));
-                jobs.extend(items.into_iter().rev().map(|item| Job::Value(item, inner)));
+                jobs.extend(items.into_iter().rev().map(|item| match item {
+                    SelectedItem::Value(selected) => Job::Value(selected, inner),
+                    SelectedItem::Fallback { shape, fallback } => {
+                        Job::Fallback(shape, fallback, inner)
+                    }
+                }));
+            }
+            Job::Fallback(shape, fallback, storage) => {
+                let (items, reverse, keep) =
+                    select_fallback(session, &tree.functions, fallback, shape, dims)?;
+                jobs.push(Job::Finish {
+                    count: items.len(),
+                    reverse,
+                    keep,
+                    storage,
+                });
+                let inner = storage.and_then(|s| s.element.container().map(AsRef::as_ref));
+                jobs.extend(items.into_iter().rev().map(|item| match item {
+                    SelectedItem::Value(selected) => Job::Value(selected, inner),
+                    SelectedItem::Fallback { shape, fallback } => {
+                        Job::Fallback(shape, fallback, inner)
+                    }
+                }));
             }
             Job::Value(
                 Selected {
@@ -902,9 +1387,9 @@ fn unpacked_struct_items<'a>(
     kind: NativeKind,
     bindings: Vec<Pair>,
     dims: &PackedDimensions,
-) -> Converted<Vec<Selected<'a>>> {
+) -> Converted<Vec<SelectedItem<'a>>> {
     let members = aggregate.members();
-    let values = match kind {
+    match kind {
         NativeKind::List => {
             if bindings.len() != members.len() {
                 return Err(unsupported(format!(
@@ -913,81 +1398,136 @@ fn unpacked_struct_items<'a>(
                     members.len()
                 )));
             }
-            bindings.into_iter().map(|value| (value, false)).collect()
+            Ok(members
+                .iter()
+                .zip(bindings)
+                .map(|(member, value)| {
+                    SelectedItem::Value(Selected {
+                        value,
+                        shape: Shape::Owned(Arc::new(parent.member_shape(
+                            &session.types,
+                            &member.name,
+                            &member.r#type,
+                        ))),
+                        default: false,
+                        check: false,
+                    })
+                })
+                .collect())
         }
-        NativeKind::Repeat(times) => indexed_items(
+        NativeKind::Repeat(times) => Ok(indexed_items(
             NativeKind::Repeat(times),
             bindings,
             members.len(),
             |_| None,
             None,
-        )?,
+            Vec::new().into(),
+        )?
+        .into_iter()
+        .zip(members)
+        .map(|(slot, member)| match slot {
+            SlotValue::Explicit(value) => SelectedItem::Value(Selected {
+                value,
+                shape: Shape::Owned(Arc::new(parent.member_shape(
+                    &session.types,
+                    &member.name,
+                    &member.r#type,
+                ))),
+                default: false,
+                check: false,
+            }),
+            SlotValue::Default(_) | SlotValue::Fallback(_) => {
+                unreachable!("repeat patterns produce explicit items")
+            }
+        })
+        .collect()),
         NativeKind::Keyed(keys) => {
             let mut named = Vec::new();
             let mut typed = Vec::new();
             let mut default = None;
             for (key, value) in keys.into_iter().zip(bindings) {
                 match key {
-                    Key::Member(name) if aggregate.member(&name).is_some() => {
-                        named.push((name, value))
-                    }
                     Key::Member(name) => {
-                        return Err(unsupported(format!(
-                            "assignment pattern key `{name}` that is not a structure member"
-                        )));
+                        if aggregate.member(&name).is_some() {
+                            if named.iter().any(|(seen, _)| seen == &name) {
+                                return Err(unsupported("duplicate assignment pattern key"));
+                            }
+                            named.push((name, value));
+                        } else if let Some(key) = type_alias_key(session, functions, dims, &name)? {
+                            typed.push((key, value));
+                        } else {
+                            return Err(unsupported(format!(
+                                "assignment pattern key `{name}` that is not a structure member"
+                            )));
+                        }
                     }
                     Key::Type(id) => {
                         typed.push((key_type(tree, session, id, dims)?, value));
                     }
-                    Key::Default => default = Some(value),
+                    Key::Default => {
+                        if default.replace(value).is_some() {
+                            return Err(unsupported("duplicate assignment pattern key"));
+                        }
+                    }
                     Key::Index(_) | Key::Name { .. } => {
                         return Err(unsupported("structure assignment pattern form"));
                     }
                 }
             }
-            // Member, then type, then default keys, as for a packed
-            // structure (10.9.2).
-            let mut values = Vec::new();
+            let typed: Arc<[(semantic_types::TyId, Pair)]> = typed.into();
+            // Member, then type (direct or propagated into nested aggregates),
+            // then default keys, as for a packed structure (10.9.2).
+            let mut items = Vec::with_capacity(members.len());
             for member in members {
-                let value = named
-                    .iter()
-                    .find(|(name, _)| *name == member.name)
-                    .map(|(_, value)| (*value, false))
-                    .or_else(|| {
-                        typed
-                            .iter()
-                            .rev()
-                            .find(|(key, _)| {
-                                type_matches(session, functions, dims, &member.r#type, *key)
-                            })
-                            .map(|(_, value)| (*value, false))
-                    })
-                    .or(default.map(|value| (value, true)))
-                    .ok_or_else(|| {
-                        unsupported(format!(
+                let member_shape = Shape::Owned(Arc::new(parent.member_shape(
+                    &session.types,
+                    &member.name,
+                    &member.r#type,
+                )));
+                let item =
+                    if let Some((_, value)) = named.iter().find(|(name, _)| *name == member.name) {
+                        SelectedItem::Value(Selected {
+                            value: *value,
+                            shape: member_shape,
+                            default: false,
+                            check: false,
+                        })
+                    } else if let Some((_, value)) = typed.iter().rev().find(|(key, _)| {
+                        type_matches(session, functions, dims, &member.r#type, *key)
+                    }) {
+                        SelectedItem::Value(Selected {
+                            value: *value,
+                            shape: member_shape,
+                            default: false,
+                            check: false,
+                        })
+                    } else if has_nested_type_match(&member_shape, &typed, session, functions, dims)
+                    {
+                        SelectedItem::Fallback {
+                            shape: member_shape,
+                            fallback: Fallback {
+                                typed: typed.clone(),
+                                default,
+                            },
+                        }
+                    } else if let Some(value) = default {
+                        SelectedItem::Value(Selected {
+                            value,
+                            shape: member_shape,
+                            default: true,
+                            check: false,
+                        })
+                    } else {
+                        return Err(unsupported(format!(
                             "assignment pattern without a value for member `{}`",
                             member.name
-                        ))
-                    })?;
-                values.push(value);
+                        )));
+                    };
+                items.push(item);
             }
-            values
+            Ok(items)
         }
-    };
-    Ok(members
-        .iter()
-        .zip(values)
-        .map(|(member, (value, default))| Selected {
-            value,
-            shape: Shape::Owned(Arc::new(parent.member_shape(
-                &session.types,
-                &member.name,
-                &member.r#type,
-            ))),
-            default,
-            check: false,
-        })
-        .collect())
+    }
 }
 fn native_rank(
     mut id: ExprId,

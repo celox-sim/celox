@@ -1407,8 +1407,13 @@ fn finish_specialization(
                                 parameters.own_env.insert(key, None);
                             }
                             let mut constants = ConstEnv::default();
-                            constants.insert(member.name.clone(), member.value);
-                            constants.insert(dimensions::enum_marker(&member.name), member.value);
+                            if member.mask == 0 {
+                                constants.insert(member.name.clone(), member.value);
+                                constants
+                                    .insert(dimensions::enum_marker(&member.name), member.value);
+                            } else {
+                                constants.insert(dimensions::enum_marker(&member.name), 1);
+                            }
                             dimensions::insert_parameter_type_markers(
                                 &mut constants,
                                 &member.name,
@@ -1424,11 +1429,9 @@ fn finish_specialization(
                             // `C::NAME` reads it as a parameter of the class.
                             parameters.literals.insert(
                                 member.name.clone(),
-                                Expr::Literal(format_typed_parameter_literal(
-                                    member.value,
-                                    domain.width,
-                                    domain.signed,
-                                )),
+                                Expr::Literal(
+                                    domain.value_of(member).literal(domain.width, domain.signed),
+                                ),
                             );
                         }
                     }

@@ -908,9 +908,10 @@ fn bind_enum(
     mode: BindingMode,
 ) -> Converted<()> {
     let domain = enum_values(id, native, tree, session, context, ty);
+    let retain_words = domain.as_ref().is_none_or(|domain| domain.has_unknown());
     let exact = if !matches!(mode, BindingMode::Alias { .. }) {
-        validate_enum_initializers(id, native, tree, session, context, ty, domain.is_none())?
-    } else if domain.is_none() {
+        validate_enum_initializers(id, native, tree, session, context, ty, retain_words)?
+    } else if retain_words {
         // An alias can still await the values of its parameters.
         validate_enum_initializers(id, native, tree, session, context, ty, true)
             .ok()
@@ -1560,6 +1561,25 @@ impl EnumValues {
     }
 }
 
+/// IEEE 1800-2023 6.19: truncation may discard only zeros for an unsigned
+/// base, or copies of the result's sign bit for a signed base.
+fn enum_literal_fits_base_type(literal: &typecheck::IntegralLiteral, base: ExprType) -> bool {
+    if literal.width <= base.width {
+        return true;
+    }
+    if base.width == 0 {
+        return false;
+    }
+    let extension = (num_bigint::BigUint::from(1u8) << (literal.width - base.width))
+        - num_bigint::BigUint::from(1u8);
+    let expected = if base.signed && literal.value.bit((base.width - 1) as u64) {
+        extension
+    } else {
+        Default::default()
+    };
+    (&literal.value >> base.width) == expected
+}
+
 /// Domain metadata is best-effort during signature discovery. Only a caller
 /// requesting randomization requires a resolved domain; unused types must not
 /// start reporting new errors merely because this metadata is collected.
@@ -1573,26 +1593,60 @@ fn enum_values(
 ) -> Option<Arc<enums::EnumDomain>> {
     let data = native.data_type(id);
     // The selected element of a packed array keeps its enum domain (7.4.1).
-    let DataTypeKind::Enum { items, .. } = &data.kind else {
+    let DataTypeKind::Enum { base, items } = &data.kind else {
         return None;
     };
     let shape = casts::expr_type_from_type(&tree.functions, ty, &context.const_env)?;
     // Member values are held as the bits of their base type (6.19), in two's
-    // complement in an `i128`; `MemberValue` interprets them.
-    if shape.width > 128 {
+    // complement in an `i128` alongside a `u128` unknown-bit mask;
+    // `MemberValue` interprets them.
+    if shape.width == 0 || shape.width > 128 {
         return None;
     }
+    let four_state = !matches!(ty.kind(), TypeKind::Bit | TypeKind::Chandle);
+    let keep = if shape.width == 128 {
+        u128::MAX
+    } else {
+        (1u128 << shape.width) - 1
+    };
+    let maximum = if shape.signed {
+        (1u128 << (shape.width - 1)) - 1
+    } else {
+        keep
+    };
     let mut env = context.const_env.clone();
-    let mut next = 0i128;
+    let mut unknown_literals = context.parameter_values.clone();
+    let mut first = true;
+    let mut last: Option<u128> = Some(0);
     let mut values = HashSet::default();
+    let mut names = HashSet::default();
     let mut members = Vec::new();
     for item in items {
         if !item.dimensions.is_empty() {
             return None;
         }
-        let value = if let Some(id) = item.value {
+        let name = normalize_identifier(&item.name.spelling);
+        if !names.insert(name.clone()) {
+            return None;
+        }
+        let (bits, mask) = if let Some(expr_id) = item.value {
+            first = false;
+            // Check authored syntax for sized literal width mismatch (6.19) so
+            // invalid declarations keep `domain = None` for diagnostics.
+            let mut literal_id = expr_id;
+            while let ExprKind::Group(inner) = native.expression(literal_id).kind {
+                literal_id = inner;
+            }
+            if let ExprKind::Literal(text) = &native.expression(literal_id).kind
+                && let Some((size, _)) = text.split_once('\'')
+                && !size.is_empty()
+                && let Ok(width) = size.replace('_', "").parse::<usize>()
+                && width != shape.width
+            {
+                return None;
+            }
             let expr = constant_binding::expression(
-                id,
+                expr_id,
                 native,
                 tree,
                 session,
@@ -1600,47 +1654,124 @@ fn enum_values(
                 &context.type_aliases,
             )
             .ok()??;
-            // Unbased fills take the enum base's width and signedness, just
-            // as they do when resolving the declared enum constants (5.7.1).
+            let expr = if !unknown_literals.is_empty() {
+                let substituted = constants::substitute_expr_constants_with_parameter_literals(
+                    tree,
+                    session,
+                    const_expr_to_expr(expr.clone()),
+                    &env,
+                    &unknown_literals,
+                );
+                expr_to_const(session, substituted).unwrap_or(expr)
+            } else {
+                expr
+            };
+            // Unbased fills and unsized based X/Z literals take the enum base's
+            // width and signedness, just as they do when resolving the declared
+            // enum constants (5.7.1, 6.19).
             let expr = match expr {
                 ConstExpr::Literal(literal) => ConstExpr::Literal(
                     resize_unbased_fill_literal_for_cast(&literal, shape.width, shape.signed)
+                        .or_else(|| {
+                            typecheck::unsized_based_xz_extension(&literal).and_then(|_| {
+                                let resized = typecheck::parse_integral_literal_for_width(
+                                    &literal,
+                                    Some(shape.width),
+                                )?;
+                                Some(resize_integral_literal_for_cast(
+                                    resized,
+                                    shape.width,
+                                    shape.signed,
+                                ))
+                            })
+                        })
                         .unwrap_or(literal),
                 ),
                 expr => expr,
             };
-            let value = eval_ast_const_expr(&tree.functions, &expr, &env)?;
-            let value_type =
-                parameters::infer_const_expr_type_with_functions(&tree.functions, &expr, &env)?;
-            if !parameters::enum_initializer_fits_base_type(value, value_type, shape) {
-                return None;
+            if let Some(value) = eval_ast_const_expr(&tree.functions, &expr, &env) {
+                let value_type =
+                    parameters::infer_const_expr_type_with_functions(&tree.functions, &expr, &env)?;
+                if !parameters::enum_initializer_fits_base_type(value, value_type, shape) {
+                    return None;
+                }
+                let coerced =
+                    parameters::coerce_const_parameter_value(value, shape.width, shape.signed);
+                ((coerced as u128) & keep, 0u128)
+            } else {
+                let literal =
+                    typecheck::eval_const_integral_literal_with_lookup(&expr, &*env, &|name| {
+                        dimensions::parameter_type_from_const_env(&env, name)
+                            .map(|ty| (ty.width, ty.signed))
+                    })?;
+                let has_unknown = literal.mask != Default::default();
+                if has_unknown && (base.is_none() || !four_state) {
+                    return None;
+                }
+                if !has_unknown && !enum_literal_fits_base_type(&literal, shape) {
+                    return None;
+                }
+                let resized =
+                    typecheck::resize_const_integral_literal(literal, shape.width, shape.signed);
+                let bits = u128::try_from(&resized.value).ok()? & keep;
+                let mask = u128::try_from(&resized.mask).ok()? & keep;
+                (bits, mask)
             }
-            value
         } else {
-            if parameters::coerce_const_parameter_value(next, shape.width, shape.signed) != next {
+            let is_first = std::mem::replace(&mut first, false);
+            let prev = last?;
+            let bits = if is_first {
+                prev
+            } else if prev == maximum {
                 return None;
-            }
-            next
+            } else {
+                prev.wrapping_add(1) & keep
+            };
+            (bits, 0u128)
         };
-        let value = parameters::coerce_const_parameter_value(value, shape.width, shape.signed);
-        if !values.insert(value) {
+        if !values.insert((bits, mask)) {
             return None;
         }
-        let name = normalize_identifier(&item.name.spelling);
+        let stored_value = if mask == 0 {
+            parameters::coerce_const_parameter_value(bits as i128, shape.width, shape.signed)
+        } else {
+            bits as i128
+        };
         members.push(enums::EnumMember {
             name: name.clone(),
-            value,
+            value: stored_value,
+            mask,
         });
-        env.insert(name.clone(), value);
-        dimensions::insert_parameter_type_markers(&mut env, &name, shape);
-        next = value.checked_add(1)?;
+        if mask == 0 {
+            unknown_literals.remove(&name);
+            env.insert(name.clone(), stored_value);
+            dimensions::insert_parameter_type_markers(&mut env, &name, shape);
+            last = Some(bits);
+        } else {
+            env.remove(&name);
+            dimensions::insert_parameter_type_markers(&mut env, &name, shape);
+            unknown_literals.insert(
+                name,
+                Expr::Literal(resize_integral_literal_for_cast(
+                    typecheck::IntegralLiteral {
+                        width: shape.width,
+                        signed: shape.signed,
+                        value: num_bigint::BigUint::from(bits),
+                        mask: num_bigint::BigUint::from(mask),
+                    },
+                    shape.width,
+                    shape.signed,
+                )),
+            );
+            last = None;
+        }
     }
     (!members.is_empty()).then(|| {
         Arc::new(enums::EnumDomain {
             members,
             width: shape.width,
             signed: shape.signed,
-            four_state: !matches!(ty.kind(), TypeKind::Bit | TypeKind::Chandle),
+            four_state,
         })
     })
 }

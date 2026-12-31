@@ -226,7 +226,10 @@ pub(super) fn cast_constant_target(
         | RuntimeCastTarget::String => 0,
     };
     let literal = if let ConstExpr::Literal(literal) = &operand {
-        typecheck::parse_integral_literal(literal)?
+        typecheck::parse_integral_literal_for_width(
+            literal,
+            (context_width > 0).then_some(context_width),
+        )?
     } else {
         // A cast to a wider type evaluates its operand as an assignment to a
         // variable of that type (IEEE 1800-2023 6.24.1): the target width is

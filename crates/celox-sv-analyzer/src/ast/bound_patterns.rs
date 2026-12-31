@@ -446,7 +446,15 @@ impl BoundPattern {
                     .map(|m| shape.member_shape(&session.types, m.name(), m.r#type())),
             );
         } else {
-            let width = patterns::vector_pattern_width(&tree.functions, shape, dims)?;
+            let _ = patterns::vector_pattern_width(&tree.functions, shape, dims)?;
+            let dim = shape
+                .packed
+                .first()
+                .ok_or_else(|| unsupported("assignment pattern target bounds"))?;
+            let left = eval(&dim.left)?;
+            let right = eval(&dim.right)?;
+            let count = usize::try_from(left.abs_diff(right) + 1)
+                .map_err(|_| unsupported("assignment pattern target size"))?;
             shapes = vec![
                 VariableDimensions::new(VariableShape {
                     declared: type_names::Declared::default(),
@@ -458,9 +466,17 @@ impl BoundPattern {
                     signed_element_depth: None,
                     ..shape.clone_shape()
                 });
-                width
+                count
             ];
-            keys = (0..width).rev().map(|i| Key::Index(i as i128)).collect();
+            keys = (0..count)
+                .map(|i| {
+                    Key::Index(if left <= right {
+                        left + i as i128
+                    } else {
+                        left - i as i128
+                    })
+                })
+                .collect();
         }
         let selected = match self.items.as_ref() {
             Items::Value(value) | Items::ArrayValue { value, .. } => return Ok(value.clone()),
