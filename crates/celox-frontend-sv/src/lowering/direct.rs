@@ -3855,6 +3855,7 @@ fn casez_match(left: Expr, right: Expr) -> Option<Expr> {
         });
     }
     let both = width.checked_mul(2)?;
+    let impure = !stateful::pure(&left) || !stateful::pure(&right);
     let mut slots = 0usize;
     let mut planes = |expr: Expr| -> (Expr, Expr, Option<BigUint>) {
         if let Op::Const(v, m) = &expr.op {
@@ -3878,7 +3879,7 @@ fn casez_match(left: Expr, right: Expr) -> Option<Expr> {
             signed: false,
             op: Op::Unary(UnaryOp::ToPlanes, Box::new(expr)),
         };
-        if !stateful::pure(&packed) {
+        if impure {
             packed = Expr {
                 width: both,
                 signed: false,
@@ -5018,6 +5019,39 @@ mod tests {
             casez_match(c(0b1010, 0b0010), c(0b1010, 0b0010)).unwrap().op,
             Op::Const(v, m) if v == BigUint::from(1u8) && m == BigUint::default()
         ));
+        // When either operand is impure, both non-constant operands must be
+        // memoized in Op::Index slots so a side-effecting label cannot mutate
+        // the selector between value and mask reads.
+        fn collect_slots(expr: &Expr, out: &mut Vec<usize>) {
+            match &expr.op {
+                Op::Index(Some(slot), inner) => {
+                    out.push(*slot);
+                    collect_slots(inner, out);
+                }
+                Op::Unary(_, a) | Op::Index(None, a) | Op::Select(a, _) => collect_slots(a, out),
+                Op::Binary(_, a, b) | Op::Slice(a, b) => {
+                    collect_slots(a, out);
+                    collect_slots(b, out);
+                }
+                _ => {}
+            }
+        }
+        let pure_sel = Expr {
+            width: 1,
+            signed: false,
+            op: Op::Read(0),
+        };
+        let impure_lbl = Expr {
+            width: 1,
+            signed: false,
+            op: Op::Time(1),
+        };
+        let matched = casez_match(pure_sel, impure_lbl).unwrap();
+        assert!(matches!(matched.op, Op::Index(None, _)), "{matched:?}");
+        let mut slots = Vec::new();
+        collect_slots(&matched, &mut slots);
+        assert!(slots.contains(&0), "expected selector slot 0 in {slots:?}");
+        assert!(slots.contains(&1), "expected label slot 1 in {slots:?}");
     }
 
     #[test]
