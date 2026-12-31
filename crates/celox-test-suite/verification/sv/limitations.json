@@ -1561,6 +1561,42 @@
     }
   },
   {
+    "id": "sv_icarus_pla",
+    "category": "simulator_unsupported",
+    "phase": "execute",
+    "observed_version": "Icarus 13.0",
+    "reason": "Icarus accepts the PLA modeling calls (IEEE 1800-2023 20.16) at compile time. In standalone tests of all four forms, vvp reports that the task is not currently implemented and exits at the first call.",
+    "upstream": [],
+    "evidence": [
+      "src/sv/cases/system_functions.vtest"
+    ],
+    "cases": {
+      "icarus": [
+        "system_functions::pla_async_array",
+        "system_functions::pla_async_plane",
+        "system_functions::pla_sync_array",
+        "system_functions::pla_sync_plane"
+      ]
+    }
+  },
+  {
+    "id": "sv_verilator_pla",
+    "category": "simulator_unsupported",
+    "phase": "compile",
+    "observed_version": "Verilator 5.054",
+    "reason": "Verilator rejects the synchronous and asynchronous PLA array tasks (IEEE 1800-2023 20.16) as unsupported or unknown PLI calls. Standalone --lint-only runs reject the same calls.",
+    "upstream": [],
+    "evidence": [
+      "src/sv/cases/system_functions.vtest"
+    ],
+    "cases": {
+      "verilator": [
+        "system_functions::pla_async_array",
+        "system_functions::pla_sync_array"
+      ]
+    }
+  },
+  {
     "phase": "execute",
     "upstream": [],
     "evidence": [

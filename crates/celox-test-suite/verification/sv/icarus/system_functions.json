@@ -800,6 +800,94 @@
     },
     {
       "category": "Functions",
+      "detail": "Icarus accepts the PLA modeling calls (IEEE 1800-2023 20.16) at compile time. In standalone tests of all four forms, vvp reports that the task is not currently implemented and exits at the first call.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_unsupported",
+        "evidence": [
+          "src/sv/cases/system_functions.vtest"
+        ],
+        "id": "sv_icarus_pla",
+        "observed_version": "Icarus 13.0",
+        "phase": "execute",
+        "reason": "Icarus accepts the PLA modeling calls (IEEE 1800-2023 20.16) at compile time. In standalone tests of all four forms, vvp reports that the task is not currently implemented and exits at the first call.",
+        "upstream": []
+      },
+      "name": "system_functions::pla_async_array",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "Icarus accepts the PLA modeling calls (IEEE 1800-2023 20.16) at compile time. In standalone tests of all four forms, vvp reports that the task is not currently implemented and exits at the first call.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_unsupported",
+        "evidence": [
+          "src/sv/cases/system_functions.vtest"
+        ],
+        "id": "sv_icarus_pla",
+        "observed_version": "Icarus 13.0",
+        "phase": "execute",
+        "reason": "Icarus accepts the PLA modeling calls (IEEE 1800-2023 20.16) at compile time. In standalone tests of all four forms, vvp reports that the task is not currently implemented and exits at the first call.",
+        "upstream": []
+      },
+      "name": "system_functions::pla_async_plane",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "Icarus accepts the PLA modeling calls (IEEE 1800-2023 20.16) at compile time. In standalone tests of all four forms, vvp reports that the task is not currently implemented and exits at the first call.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_unsupported",
+        "evidence": [
+          "src/sv/cases/system_functions.vtest"
+        ],
+        "id": "sv_icarus_pla",
+        "observed_version": "Icarus 13.0",
+        "phase": "execute",
+        "reason": "Icarus accepts the PLA modeling calls (IEEE 1800-2023 20.16) at compile time. In standalone tests of all four forms, vvp reports that the task is not currently implemented and exits at the first call.",
+        "upstream": []
+      },
+      "name": "system_functions::pla_sync_array",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "Icarus accepts the PLA modeling calls (IEEE 1800-2023 20.16) at compile time. In standalone tests of all four forms, vvp reports that the task is not currently implemented and exits at the first call.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_unsupported",
+        "evidence": [
+          "src/sv/cases/system_functions.vtest"
+        ],
+        "id": "sv_icarus_pla",
+        "observed_version": "Icarus 13.0",
+        "phase": "execute",
+        "reason": "Icarus accepts the PLA modeling calls (IEEE 1800-2023 20.16) at compile time. In standalone tests of all four forms, vvp reports that the task is not currently implemented and exits at the first call.",
+        "upstream": []
+      },
+      "name": "system_functions::pla_sync_plane",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
       "detail": "Icarus 13.0 rejects scope randomize and std::randomize calls before simulation. IEEE 1800-2023 18.12 permits randomization of visible scope variables, including enums under 18.3.",
       "expectation": "Simulation",
       "known_issue": {

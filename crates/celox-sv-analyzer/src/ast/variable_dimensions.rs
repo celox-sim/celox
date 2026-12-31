@@ -9,6 +9,9 @@ mod tests;
 #[derive(Debug)]
 pub(super) struct VariableDimensions {
     pub(super) dpi: DpiFormal,
+    /// A const variable or input variable counts as a variable when
+    /// read (e.g. a PLA personality, 20.16.3) but is not writable.
+    pub(super) read_only_variable: bool,
     // Copies share the immutable declaration until the first shape edit.
     shape: Arc<VariableShape>,
     /// The semantic type the declaration was bound to where it is declared
@@ -41,9 +44,15 @@ impl VariableDimensions {
                 .is_some_and(|member| member.declaration().is_unpacked_union())
     }
 
+    pub(super) fn with_read_only_variable(mut self, value: bool) -> Self {
+        self.read_only_variable = value;
+        self
+    }
+
     pub(super) fn new(shape: VariableShape) -> Self {
         Self {
             dpi: DpiFormal::default(),
+            read_only_variable: false,
             shape: Arc::new(shape),
             binding: None,
             element: None,
@@ -58,6 +67,7 @@ impl VariableDimensions {
     pub(super) fn bound_to(shape: VariableShape, ty: &Type) -> Self {
         let mut bound = Self {
             dpi: DpiFormal::default(),
+            read_only_variable: false,
             shape: Arc::new(shape),
             binding: ty.binding.retained(),
             element: ty.element.retained(),
@@ -457,6 +467,7 @@ impl PartialEq for VariableDimensions {
         // A virtual interface is told by its element type, and an
         // enumerated type by its declaration (see `Type`).
         self.dpi == other.dpi
+            && self.read_only_variable == other.read_only_variable
             && self.shape == other.shape
             && self.element.as_ref().and_then(|element| element.identity())
                 == other
