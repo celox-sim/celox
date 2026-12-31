@@ -5,7 +5,10 @@ mod private;
 pub(in crate::optimizer) use private::fold_private_concat_consumers;
 
 use super::pass_manager::ExecutionUnitPass;
-use super::shared::{StateWritePositions, collect_all_used_registers, is_unused_definition};
+use super::shared::{
+    StateWritePositions, collect_all_used_registers, is_unused_definition, next_register_id,
+    same_load_planes,
+};
 use crate::HashMap;
 use crate::PassOptions;
 use crate::ir::*;
@@ -61,7 +64,7 @@ impl ExecutionUnitPass for ConcatFoldingPass {
         true
     }
 
-    fn run(&self, eu: &mut ExecutionUnit<RegionedAbsoluteAddr>, _options: &PassOptions) {
+    fn run(&self, eu: &mut ExecutionUnit<RegionedAbsoluteAddr>, options: &PassOptions) {
         let mut max_reg = eu.register_map.keys().map(|r| r.0).max().unwrap_or(0);
         let mut changed = fold_slices_of_concat(eu);
 
@@ -73,6 +76,15 @@ impl ExecutionUnitPass for ConcatFoldingPass {
             for (index, inst) in block.instructions.iter().enumerate() {
                 match inst {
                     SIRInstruction::Load(dst, addr, SIROffset::Static(off), width) => {
+                        // Only propagate representable half-open ranges. In two-state
+                        // mode narrow loads use load_u64, while a wide load can carry
+                        // a mask. Slices of the latter keep their register snapshot.
+                        if off.checked_add(*width).is_none()
+                            || !same_load_planes(options.four_state, *width, 64)
+                            || self.unpacked_element_widths.get(&addr.absolute_addr()) == Some(&0)
+                        {
+                            continue;
+                        }
                         extract_defs.insert(
                             *dst,
                             BitSource {
@@ -166,7 +178,14 @@ impl ExecutionUnitPass for ConcatFoldingPass {
                                     // for the next outer iteration. Consuming the
                                     // whole run and then rejecting it below drops
                                     // every operand except `arg` from the Concat.
-                                    if combined_width > self.max_load_width {
+                                    if combined_width > self.max_load_width
+                                        || (matches!(run_base, BitSourceBase::Load(_))
+                                            && !same_load_planes(
+                                                options.four_state,
+                                                64,
+                                                combined_width,
+                                            ))
+                                    {
                                         break;
                                     }
                                     if let BitSourceBase::Load(address) = run_base
@@ -196,8 +215,7 @@ impl ExecutionUnitPass for ConcatFoldingPass {
                         }
 
                         if run_count >= 2 && run_width <= self.max_load_width {
-                            max_reg += 1;
-                            let new_reg = RegisterId(max_reg);
+                            let new_reg = next_register_id(&eu.register_map, &mut max_reg);
                             eu.register_map.insert(
                                 new_reg,
                                 RegisterType::Bit {

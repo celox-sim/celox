@@ -581,6 +581,10 @@ fn check_unmerged(body: Vec<SIRInstruction<RegionedAbsoluteAddr>>, block_opt: bo
             &mut 1,
             true,
             &HashMap::default(),
+            super::super::block_opt::LoadPlanes {
+                four_state: true,
+                clear: None,
+            },
         );
     } else {
         CoalesceStoresPass::default().run(&mut eu, &PassOptions::default());

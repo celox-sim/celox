@@ -1,6 +1,7 @@
 use super::{
-    AvailableStaticLoad, AvailableStaticLoads, KnownAddressValues, MAX_SCALAR_COALESCED_STORE_BITS,
-    aggregate_static_offset, coalesce_static_loads as coalesce_static_loads_with_types,
+    AvailableStaticLoad, AvailableStaticLoads, Cached, KnownAddressValues, LoadPlanes,
+    MAX_SCALAR_COALESCED_STORE_BITS, aggregate_static_offset,
+    coalesce_static_loads as coalesce_static_loads_with_types,
     coalesce_static_stores as coalesce_static_stores_with_types, optimize_block,
     schedule_instructions, subsume_static_loads as subsume_static_loads_with_types,
 };
@@ -71,7 +72,7 @@ fn subsume_static_loads(instructions: &mut [SIRInstruction<u32>]) -> bool {
             _ => None,
         })
         .collect();
-    subsume_static_loads_with_types(instructions, &register_map)
+    subsume_static_loads_with_types(instructions, &register_map, true)
 }
 
 #[test]
@@ -169,16 +170,19 @@ fn rescheduling_preserves_store_and_bounded_load_priority() {
 #[test]
 fn known_values_invalidate_only_overlapping_static_ranges() {
     let mut values = KnownAddressValues::default();
-    values.insert(SIROffset::Static(0), (RegisterId(0), 128));
-    values.insert(SIROffset::Static(160), (RegisterId(1), 32));
-    values.insert(SIROffset::Dynamic(RegisterId(9)), (RegisterId(2), 32));
+    values.insert(SIROffset::Static(0), Cached::Loaded(RegisterId(0), 128));
+    values.insert(SIROffset::Static(160), Cached::Loaded(RegisterId(1), 32));
+    values.insert(
+        SIROffset::Dynamic(RegisterId(9)),
+        Cached::Loaded(RegisterId(2), 32),
+    );
 
     values.invalidate_store(&SIROffset::Static(96), 32);
 
     assert_eq!(values.get(&SIROffset::Static(0)), None);
     assert_eq!(
         values.get(&SIROffset::Static(160)),
-        Some((RegisterId(1), 32))
+        Some(Cached::Loaded(RegisterId(1), 32))
     );
     assert_eq!(values.get(&SIROffset::Dynamic(RegisterId(9))), None);
 }
@@ -186,13 +190,13 @@ fn known_values_invalidate_only_overlapping_static_ranges() {
 #[test]
 fn dynamic_store_invalidates_every_known_range() {
     let mut values = KnownAddressValues::default();
-    values.insert(SIROffset::Static(0), (RegisterId(0), 32));
+    values.insert(SIROffset::Static(0), Cached::Loaded(RegisterId(0), 32));
     values.insert(
         SIROffset::PackedElements {
             bit_offset: 32,
             element_width: 8,
         },
-        (RegisterId(1), 32),
+        Cached::Loaded(RegisterId(1), 32),
     );
 
     values.invalidate_store(&SIROffset::Dynamic(RegisterId(9)), 32);
@@ -925,7 +929,8 @@ fn logic_and_bit_loads_are_not_subsumed_across_value_plane_kinds() {
 
     assert!(!subsume_static_loads_with_types(
         &mut instructions,
-        &register_map
+        &register_map,
+        true,
     ));
     assert!(matches!(instructions[1], SIRInstruction::Load(..)));
     verify(instructions, register_map);
@@ -955,6 +960,10 @@ fn optimize_block_pipeline_applies_subsumption_and_remains_valid() {
         &mut reg_counter,
         true,
         &HashMap::default(),
+        LoadPlanes {
+            four_state: true,
+            clear: None,
+        },
     );
 
     assert!(replacements.is_empty());
@@ -998,6 +1007,10 @@ fn exact_load_alias_requires_full_register_type_match() {
         &mut reg_counter,
         true,
         &HashMap::default(),
+        LoadPlanes {
+            four_state: true,
+            clear: None,
+        },
     );
 
     assert!(replacements.is_empty());
@@ -1036,6 +1049,10 @@ fn commit_forwarding_rejects_bit_source_but_accepts_logic_source() {
             &mut reg_counter,
             true,
             &HashMap::default(),
+            LoadPlanes {
+                four_state: true,
+                clear: None,
+            },
         );
         verify(block.instructions.clone(), register_map);
         block.instructions
@@ -1127,7 +1144,7 @@ fn scheduler_indexes_the_last_representable_bit() {
 fn final_bit_invalidates_a_cached_range() {
     let mut values = KnownAddressValues::default();
     let address = SIROffset::Static(usize::MAX - 1);
-    values.insert(address.clone(), (RegisterId(0), 2));
+    values.insert(address.clone(), Cached::Loaded(RegisterId(0), 2));
     values.invalidate_store(&SIROffset::Static(usize::MAX), 1);
     assert_eq!(values.get(&address), None);
 }

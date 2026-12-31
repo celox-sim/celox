@@ -1,5 +1,5 @@
 use super::pass_manager::ExecutionUnitPass;
-use super::shared::{StateWritePositions, sir_value_to_u64};
+use super::shared::{StateWritePositions, next_register_id, same_load_planes, sir_value_to_u64};
 use crate::HashMap;
 use crate::PassOptions;
 use crate::ir::*;
@@ -68,7 +68,7 @@ fn optimize_bit_extracts(
         return;
     }
 
-    optimize_slice_loads(instructions, global_use_count);
+    optimize_slice_loads(instructions, global_use_count, four_state);
 
     // Shr preserves Z, but the following And normalizes it to X. A raw
     // field load would preserve Z and lose that normalization.
@@ -184,6 +184,10 @@ fn optimize_bit_extracts(
             continue;
         }
 
+        if base.checked_add(n).is_none() || !same_load_planes(four_state, n, w.min(result_width)) {
+            continue;
+        }
+
         let dead = vec![
             shifted_def_idx, // Shr instruction
             shift_def_idx,   // Imm(K)
@@ -257,8 +261,7 @@ fn optimize_bit_extracts(
     // Build replacement map
     let mut next_register = register_map.keys().map(|reg| reg.0).max().unwrap_or(0);
     let mut fresh_register = |register_map: &mut HashMap<RegisterId, RegisterType>, width| {
-        next_register += 1;
-        let reg = RegisterId(next_register);
+        let reg = next_register_id(register_map, &mut next_register);
         register_map.insert(reg, RegisterType::Logic { width });
         reg
     };
@@ -319,7 +322,7 @@ fn optimize_known_two_state_bit_extracts(
         return;
     }
 
-    optimize_slice_loads(instructions, global_use_count);
+    optimize_slice_loads(instructions, global_use_count, true);
 
     let writes = StateWritePositions::new(instructions);
     let mut def_map: HashMap<RegisterId, usize> = HashMap::default();
@@ -404,6 +407,9 @@ fn optimize_known_two_state_bit_extracts(
             continue;
         };
         let needed_width = w.min(result_width);
+        if base.checked_add(n).is_none() {
+            continue;
+        }
         if register_map
             .get(r_shifted)
             .is_none_or(|ty| ty.width() < needed_width)
@@ -461,8 +467,7 @@ fn optimize_known_two_state_bit_extracts(
 
     let mut next_register = register_map.keys().map(|reg| reg.0).max().unwrap_or(0);
     let mut fresh_bit = |register_map: &mut HashMap<RegisterId, RegisterType>, width| {
-        next_register += 1;
-        let reg = RegisterId(next_register);
+        let reg = next_register_id(register_map, &mut next_register);
         register_map.insert(
             reg,
             RegisterType::Bit {
@@ -515,6 +520,7 @@ fn optimize_known_two_state_bit_extracts(
 fn optimize_slice_loads(
     instructions: &mut Vec<SIRInstruction<RegionedAbsoluteAddr>>,
     global_use_count: &HashMap<RegisterId, usize>,
+    four_state: bool,
 ) {
     let writes = StateWritePositions::new(instructions);
     let mut def_map: HashMap<RegisterId, usize> = HashMap::default();
@@ -545,7 +551,13 @@ fn optimize_slice_loads(
         else {
             continue;
         };
-        if bit_offset + width > load_width || writes.written_between(addr, load_idx, idx) {
+        if bit_offset
+            .checked_add(*width)
+            .is_none_or(|end| end > load_width)
+            || base.checked_add(load_width).is_none()
+            || !same_load_planes(four_state, load_width, *width)
+            || writes.written_between(addr, load_idx, idx)
+        {
             continue;
         }
         replacements.push((

@@ -1,4 +1,5 @@
-use super::shared::{def_reg, next_register_id, replace_reg_in_terminator};
+use super::shared::{def_reg, next_register_id, replace_reg_in_terminator, same_load_planes};
+use super::sir_analysis::can_forward_planes;
 use crate::ir::*;
 use crate::{HashMap, HashSet};
 use std::collections::{BTreeMap, BTreeSet};
@@ -770,6 +771,7 @@ impl AvailableStaticLoads {
 fn subsume_static_loads<A: Clone + Eq + std::hash::Hash>(
     instructions: &mut [SIRInstruction<A>],
     register_map: &HashMap<RegisterId, RegisterType>,
+    four_state: bool,
 ) -> bool {
     let mut available: HashMap<A, AvailableStaticLoads> = HashMap::default();
     let mut changed = false;
@@ -803,6 +805,7 @@ fn subsume_static_loads<A: Clone + Eq + std::hash::Hash>(
                         .containing(offset, end)
                         .filter(|load| {
                             load.load_width > width
+                                && same_load_planes(four_state, load.load_width, width)
                                 && match (register_map.get(&load.dst), register_map.get(&dst)) {
                                     (
                                         Some(RegisterType::Logic {
@@ -920,6 +923,7 @@ pub(in crate::optimizer) fn optimize_block<
     reg_counter: &mut usize,
     skip_final_schedule: bool,
     element_widths: &HashMap<A, usize>,
+    planes: LoadPlanes<'_>,
 ) {
     const MAX_INFLIGHT_LOADS: usize = 8;
     coalesce_static_loads(
@@ -940,13 +944,14 @@ pub(in crate::optimizer) fn optimize_block<
     // Reuse already-loaded wide static regions before exact-load forwarding.
     // Turning contained loads into pure Slices can also make more store groups
     // eligible for the second coalescing pass below.
-    subsume_static_loads(&mut block.instructions, register_map);
+    subsume_static_loads(&mut block.instructions, register_map, planes.four_state);
 
     let mut local_replacement_map = HashMap::default();
     eliminate_redundant_loads(
         &mut block.instructions,
         &mut local_replacement_map,
         register_map,
+        planes,
     );
 
     // Second pass: after eliminate_redundant_loads removed store-forwarded loads,
@@ -1169,25 +1174,64 @@ fn coalesce_static_loads<A: Clone + std::fmt::Debug + PartialEq + Ord + std::has
     *instructions = out;
 }
 
+/// In two-state mode a narrow Load reads only the payload. Distinguish
+/// aliases of such a load from copies of the memory value used by Commit.
+#[derive(Clone, Copy)]
+pub(in crate::optimizer) struct LoadPlanes<'a> {
+    pub four_state: bool,
+    pub clear: Option<&'a HashSet<RegisterId>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cached {
+    Loaded(RegisterId, usize),
+    Stored(RegisterId, usize),
+}
+
+impl Cached {
+    fn width(self) -> usize {
+        match self {
+            Self::Loaded(_, width) | Self::Stored(_, width) => width,
+        }
+    }
+
+    fn for_load(self, planes: LoadPlanes<'_>) -> Option<(RegisterId, usize)> {
+        match self {
+            Self::Loaded(reg, width) => Some((reg, width)),
+            Self::Stored(reg, width) => {
+                can_forward_planes(planes.four_state, width, reg, planes.clear)
+                    .then_some((reg, width))
+            }
+        }
+    }
+
+    fn for_commit(self, four_state: bool) -> Option<(RegisterId, usize)> {
+        match self {
+            Self::Stored(reg, width) => Some((reg, width)),
+            Self::Loaded(reg, width) => (four_state || width > 64).then_some((reg, width)),
+        }
+    }
+}
+
 #[derive(Default)]
 struct KnownAddressValues {
-    static_values: BTreeMap<usize, (RegisterId, usize)>,
-    other_values: HashMap<SIROffset, (RegisterId, usize)>,
+    static_values: BTreeMap<usize, Cached>,
+    other_values: HashMap<SIROffset, Cached>,
     max_static_width: usize,
 }
 
 impl KnownAddressValues {
-    fn get(&self, offset: &SIROffset) -> Option<(RegisterId, usize)> {
+    fn get(&self, offset: &SIROffset) -> Option<Cached> {
         match offset {
             SIROffset::Static(start) => self.static_values.get(start).copied(),
             _ => self.other_values.get(offset).copied(),
         }
     }
 
-    fn insert(&mut self, offset: SIROffset, value: (RegisterId, usize)) {
+    fn insert(&mut self, offset: SIROffset, value: Cached) {
         match offset {
             SIROffset::Static(start) => {
-                self.max_static_width = self.max_static_width.max(value.1);
+                self.max_static_width = self.max_static_width.max(value.width());
                 self.static_values.insert(start, value);
             }
             offset => {
@@ -1210,8 +1254,8 @@ impl KnownAddressValues {
         let invalidated = self
             .static_values
             .range(earliest_overlap..=last)
-            .filter_map(|(&load_start, &(_, load_width))| {
-                ranges_alias(Some(load_start), load_width, Some(*store_start), width)
+            .filter_map(|(&load_start, value)| {
+                ranges_alias(Some(load_start), value.width(), Some(*store_start), width)
                     .then_some(load_start)
             })
             .collect::<Vec<_>>();
@@ -1225,6 +1269,7 @@ fn eliminate_redundant_loads<A: Clone + std::fmt::Debug + PartialEq + Ord + std:
     instructions: &mut Vec<SIRInstruction<A>>,
     replacement_map: &mut HashMap<RegisterId, RegisterId>,
     register_map: &HashMap<RegisterId, RegisterType>,
+    planes: LoadPlanes<'_>,
 ) {
     let mut known_values: HashMap<A, KnownAddressValues> = HashMap::default();
     let mut new_instructions = Vec::with_capacity(instructions.len());
@@ -1312,8 +1357,10 @@ fn eliminate_redundant_loads<A: Clone + std::fmt::Debug + PartialEq + Ord + std:
 
         match &inst {
             SIRInstruction::Load(dst, addr, offset, width) => {
-                if let Some((existing_reg, existing_width)) =
-                    known_values.get(addr).and_then(|values| values.get(offset))
+                if let Some((existing_reg, existing_width)) = known_values
+                    .get(addr)
+                    .and_then(|values| values.get(offset))
+                    .and_then(|entry| entry.for_load(planes))
                     && existing_width == *width
                     && register_map
                         .get(&existing_reg)
@@ -1327,14 +1374,14 @@ fn eliminate_redundant_loads<A: Clone + std::fmt::Debug + PartialEq + Ord + std:
                 known_values
                     .entry(addr.clone())
                     .or_default()
-                    .insert(offset.clone(), (*dst, *width));
+                    .insert(offset.clone(), Cached::Loaded(*dst, *width));
                 new_instructions.push(inst);
             }
             SIRInstruction::Store(addr, offset, width, src, _, _) => {
                 let values = known_values.entry(addr.clone()).or_default();
                 values.invalidate_store(offset, *width);
                 if matches!(offset, SIROffset::Static(_)) {
-                    values.insert(offset.clone(), (*src, *width));
+                    values.insert(offset.clone(), Cached::Stored(*src, *width));
                 }
 
                 new_instructions.push(inst);
@@ -1348,13 +1395,14 @@ fn eliminate_redundant_loads<A: Clone + std::fmt::Debug + PartialEq + Ord + std:
                 if let Some((src_reg, src_width)) = known_values
                     .get(src_addr)
                     .and_then(|values| values.get(offset))
+                    .and_then(|entry| entry.for_commit(planes.four_state))
                     && src_width == *width
                     && register_map.get(&src_reg) == Some(&RegisterType::Logic { width: *width })
                 {
                     known_values
                         .entry(dst_addr.clone())
                         .or_default()
-                        .insert(offset.clone(), (src_reg, *width));
+                        .insert(offset.clone(), Cached::Stored(src_reg, *width));
                     new_instructions.push(SIRInstruction::Store(
                         dst_addr.clone(),
                         offset.clone(),
