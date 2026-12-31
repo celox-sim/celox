@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import test from "node:test";
@@ -154,6 +154,7 @@ test("full validation overrides even an empty valid diff", () => {
       fast_queue: false,
       rust_backend_filter: false,
       heliodor_arm64: true,
+      optimizer_only: false,
       workflow_lockfile: true,
       // The whole Rust workspace, with no package scope or filter.
       rust_full: true,
@@ -228,13 +229,71 @@ test("unknown queue diffs select all paths without running release qualification
   assert.deepEqual(runClassifier("", "", MASTER_GROUP), {
     ...all,
     heliodor_arm64: true,
+    optimizer_only: false,
     workflow_lockfile: true,
   });
   // Other events still run every path, but without the release gate.
   assert.deepEqual(
     runClassifier("", "", { GITHUB_EVENT_NAME: "pull_request" }),
-    { ...all, heliodor_arm64: true, workflow_lockfile: true },
+    { ...all, heliodor_arm64: true, optimizer_only: false, workflow_lockfile: true },
   );
+});
+
+test("optimizer-only CI is selected from the entire nonempty diff", (t) => {
+  const repository = mkdtempSync(join(tmpdir(), "celox-proof-ci-"));
+  t.after(() => rmSync(repository, { recursive: true, force: true }));
+  const git = (...args) =>
+    execFileSync("git", args, { cwd: repository, encoding: "utf8" }).trim();
+  git("init", "--quiet");
+  git("config", "user.name", "test");
+  git("config", "user.email", "test@example.com");
+  git("config", "commit.gpgsign", "false");
+  const commit = (path) => {
+    const file = join(repository, path);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, path);
+    git("add", "--all");
+    git("commit", "--quiet", "-m", "test");
+    return git("rev-parse", "HEAD");
+  };
+  const base = commit("crates/celox-sir-opt/src/lib.rs");
+  const pr = { GITHUB_EVENT_NAME: "pull_request", QUEUE_VALIDATION: "false" };
+  const queue = { ...pr, QUEUE_VALIDATION: "true" };
+  const proof = { ...none, optimizer_only: true, heliodor_arm64: false, workflow_lockfile: false };
+  const classify = (from, to, env = pr) => runClassifier(from, to, env, repository);
+  for (const name of ["SirMove.lean", "project_rules.py", "README.md"]) {
+    const head = commit("conformance/optimizer/" + name);
+    for (const env of [pr, queue, MASTER_GROUP]) {
+      assert.deepEqual(classify(base, head, env), proof);
+    }
+  }
+  const only = git("rev-parse", "HEAD");
+  const full = classify(base, only, { ...pr, FULL_VALIDATION: "true" });
+  assert.equal(full.optimizer_only, false);
+  assert.equal(full.rust, true);
+  for (const path of [
+    "crates/celox-backend-x86/src/lib.rs",
+    "conformance/optimizer/sir.rs",
+    "conformance/optimizer/extract.smt2",
+    "conformance/optimizer/subdir/Other.lean",
+    "conformance/optimizer/new.txt",
+    "conformance/optimizer-extra/Other.lean",
+    ".github/workflows/ci.yml",
+    "docs/index.md",
+  ]) {
+    git("checkout", "--quiet", "--detach", only);
+    const mixed = classify(base, commit(path));
+    assert.equal(mixed.optimizer_only, false, path);
+    assert.equal(mixed.rust, true, path);
+  }
+
+  // Name-only rename detection would hide the Rust deletion.
+  git("checkout", "--quiet", "--detach", only);
+  git("mv", "crates/celox-sir-opt/src/lib.rs", "conformance/optimizer/Renamed.lean");
+  git("commit", "--quiet", "-m", "move");
+  const moved = classify(base, git("rev-parse", "HEAD"), queue);
+  assert.equal(moved.optimizer_only, false);
+  assert.equal(moved.rust, true);
 });
 
 // CI checks out a single commit, so build the history this test needs.
@@ -281,6 +340,7 @@ test("other merge groups are not releases", () => {
   assert.deepEqual(runClassifier(head, head, MASTER_GROUP), {
     ...none,
     heliodor_arm64: false,
+    optimizer_only: false,
     workflow_lockfile: false,
   });
 });
@@ -493,7 +553,7 @@ test("queue drafts do not run release gates even with an unknown diff", () => {
       MERGE_GROUP_BASE_REF: "refs/heads/master",
       QUEUE_VALIDATION: "true",
     }),
-    { ...all, heliodor_arm64: true, workflow_lockfile: true },
+    { ...all, heliodor_arm64: true, optimizer_only: false, workflow_lockfile: true },
   );
 });
 
@@ -539,7 +599,7 @@ test("PR branches behind their base ignore unmerged base changes", (t) => {
   assert.deepEqual(changedFilesBetween(base, head, repository), ["CONTRIBUTING.md"]);
   assert.deepEqual(
     runClassifier(base, head, { GITHUB_EVENT_NAME: "pull_request" }, repository),
-    { ...none, docs: true, heliodor_arm64: false, workflow_lockfile: false },
+    { ...none, docs: true, heliodor_arm64: false, optimizer_only: false, workflow_lockfile: false },
   );
 });
 
