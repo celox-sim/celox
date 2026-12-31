@@ -649,7 +649,7 @@ fn fold_proven_comparisons(func: &mut MFunction) {
     // Prove against the original definitions, then apply only the rewrites.
     // Cloning every instruction here multiplies memory for large SMP designs.
     let mut replacements = Vec::new();
-    let mut upper_bounds = HashMap::default();
+    let mut upper_bounds = UpperBounds::default();
     for (block_index, block) in func.blocks.iter().enumerate() {
         for (inst_index, inst) in block.insts.iter().enumerate() {
             let replacement = match inst {
@@ -665,7 +665,6 @@ fn fold_proven_comparisons(func: &mut MFunction) {
                         *lhs,
                         &defs,
                         &mut upper_bounds,
-                        &mut HashSet::default(),
                     )
                     .is_some_and(|bound| bound < *value)) =>
                 {
@@ -682,13 +681,8 @@ fn fold_proven_comparisons(func: &mut MFunction) {
                     true_val,
                     ..
                 } if *imm > 0
-                    && unsigned_upper_bound(
-                        *lhs,
-                        &defs,
-                        &mut upper_bounds,
-                        &mut HashSet::default(),
-                    )
-                    .is_some_and(|bound| bound < *imm as u64) =>
+                    && unsigned_upper_bound(*lhs, &defs, &mut upper_bounds)
+                        .is_some_and(|bound| bound < *imm as u64) =>
                 {
                     Some(MInst::Mov {
                         dst: *dst,
@@ -733,7 +727,7 @@ fn fold_boolean_normalizations(func: &mut MFunction) {
     // Prove against the original definitions, then apply only the rewrites.
     // Cloning every instruction here multiplies memory for large SMP designs.
     let mut replacements = Vec::new();
-    let mut upper_bounds = HashMap::default();
+    let mut upper_bounds = UpperBounds::default();
     for (block_index, block) in func.blocks.iter().enumerate() {
         for (inst_index, inst) in block.insts.iter().enumerate() {
             let replacement = match inst {
@@ -742,13 +736,8 @@ fn fold_boolean_normalizations(func: &mut MFunction) {
                     lhs,
                     imm: 0,
                     kind: CmpKind::Ne,
-                } if unsigned_upper_bound(
-                    *lhs,
-                    &defs,
-                    &mut upper_bounds,
-                    &mut HashSet::default(),
-                )
-                .is_some_and(|bound| bound <= 1) =>
+                } if unsigned_upper_bound(*lhs, &defs, &mut upper_bounds)
+                    .is_some_and(|bound| bound <= 1) =>
                 {
                     Some(MInst::Mov {
                         dst: *dst,
@@ -760,19 +749,9 @@ fn fold_boolean_normalizations(func: &mut MFunction) {
                     lhs,
                     rhs,
                     kind: CmpKind::Ne,
-                } if unsigned_upper_bound(
-                    *rhs,
-                    &defs,
-                    &mut upper_bounds,
-                    &mut HashSet::default(),
-                ) == Some(0)
-                    && unsigned_upper_bound(
-                        *lhs,
-                        &defs,
-                        &mut upper_bounds,
-                        &mut HashSet::default(),
-                    )
-                    .is_some_and(|bound| bound <= 1) =>
+                } if unsigned_upper_bound(*rhs, &defs, &mut upper_bounds) == Some(0)
+                    && unsigned_upper_bound(*lhs, &defs, &mut upper_bounds)
+                        .is_some_and(|bound| bound <= 1) =>
                 {
                     Some(MInst::Mov {
                         dst: *dst,
@@ -851,95 +830,140 @@ impl DefLookup for Vec<Option<&MInst>> {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Bound {
+    Known(u64),
+    Copy(VReg),
+    Mask(VReg, u64),
+    Shift(VReg, u8),
+    And(VReg, VReg),
+    Boolean(VReg, VReg),
+    Select(VReg, VReg),
+}
+
+impl Bound {
+    fn expression(inst: &MInst) -> Option<Self> {
+        Some(match *inst {
+            MInst::LoadImm { value, .. } => Self::Known(value),
+            MInst::Load { size, .. } | MInst::LoadIndexed { size, .. } => Self::Known(match size {
+                OpSize::S8 => u64::from(u8::MAX),
+                OpSize::S16 => u64::from(u16::MAX),
+                OpSize::S32 => u64::from(u32::MAX),
+                OpSize::S64 => u64::MAX,
+            }),
+            MInst::Mov { src, .. } => Self::Copy(src),
+            MInst::Mov32 { .. }
+            | MInst::Add32 { .. }
+            | MInst::Sub32 { .. }
+            | MInst::Mul32 { .. }
+            | MInst::MulImm32 { .. }
+            | MInst::And32 { .. }
+            | MInst::Or32 { .. }
+            | MInst::Xor32 { .. } => Self::Known(u64::from(u32::MAX)),
+            MInst::AndImm32 { imm, .. } => Self::Known(u64::from(imm)),
+            MInst::AndImm { src, imm, .. } => Self::Mask(src, imm),
+            MInst::And { lhs, rhs, .. } => Self::And(lhs, rhs),
+            MInst::Or { lhs, rhs, .. } | MInst::Xor { lhs, rhs, .. } => Self::Boolean(lhs, rhs),
+            MInst::ShrImm { src, imm, .. } => Self::Shift(src, imm),
+            MInst::Cmp { .. } | MInst::CmpImm { .. } => Self::Known(1),
+            MInst::Select {
+                true_val,
+                false_val,
+                ..
+            }
+            | MInst::CmpSelect {
+                true_val,
+                false_val,
+                ..
+            }
+            | MInst::CmpImmSelect {
+                true_val,
+                false_val,
+                ..
+            }
+            | MInst::GuardedCmpSelect {
+                true_val,
+                false_val,
+                ..
+            } => Self::Select(true_val, false_val),
+            _ => return None,
+        })
+    }
+
+    fn evaluate(self, values: &HashMap<VReg, Option<u64>>) -> Option<u64> {
+        let get = |r| values[&r];
+        match self {
+            Self::Known(value) => Some(value),
+            Self::Copy(src) => get(src),
+            Self::Mask(src, imm) => Some(get(src).unwrap_or(u64::MAX).min(imm)),
+            Self::Shift(src, imm) => get(src)?.checked_shr(u32::from(imm)),
+            Self::And(lhs, rhs) => match (get(lhs), get(rhs)) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (Some(bound), None) | (None, Some(bound)) => Some(bound),
+                (None, None) => None,
+            },
+            Self::Boolean(lhs, rhs) => (get(lhs)? <= 1 && get(rhs)? <= 1).then_some(1),
+            Self::Select(x, y) => Some(get(x)?.max(get(y)?)),
+        }
+    }
+}
+
+enum Visit {
+    Read(VReg),
+    Finish(VReg, Bound),
+}
+
+#[derive(Default)]
+struct UpperBounds {
+    values: HashMap<VReg, Option<u64>>,
+    work: Vec<Visit>,
+}
+
+/// Postorder over the defining instructions. Each register is scheduled
+/// once per pass. A back edge sees an unknown bound until its owner finishes.
 fn unsigned_upper_bound<L: DefLookup>(
     reg: VReg,
     defs: &L,
-    memo: &mut HashMap<VReg, Option<u64>>,
-    visiting: &mut HashSet<VReg>,
+    bounds: &mut UpperBounds,
 ) -> Option<u64> {
-    if let Some(bound) = memo.get(&reg) {
-        return *bound;
+    use std::collections::hash_map::Entry;
+
+    let UpperBounds { values, work } = bounds;
+    if let Some(&value) = values.get(&reg) {
+        return value;
     }
-    if !visiting.insert(reg) {
-        return None;
-    }
-    let bound = match defs.def_inst(reg)? {
-        MInst::LoadImm { value, .. } => Some(*value),
-        MInst::Load { size, .. } | MInst::LoadIndexed { size, .. } => Some(match size {
-            OpSize::S8 => u8::MAX as u64,
-            OpSize::S16 => u16::MAX as u64,
-            OpSize::S32 => u32::MAX as u64,
-            OpSize::S64 => u64::MAX,
-        }),
-        MInst::Mov { src, .. } => unsigned_upper_bound(*src, defs, memo, visiting),
-        MInst::Mov32 { .. }
-        | MInst::Add32 { .. }
-        | MInst::Sub32 { .. }
-        | MInst::Mul32 { .. }
-        | MInst::MulImm32 { .. }
-        | MInst::And32 { .. }
-        | MInst::Or32 { .. }
-        | MInst::Xor32 { .. } => Some(u32::MAX as u64),
-        MInst::AndImm32 { imm, .. } => Some(u64::from(*imm)),
-        MInst::AndImm { src, imm, .. } => Some(
-            unsigned_upper_bound(*src, defs, memo, visiting)
-                .unwrap_or(u64::MAX)
-                .min(*imm),
-        ),
-        MInst::And { lhs, rhs, .. } => {
-            match (
-                unsigned_upper_bound(*lhs, defs, memo, visiting),
-                unsigned_upper_bound(*rhs, defs, memo, visiting),
-            ) {
-                (Some(lhs), Some(rhs)) => Some(lhs.min(rhs)),
-                (Some(bound), None) | (None, Some(bound)) => Some(bound),
-                (None, None) => None,
+    work.push(Visit::Read(reg));
+    while let Some(visit) = work.pop() {
+        match visit {
+            Visit::Read(dst) => {
+                let Entry::Vacant(slot) = values.entry(dst) else {
+                    continue;
+                };
+                let result = slot.insert(None);
+                let Some(expr) = defs.def_inst(dst).and_then(Bound::expression) else {
+                    continue;
+                };
+                match expr {
+                    Bound::Known(value) => {
+                        *result = Some(value);
+                    }
+                    Bound::Copy(x) | Bound::Mask(x, _) | Bound::Shift(x, _) => {
+                        work.push(Visit::Finish(dst, expr));
+                        work.push(Visit::Read(x));
+                    }
+                    Bound::And(x, y) | Bound::Boolean(x, y) | Bound::Select(x, y) => {
+                        work.push(Visit::Finish(dst, expr));
+                        work.push(Visit::Read(y));
+                        work.push(Visit::Read(x));
+                    }
+                }
+            }
+            Visit::Finish(dst, expr) => {
+                values.insert(dst, expr.evaluate(values));
             }
         }
-        MInst::Or { lhs, rhs, .. } | MInst::Xor { lhs, rhs, .. } => {
-            match (
-                unsigned_upper_bound(*lhs, defs, memo, visiting),
-                unsigned_upper_bound(*rhs, defs, memo, visiting),
-            ) {
-                (Some(lhs), Some(rhs)) if lhs <= 1 && rhs <= 1 => Some(1),
-                _ => None,
-            }
-        }
-        MInst::ShrImm { src, imm, .. } => {
-            unsigned_upper_bound(*src, defs, memo, visiting).map(|bound| bound >> *imm)
-        }
-        MInst::Cmp { .. } | MInst::CmpImm { .. } => Some(1),
-        MInst::Select {
-            true_val,
-            false_val,
-            ..
-        }
-        | MInst::CmpSelect {
-            true_val,
-            false_val,
-            ..
-        }
-        | MInst::CmpImmSelect {
-            true_val,
-            false_val,
-            ..
-        }
-        | MInst::GuardedCmpSelect {
-            true_val,
-            false_val,
-            ..
-        } => match (
-            unsigned_upper_bound(*true_val, defs, memo, visiting),
-            unsigned_upper_bound(*false_val, defs, memo, visiting),
-        ) {
-            (Some(lhs), Some(rhs)) => Some(lhs.max(rhs)),
-            _ => None,
-        },
-        _ => None,
-    };
-    visiting.remove(&reg);
-    memo.insert(reg, bound);
-    bound
+    }
+    values[&reg]
 }
 
 /// Replace selects whose result is independent of their predicate with a copy.
@@ -1647,7 +1671,7 @@ fn copy_propagate(func: &mut MFunction) {
         }
         defs
     };
-    let mut upper_bounds = HashMap::default();
+    let mut upper_bounds = UpperBounds::default();
 
     for block in &func.blocks {
         for inst in &block.insts {
@@ -1658,7 +1682,6 @@ fn copy_propagate(func: &mut MFunction) {
                         *src,
                         definitions.get_or_insert_with(index),
                         &mut upper_bounds,
-                        &mut HashSet::default(),
                     )
                     .is_some_and(|bound| bound <= u32::MAX as u64) =>
                 {

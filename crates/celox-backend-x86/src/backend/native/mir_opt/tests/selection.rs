@@ -1081,3 +1081,101 @@ fn folds_zero_test_of_direct_load_after_register_selection() {
     assert_eq!(fold_register_branch_predicates(&mut nonzero), 1);
     assert_eq!(fold_memory_branch_predicates(&mut nonzero), 0);
 }
+
+#[test]
+fn upper_bound_follows_deep_shared_definitions() {
+    let depth = 16_384;
+    let mut insts = vec![MInst::Load {
+        dst: VReg(0),
+        base: BaseReg::SimState,
+        offset: 0,
+        size: OpSize::S8,
+    }];
+    for i in 1..=depth {
+        insts.push(MInst::And {
+            dst: VReg(i),
+            lhs: VReg(i - 1),
+            rhs: VReg(i - 1),
+        });
+    }
+    for (index, limit) in [256, 255].into_iter().enumerate() {
+        insts.push(MInst::CmpImmSelect {
+            dst: VReg(depth + 1 + index as u32),
+            lhs: VReg(depth),
+            imm: limit,
+            kind: CmpKind::LtU,
+            true_val: VReg(0),
+            false_val: VReg(1),
+        });
+    }
+    insts.push(MInst::Return);
+    let mut func = make_func(insts, depth + 3);
+    func.verify_result().unwrap();
+    fold_proven_comparisons(&mut func);
+    func.verify_result().unwrap();
+    assert!(matches!(
+        func.blocks[0].insts[depth as usize + 1],
+        MInst::Mov { src: VReg(0), .. }
+    ));
+    assert!(matches!(
+        func.blocks[0].insts[depth as usize + 2],
+        MInst::CmpImmSelect { .. }
+    ));
+}
+
+#[test]
+fn upper_bound_keeps_unknown_operands_conservative() {
+    let insts = [
+        MInst::Mov {
+            dst: VReg(0),
+            src: VReg(1),
+        },
+        MInst::Mov {
+            dst: VReg(1),
+            src: VReg(0),
+        },
+        MInst::AndImm {
+            dst: VReg(2),
+            src: VReg(0),
+            imm: 7,
+        },
+        MInst::And {
+            dst: VReg(3),
+            lhs: VReg(2),
+            rhs: VReg(1),
+        },
+        MInst::Select {
+            dst: VReg(4),
+            cond: VReg(2),
+            true_val: VReg(3),
+            false_val: VReg(5),
+        },
+        MInst::ShrImm {
+            dst: VReg(6),
+            src: VReg(3),
+            imm: 2,
+        },
+        MInst::Or {
+            dst: VReg(7),
+            lhs: VReg(6),
+            rhs: VReg(6),
+        },
+    ];
+    let defs = insts
+        .iter()
+        .map(|i| (i.def().unwrap(), i))
+        .collect::<HashMap<_, _>>();
+    let mut bounds = UpperBounds::default();
+    for (i, expected) in [
+        (4, None),
+        (0, None),
+        (1, None),
+        (2, Some(7)),
+        (3, Some(7)),
+        (5, None),
+        (7, Some(1)),
+        (6, Some(1)),
+    ] {
+        assert_eq!(unsigned_upper_bound(VReg(i), &defs, &mut bounds), expected);
+    }
+}
