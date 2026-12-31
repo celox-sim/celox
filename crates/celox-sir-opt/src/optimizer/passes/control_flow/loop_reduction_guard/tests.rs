@@ -364,3 +364,55 @@ fn shared_predicate_dag_without_invariants_finishes() {
         .collect();
     assert_eq!(false_guard(RegisterId(4095), &defs, &local, &types), None);
 }
+
+#[test]
+fn a_masked_guard_or_shift_cannot_prove_a_zero_iteration_result() {
+    use crate::optimizer::passes::differential_tests::run_with_memory;
+    let r = RegisterId;
+    for masked_shift in [false, true] {
+        let mut eu = if masked_shift { packed_unit() } else { unit() };
+        let entry = eu.blocks.get_mut(&BlockId(0)).unwrap();
+        let memory = if masked_shift {
+            entry.params.push(r(4));
+            let scan = eu.blocks.get_mut(&BlockId(1)).unwrap();
+            for inst in &mut scan.instructions {
+                if let SIRInstruction::Binary(_, _, BinaryOp::Shl, amount) = inst {
+                    *amount = r(4);
+                }
+            }
+            HashMap::default()
+        } else {
+            entry.params.push(r(5));
+            entry.instructions.remove(3);
+            let scan = eu.blocks.get_mut(&BlockId(1)).unwrap();
+            for inst in &mut scan.instructions {
+                if let SIRInstruction::Binary(_, lhs, BinaryOp::And, _) = inst {
+                    *lhs = r(5);
+                }
+            }
+            // The last iteration reads a one. A Z gate must merge the
+            // alternatives even though its payload takes the false edge.
+            HashMap::from_iter([(addr(), SIRValue::new(2u8))])
+        };
+        let args = [SIRValue::new_four_state(0u8, 1u8)];
+        let expected = run_with_memory(&eu, &args, memory.clone());
+        assert!(expected.values().any(|value| value.mask != 0u8.into()));
+        run(&mut eu);
+        assert_eq!(
+            run_with_memory(&eu, &args, memory),
+            expected,
+            "shift={masked_shift}"
+        );
+    }
+}
+
+#[test]
+fn a_masked_counter_is_not_a_termination_witness() {
+    let mut eu = unit();
+    let entry = eu.blocks.get_mut(&BlockId(0)).unwrap();
+    entry.params.push(RegisterId(2));
+    entry.instructions.remove(2);
+    eu.verify();
+    // With an unknown seed, decrement can keep producing X forever.
+    assert_eq!(run(&mut eu), 0);
+}
