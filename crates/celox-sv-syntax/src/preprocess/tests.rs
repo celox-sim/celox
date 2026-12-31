@@ -320,6 +320,29 @@ fn comments_strings_continuations_and_macro_operators() {
     );
     assert_eq!(words("`define P_x 7\n`define J(n) `P_``n\n`J(x)"), "7");
     assert_eq!(words("`define E\n`define J(n) `E``n\n`J(c) d"), "c d");
+    assert_eq!(words("`define E\n`define J(n) n```E\n`J(c) d"), "c d");
+    assert_eq!(
+        words(
+            "`define A foo\n`define B bar\n`define JOIN(x, y) x``y\n\
+             `define MK1 foo```B\n`define MK2 `A```B\n`define ID(x) x\n\
+             `define MK3 `ID(foo)``_bar\n`define MK4 foo```ID(bar)\n\
+             `define MK5 `ID(foo)```ID(bar)\n`define ALIAS `ID\n\
+             `define MK6 `ALIAS(foo)``_```ALIAS(bar)\n\
+             `JOIN(`A, `B) `MK1 `MK2 `MK3 `MK4 `MK5 `MK6 `JOIN(`JOIN(a, b), `JOIN(c, d))"
+        ),
+        "foobar foobar foobar foo_bar foobar foobar foo_bar abcd"
+    );
+    assert_eq!(
+        words(
+            "`define B bar\n`define P_bar 77\n`define J `P_```B\n\
+             `define P a b\n`define K(n) n```P\n`J `K(c)"
+        ),
+        "77 ca b"
+    );
+    assert_eq!(
+        words("`define E()\n`define J(a, b) `E()``a```E()``b```E()\n`J(foo, bar)"),
+        "foobar"
+    );
     // The operator can build the delimiters of a block comment.
     assert_eq!(
         words("`define C(x) /``* pragma `\"x`\" *``/ always @(x)\n`C(clk) begin end"),

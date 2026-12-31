@@ -193,21 +193,16 @@ impl Parser<'_> {
         }
     }
 
-    /// Complete the innermost open class at its `endclass`; `package` is
-    /// the package unit that declares it, if any.
-    pub(super) fn finish_class(&mut self, package: Option<String>) -> Result<()> {
+    /// Complete the innermost open class at its `endclass`; `units` is the
+    /// enclosing design-unit/package stack, outermost first.
+    pub(super) fn finish_class(&mut self, units: Vec<(UnitKind, String)>) -> Result<()> {
         if let Some(mut class) = self.class_stack.pop() {
             self.reject_duplicate_class_names(&class)?;
             class.tokens = TokenRange {
                 start: class.tokens.start,
                 end: self.indices[self.at - 1] + 1,
             };
-            let mut scope = package.into_iter().collect::<Vec<_>>();
-            scope.extend(
-                self.class_stack
-                    .iter()
-                    .map(|outer| outer.name.spelling.clone()),
-            );
+            let scope = self.lexical_scope(units);
             self.classes.push(class);
             self.class_scopes.push(scope);
         }
