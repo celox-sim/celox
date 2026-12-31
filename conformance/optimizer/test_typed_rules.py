@@ -1,6 +1,6 @@
 import unittest
 
-from typed_rules import blocks, check_inputs, dispatch, match
+from typed_rules import PathReader, blocks, check_inputs, declaration, dispatch, integer_constant, match
 
 
 class TypedRuleTests(unittest.TestCase):
@@ -31,6 +31,21 @@ class TypedRuleTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             dispatch(code.replace("move _7", "move _8"), prefix)
 
+    def test_declarations_require_unique_top_level_lines(self):
+        row = "const pass::LIMIT: u64 = const 127_u64;"
+        text = f"  {row}\nabc{row}\n{row}"
+        self.assertEqual(integer_constant(text, "pass::LIMIT", "u64"), "127")
+        self.assertEqual(integer_constant(row + "\n", "pass::LIMIT", "u64"), "127")
+        with self.assertRaisesRegex(ValueError, "found 2"):
+            integer_constant(row + "\n" + text, "pass::LIMIT", "u64")
+        for bad in ("  " + row, row + " extra", row.replace("u64;", "usize;")):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "found 0"):
+                integer_constant(bad, "pass::LIMIT", "u64")
+
+    def test_promoted_constant_stops_at_its_own_closing_brace(self):
+        row = "const A: &X = {\n  bb0: {\n  }\n}\nconst B: &X = {\n}\n"
+        self.assertEqual(declaration(row, r"const A: &X = \{((?s:.*?))^\}", "A"), "\n  bb0: {\n  }\n")
+
     def test_inputs_are_scoped_to_one_function(self):
         text = """fn guard(_1: usize) -> () {
     debug w => _1;
@@ -45,3 +60,51 @@ class TypedRuleTests(unittest.TestCase):
         other = text.replace("guard", "other").replace("_1", "_2")
         with self.assertRaisesRegex(ValueError, "expected w"):
             check_inputs(text + other, "guard", w="_2")
+
+    def test_previous_function_check_cannot_hide_a_changed_dump(self):
+        text = "fn guard() {\n    debug w => _1;\n}\n"
+        check_inputs(text, "guard", w="_1")
+        with self.assertRaisesRegex(ValueError, "expected w"):
+            check_inputs(text, "guard", w="_2")
+        with self.assertRaisesRegex(ValueError, "expected w"):
+            check_inputs(text.replace("_1", "_2"), "guard", w="_1")
+        with self.assertRaisesRegex(ValueError, "unterminated MIR body"):
+            check_inputs(text.replace("}", "fn next() {\n}"), "guard", w="_1")
+
+    def test_input_names_are_exact(self):
+        text = "fn guard() {\n    debug width => _1;\n    debug w => _11;\n}"
+        with self.assertRaisesRegex(ValueError, "expected w"):
+            check_inputs(text, "guard", w="_1")
+
+    def test_unterminated_function_does_not_capture_next_function(self):
+        text = "fn guard() {\nfn other() {\n    debug w => _2;\n}"
+        with self.assertRaisesRegex(ValueError, "unterminated"):
+            check_inputs(text, "guard", w="_2")
+
+    def test_invalid_graphs_are_rejected(self):
+        block = "    bb0: {\n        return;\n    }\n"
+        for invalid in ("", block + block, block.replace("    }", "") + block.replace("bb0", "bb1")):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "basic block"):
+                blocks("fn guard() {\n" + invalid + "}", "guard")
+
+
+    def test_path_changes_preserve_bindings_only_for_named_locals(self):
+        blocks = {
+            "bb0": "_3 = copy _1; _2 = f(move _3) -> [return: bb4, unwind continue];",
+            "bb4": "_9 = copy _2; switchInt(move _9) -> [0: bb7, otherwise: bb5];",
+            "bb5": "_0 = copy _2; goto -> bb7;",
+            "bb7": "return;",
+        }
+        reader = PathReader(blocks)
+        reader.normal("$_tmp = copy _1; $value = f(move $_tmp)")
+        reader.branch("done", prefix="$_tmp = copy $value; ", flag="_tmp")
+        reader.block("_0 = copy $value; goto -> @done;")
+        reader.at("done").block("return;")
+        self.assertEqual(reader.seen, set(blocks))
+        with self.assertRaises(ValueError):
+            reader.at("done").block("return;", value="_3")
+        for wrong in ("_0 = copy _3; goto -> bb7;", "_0 = copy _2; goto -> bb4;"):
+            blocks["bb5"] = wrong
+            with self.subTest(wrong=wrong), self.assertRaises(ValueError):
+                reader.label = "bb5"
+                reader.block("_0 = copy $value; goto -> @done;")

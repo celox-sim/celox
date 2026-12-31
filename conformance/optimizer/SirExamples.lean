@@ -17,7 +17,7 @@ private def program (u : ExecutionUnit) : SirProgram := ⟨[u], fun _ _ => none�
 private def run (p : SirProgram) :=
   machine output (p.map (lower true))
 
-private def start := Cursor.ready empty [⟨[], .observe⟩]
+private def start := Cursor.ready empty [⟨[], .observe, []⟩]
 
 theorem two_state_imm {width : Nat → Nat} (signed : Nat → Bool) (s : Frame width)
     (dst : Nat) (payload mask : BitVec (width dst)) :
@@ -33,11 +33,11 @@ private def immediates : SirProgram :=
     .runtimeEvent 8 [0, 1, 4, 5]])
 
 example : Trace.eval (machine output (immediates.map (lower false))) 5 start =
-    some ([.emit ⟨8, [⟨1, ⟨1, 0⟩⟩, ⟨1, ⟨0, 0⟩⟩, ⟨1, ⟨1, 0⟩⟩, ⟨1, ⟨0, 0⟩⟩]⟩,
+    some ([.emit (.site 8 [⟨1, ⟨1, 0⟩⟩, ⟨1, ⟨0, 0⟩⟩, ⟨1, ⟨1, 0⟩⟩, ⟨1, ⟨0, 0⟩⟩]),
            .completed .observe (output empty)], .returned, output empty) := rfl
 
 example : Trace.eval (run immediates) 5 start =
-    some ([.emit ⟨8, [⟨1, x⟩, ⟨1, z⟩, ⟨1, x⟩, ⟨1, x⟩]⟩,
+    some ([.emit (.site 8 [⟨1, x⟩, ⟨1, z⟩, ⟨1, x⟩, ⟨1, x⟩]),
            .completed .observe (output empty)], .returned, output empty) := rfl
 
 -- The input patch itself keeps both planes. Only the narrow two-state
@@ -47,21 +47,21 @@ private def loaded : SirProgram :=
     .load 0 0 0, .imm 1 ⟨1, 0⟩, .imm 2 ⟨0, 0⟩,
     .localOp (.mux 3 0 1 2 rfl rfl), .runtimeEvent 9 [0, 3]])
 
-private def patched := Cursor.ready empty [⟨[⟨0, 0, 1, x⟩], .observe⟩]
+private def patched := Cursor.ready empty [⟨[⟨0, 0, 1, x⟩], .observe, []⟩]
 
 example : Trace.eval (machine output (loaded.map (lower false))) 5 patched =
-    some ([.emit ⟨9, [⟨1, ⟨1, 0⟩⟩, ⟨1, ⟨1, 0⟩⟩]⟩,
+    some ([.emit (.site 9 [⟨1, ⟨1, 0⟩⟩, ⟨1, ⟨1, 0⟩⟩]),
            .completed .observe ⟨true, true⟩], .returned, ⟨true, true⟩) := rfl
 
 example : Trace.eval (run loaded) 5 patched =
-    some ([.emit ⟨9, [⟨1, x⟩, ⟨1, x⟩]⟩,
+    some ([.emit (.site 9 [⟨1, x⟩, ⟨1, x⟩]),
            .completed .observe ⟨true, true⟩], .returned, ⟨true, true⟩) := rfl
 
 -- The interpreter switches to its wide load path above 64 bits.
 theorem loaded_word {width : Nat → Nat} (signed : Nat → Bool) (s : Frame width)
     (dst addr offset : Nat) (four : Bool) :
     let mem := load s.world addr offset (width dst)
-    let reg := (execute four signed (.load dst addr offset) s).2.regs dst
+    let reg := (execute four signed (.load dst addr offset) s).2.1.regs dst
     reg.payload = mem.payload ∧
       reg.mask = (if four = false ∧ width dst < 65 then 0 else mem.mask) := by
   cases four <;> by_cases h : width dst ≤ 64 <;> simp [execute, write, h, Nat.lt_succ_iff]
@@ -101,7 +101,7 @@ private theorem mutant :
 theorem rejects_bad_mux : ¬ Equivalent true output (guarded false) (guarded true) := by
   intro eq
   have same : Trace.observe (run (guarded false)) start = Trace.observe (run (guarded true)) start :=
-    eq empty [⟨[], .observe⟩]
+    eq empty [⟨[], .observe, []⟩]
   have h := Trace.eval_sound original
   rw [same] at h
   have conflict := (Trace.finished_unique h (Trace.eval_sound mutant)).2
@@ -112,19 +112,19 @@ private def fail : SirProgram :=
   program (unit [.runtimeEvent 4 [], .runtimeEvent 7 []] (.error 9))
 
 example : Trace.eval (run fail) 4 start =
-    some ([.emit ⟨4, []⟩, .emit ⟨7, []⟩], .fatal 9, ⟨false, false⟩) := rfl
+    some ([.emit (.site 4 []), .emit (.site 7 [])], .fatal 9, ⟨false, false⟩) := rfl
 
 -- FromInputs first refreshes observation units when no direct root exists.
 -- The update sees the driven Z and commits both planes to the visible object.
 private def fallback : SirProgram :=
   ⟨[unit [.load 0 1 3, .store 2 0 1 0 (by decide), .runtimeEvent 4 [0]]],
    fun _ entry => match entry with
-    | .transition => some [unit [.commit 2 0 0 1]]
+    | .transition => some [unit [.commit 2 0 0 1 []]]
     | _ => none⟩
 
 example : Trace.eval (run fallback) 7
-    (.ready empty [⟨[⟨1, 3, 1, z⟩], .update 0 .fromInputs⟩]) =
-    some ([.emit ⟨4, [⟨1, z⟩]⟩, .completed (.update 0 .fromInputs) ⟨false, true⟩],
+    (.ready empty [⟨[⟨1, 3, 1, z⟩], .update 0 .fromInputs, []⟩]) =
+    some ([.emit (.site 4 [⟨1, z⟩]), .completed (.update 0 .fromInputs) ⟨false, true⟩],
           .returned, ⟨false, true⟩) := rfl
 
 -- A silent loop and an immediate return have the same runtime events.
@@ -133,7 +133,7 @@ private def loop : SirProgram := program (unit [] (.jump ⟨0, []⟩))
 
 theorem loop_diverges : Trace.diverges (run loop) start := by
   let active := Cursor.active (lower true (unit [] (.jump ⟨0, []⟩))) 0
-    (initial bits empty) [] .observe []
+    (initial bits empty) [] ⟨[], .observe, []⟩ []
   have cycle : run loop active = .more [] active := rfl
   have forever (n : Nat) : Trace.eval (run loop) n active = none := by
     induction n with
