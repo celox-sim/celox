@@ -1,1 +1,6 @@
-Keep only Celox limits, observable sampling differences and host reporting details for coverage. Remove the IEEE clause 19 recap instead of moving it to a new guide.
+Revision history for #7740:
+
+rev 2 (content) 2026-12-31 20:56 UTC — Keep only Celox limits, observable sampling differences and host reporting details for coverage. Remove the IEEE clause 19 recap instead of moving it to a new guide.
+rev 1 (initial) 2026-12-31 20:56 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7740,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"744c6dee24be77dfc5b424e928132357bc9e2789","timestamp_iso":"2026-12-31T20:56:20Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"744c6dee24be77dfc5b424e928132357bc9e2789","new_sha":"0fdfda55bc32f27bc8d5b43050eac9a92191f400","timestamp_iso":"2026-12-31T20:56:20Z","reason":"Keep only Celox limits, observable sampling differences and host reporting details for coverage. Remove the IEEE clause 19 recap instead of moving it to a new guide.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/744c6dee24be77dfc5b424e928132357bc9e2789...0fdfda55bc32f27bc8d5b43050eac9a92191f400"}]} -->
