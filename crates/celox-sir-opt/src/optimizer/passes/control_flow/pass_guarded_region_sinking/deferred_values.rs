@@ -34,7 +34,7 @@ pub(super) fn sink_deferred_value_regions(eu: &mut ExecutionUnit<RegionedAbsolut
         let Some(merge) = eu.blocks.get(&merge_id) else {
             continue;
         };
-        if merge.params.is_empty() || merge_id == head_id {
+        if merge.params.is_empty() || merge_id == head_id || merge_id == eu.entry_block_id {
             continue;
         }
 
@@ -301,7 +301,7 @@ pub(super) fn distribute_prefix_phi_stores(eu: &mut ExecutionUnit<RegionedAbsolu
     let mut plans = Vec::new();
     for &merge_id in &cfg.block_ids {
         let merge = &eu.blocks[&merge_id];
-        if merge.params.is_empty() {
+        if merge_id == eu.entry_block_id || merge.params.is_empty() {
             continue;
         }
         let params = merge.params.iter().copied().collect::<HashSet<_>>();
@@ -569,7 +569,8 @@ pub(super) fn sink_deferred_value_diamonds(eu: &mut ExecutionUnit<RegionedAbsolu
         let Some(merge) = eu.blocks.get(&merge_id) else {
             continue;
         };
-        if merge.params.len() != 1
+        if merge_id == eu.entry_block_id
+            || merge.params.len() != 1
             || !has_exact_predecessors(&cfg, true_id, &[head_id])
             || !has_exact_predecessors(&cfg, false_id, &[head_id])
             || !has_exact_predecessors(&cfg, merge_id, &[true_id, false_id])

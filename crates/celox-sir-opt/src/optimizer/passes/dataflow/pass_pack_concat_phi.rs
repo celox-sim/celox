@@ -14,6 +14,7 @@
 //! agree on one packed value.  This pass carries that value as one block
 //! parameter and turns the final Concat into an identity.
 
+use super::shared::next_register_id;
 use super::sir_analysis::{UseSite, collect_uses};
 use crate::HashMap;
 use crate::ir::*;
@@ -84,6 +85,9 @@ fn find_plan(eu: &ExecutionUnit<RegionedAbsoluteAddr>, four_state: bool) -> Opti
             else {
                 continue;
             };
+            if merge == eu.entry_block_id {
+                continue;
+            }
             let mut parameter_indices = Vec::with_capacity(operands.len());
             let mut valid = true;
             for &operand in operands {
@@ -228,14 +232,8 @@ fn collect_incoming_edges(
 }
 
 fn apply_plan(eu: &mut ExecutionUnit<RegionedAbsoluteAddr>, plan: Plan) {
-    let packed_parameter = RegisterId(
-        eu.register_map
-            .keys()
-            .map(|register| register.0)
-            .max()
-            .unwrap_or(0)
-            + 1,
-    );
+    let mut last = eu.register_map.keys().map(|r| r.0).max().unwrap_or(0);
+    let packed_parameter = next_register_id(&eu.register_map, &mut last);
     let packed_type = eu.register_map[&plan.sink_destination].clone();
     eu.register_map.insert(packed_parameter, packed_type);
 
@@ -298,8 +296,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn carries_an_existing_concat_instead_of_eight_boolean_phis() {
+    fn concat_merge() -> ExecutionUnit<RegionedAbsoluteAddr> {
         let mut register_map = HashMap::default();
         for register in (0..16).chain(18..26) {
             register_map.insert(RegisterId(register), bit());
@@ -365,11 +362,29 @@ mod tests {
             )],
             SIRTerminator::Return,
         );
-        let mut eu = ExecutionUnit {
+        ExecutionUnit {
             entry_block_id: BlockId(0),
             blocks,
             register_map,
-        };
+        }
+    }
+
+    #[test]
+    fn caller_arguments_cannot_be_replaced_by_a_packed_backedge() {
+        let mut eu = concat_merge();
+        eu.entry_block_id = BlockId(3);
+        eu.blocks.get_mut(&BlockId(3)).unwrap().terminator =
+            SIRTerminator::Jump(BlockId(0), Vec::new());
+        eu.verify_result().unwrap();
+        let params = eu.blocks[&eu.entry_block_id].params.clone();
+        assert_eq!(pack_concat_phis(&mut eu, false), 0);
+        assert_eq!(eu.blocks[&eu.entry_block_id].params, params);
+    }
+
+    #[test]
+    fn carries_an_existing_concat_instead_of_eight_boolean_phis() {
+        let mut eu = concat_merge();
+        eu.register_map.insert(RegisterId(usize::MAX), bit());
         eu.verify_result().unwrap();
         pack_concat_phis(&mut eu, false);
 
