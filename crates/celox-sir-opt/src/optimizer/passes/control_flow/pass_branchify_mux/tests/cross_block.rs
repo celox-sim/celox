@@ -515,6 +515,7 @@ fn short_circuits_a_cross_block_priority_chain() {
         register_map,
     };
 
+    crate::optimizer::passes::differential_tests::normalize_entry_arguments(&mut eu);
     BranchifyMuxPass.run(&mut eu, &PassOptions::default());
 
     assert_eq!(eu.verify_result(), Ok(()));
@@ -615,6 +616,7 @@ fn moves_pure_arm_dags_from_dominating_blocks() {
         register_map,
     };
 
+    crate::optimizer::passes::differential_tests::normalize_entry_arguments(&mut eu);
     BranchifyMuxPass.run(&mut eu, &PassOptions::default());
 
     assert_eq!(eu.verify_result(), Ok(()));
@@ -808,6 +810,7 @@ fn branches_once_for_multiple_muxes_sharing_an_arm_dag() {
         register_map,
     };
 
+    crate::optimizer::passes::differential_tests::normalize_entry_arguments(&mut eu);
     BranchifyMuxPass.run(&mut eu, &PassOptions::default());
 
     assert_eq!(eu.verify_result(), Ok(()));

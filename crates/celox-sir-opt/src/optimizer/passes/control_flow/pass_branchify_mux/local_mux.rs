@@ -281,7 +281,9 @@ fn mem_may_alias(a: MemAccess<'_>, b: MemAccess<'_>) -> bool {
         return false;
     }
     match (a.offset, b.offset) {
-        (Some(a_off), Some(b_off)) => a_off < b_off + b.width && b_off < a_off + a.width,
+        (Some(a_off), Some(b_off)) => {
+            a_off.saturating_sub(b_off) < b.width && b_off.saturating_sub(a_off) < a.width
+        }
         _ => true,
     }
 }

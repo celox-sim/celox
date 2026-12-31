@@ -2,8 +2,8 @@
 //! interpreter for both executions. Keep storage independent of layout.
 
 use super::{
-    CoalesceStoresPass, ControlFlowSimplifyPass, GvnPass, PartialForwardPass, ReschedulePass,
-    StoreLoadForwardingPass,
+    BranchifyMuxPass, CoalesceStoresPass, ControlFlowSimplifyPass, GvnPass, PartialForwardPass,
+    ReschedulePass, StoreLoadForwardingPass,
 };
 use crate::PassOptions;
 use crate::ir::*;
@@ -999,6 +999,259 @@ fn if_conversion_accepts_sparse_registers() {
     assert_eq!(unit.blocks.len(), 1);
 }
 
+fn choices(b: &mut SIRBuilder<Addr>) -> [RegisterId; 2] {
+    let yes = b.alloc_bit(8, false);
+    let no = b.alloc_bit(8, false);
+    b.emit(SIRInstruction::Imm(yes, SIRValue::new(5u8)));
+    b.emit(SIRInstruction::Imm(no, SIRValue::new(7u8)));
+    [yes, no]
+}
+
+fn choice_event(b: &mut SIRBuilder<Addr>, test: RegisterId, [yes, no]: [RegisterId; 2]) {
+    let result = b.alloc_bit(8, false);
+    b.emit(SIRInstruction::Mux(result, test, yes, no));
+    b.emit(SIRInstruction::RuntimeEvent {
+        site_id: 9,
+        args: vec![result],
+    });
+}
+
+#[test]
+fn branchify_inverts_a_path_predicate_once() {
+    let mut b = SIRBuilder::new();
+    let cond = b.alloc_bit(1, false);
+    let inverse = b.alloc_bit(1, false);
+    let arms = choices(&mut b);
+    b.emit(SIRInstruction::Imm(cond, SIRValue::new(1u8)));
+    b.emit(SIRInstruction::Unary(inverse, UnaryOp::LogicNot, cond));
+    let exit = b.new_block();
+    let yes = b.new_block();
+    b.seal_block(SIRTerminator::Branch {
+        cond,
+        true_block: (yes, vec![]),
+        false_block: (exit, vec![]),
+    });
+    b.switch_to_block(exit);
+    b.seal_block(SIRTerminator::Return);
+    b.switch_to_block(yes);
+    choice_event(&mut b, inverse, arms);
+    let mut unit = finish(b);
+    check(&mut unit, false, &BranchifyMuxPass);
+    assert_eq!(unit.blocks[&yes].params.len(), 1);
+}
+
+#[test]
+fn branchify_does_not_conflate_a_narrowed_predicate_and_its_source() {
+    for four in [false, true] {
+        let mut b = SIRBuilder::new();
+        let wide = b.alloc_bit(2, false);
+        let cond = b.alloc_bit(1, false);
+        let arms = choices(&mut b);
+        b.emit(SIRInstruction::Imm(wide, SIRValue::new(2u8)));
+        b.emit(SIRInstruction::Unary(cond, UnaryOp::Ident, wide));
+        let yes = b.new_block();
+        let no = b.new_block();
+        let join = b.new_block();
+        b.seal_block(SIRTerminator::Branch {
+            cond,
+            true_block: (yes, vec![]),
+            false_block: (no, vec![]),
+        });
+        for arm in [yes, no] {
+            b.switch_to_block(arm);
+            b.seal_block(SIRTerminator::Jump(join, vec![]));
+        }
+        b.switch_to_block(join);
+        choice_event(&mut b, wide, arms);
+        check(&mut finish(b), four, &BranchifyMuxPass);
+    }
+}
+
+#[test]
+fn branchify_includes_switch_predecessors() {
+    for indirect in [false, true] {
+        let mut b = SIRBuilder::new();
+        let cond = b.alloc_bit(1, false);
+        let arms = choices(&mut b);
+        b.emit(SIRInstruction::Imm(cond, SIRValue::new(0u8)));
+        let no = b.new_block();
+        let case = b.new_block();
+        let join = b.new_block();
+        b.seal_block(SIRTerminator::Branch {
+            cond,
+            true_block: (join, vec![]),
+            false_block: (no, vec![]),
+        });
+        b.switch_to_block(no);
+        b.seal_block(SIRTerminator::Switch {
+            selector: cond,
+            cases: vec![SIRSwitchCase {
+                value: 0u8.into(),
+                target: join,
+            }],
+            default: case,
+        });
+        b.switch_to_block(case);
+        b.seal_block(SIRTerminator::Return);
+        b.switch_to_block(join);
+        if indirect {
+            let next = b.new_block();
+            b.seal_block(SIRTerminator::Jump(next, vec![]));
+            b.switch_to_block(next);
+        }
+        choice_event(&mut b, cond, arms);
+        check(&mut finish(b), false, &BranchifyMuxPass);
+    }
+}
+
+#[test]
+fn branchify_keeps_loop_carried_jump_parameters() {
+    let mut b = SIRBuilder::new();
+    let seed = b.alloc_bit(1, false);
+    let param = b.alloc_bit(1, false);
+    b.emit(SIRInstruction::Imm(seed, SIRValue::new(0u8)));
+    let back = b.new_block_with(vec![param]);
+    b.seal_block(SIRTerminator::Jump(back, vec![seed]));
+    b.switch_to_block(back);
+    b.seal_block(SIRTerminator::Jump(back, vec![param]));
+    let (blocks, register_map, _) = b.drain();
+    let mut unit = Unit {
+        entry_block_id: BlockId(0),
+        blocks,
+        register_map,
+    };
+    unit.verify_result().unwrap();
+    BranchifyMuxPass.run(&mut unit, &PassOptions::default());
+    unit.verify_result().unwrap();
+}
+
+#[test]
+fn branchify_handles_sparse_block_ids() {
+    let mut unit = sparse_ids();
+    let mut block = unit.blocks.remove(&BlockId(0)).unwrap();
+    block.id = BlockId(usize::MAX);
+    unit.entry_block_id = block.id;
+    unit.blocks.insert(block.id, block);
+    unit.verify_result().unwrap();
+    check(&mut unit, false, &BranchifyMuxPass);
+}
+
+#[test]
+fn branchify_inlining_preserves_the_raw_branch_condition_type() {
+    for four in [false, true] {
+        let mut b = SIRBuilder::new();
+        let arg = b.alloc_logic(1);
+        let cond = b.alloc_bit(1, false);
+        b.emit(SIRInstruction::Imm(arg, SIRValue::new(1u8)));
+        let test = b.new_block_with(vec![cond]);
+        let yes = b.new_block();
+        let no = b.new_block();
+        b.seal_block(SIRTerminator::Jump(test, vec![arg]));
+        b.switch_to_block(test);
+        b.seal_block(SIRTerminator::Branch {
+            cond,
+            true_block: (yes, vec![]),
+            false_block: (no, vec![]),
+        });
+        b.switch_to_block(no);
+        b.seal_block(SIRTerminator::Return);
+        b.switch_to_block(yes);
+        b.emit(SIRInstruction::RuntimeEvent {
+            site_id: 9,
+            args: vec![arg],
+        });
+        check(&mut finish(b), four, &BranchifyMuxPass);
+    }
+}
+
+#[test]
+fn branchify_does_not_add_a_parameter_at_the_entry_backedge() {
+    let mut b = SIRBuilder::new();
+    let input = b.alloc_bit(1, false);
+    let arms = choices(&mut b);
+    choice_event(&mut b, input, arms);
+    let back = b.new_block();
+    let exit = b.new_block();
+    b.seal_block(SIRTerminator::Branch {
+        cond: input,
+        true_block: (back, vec![]),
+        false_block: (exit, vec![]),
+    });
+    b.switch_to_block(back);
+    let zero = b.alloc_bit(1, false);
+    b.emit(SIRInstruction::Imm(zero, SIRValue::new(0u8)));
+    b.seal_block(SIRTerminator::Jump(BlockId(0), vec![zero]));
+    b.switch_to_block(exit);
+    b.seal_block(SIRTerminator::Return);
+    let (mut blocks, register_map, _) = b.drain();
+    blocks.get_mut(&BlockId(0)).unwrap().params.push(input);
+    let mut unit = Unit {
+        entry_block_id: BlockId(0),
+        blocks,
+        register_map,
+    };
+    let execute = |unit: &Unit| {
+        unit.verify_result().unwrap();
+        let mut m = Machine::default();
+        let exit = execute_unit(unit, &mut m, &[SIRValue::new(1u8)], false);
+        assert_eq!(exit, Ok(UnitExit::Return));
+        m.events
+    };
+    let expected = execute(&unit);
+    assert_eq!(expected.len(), 2);
+    BranchifyMuxPass.run(&mut unit, &PassOptions::default());
+    assert_eq!(execute(&unit), expected);
+}
+
+#[test]
+fn branchify_keeps_comparison_widths_in_a_path_predicate() {
+    for op in [
+        BinaryOp::Eq,
+        BinaryOp::EqWildcard,
+        BinaryOp::Ne,
+        BinaryOp::NeWildcard,
+    ] {
+        for convert_operand in [true, false] {
+            let mut b = SIRBuilder::new();
+            let arms = choices(&mut b);
+            let wide = b.alloc_bit(2, false);
+            let narrow = b.alloc_bit(1, false);
+            let zero = b.alloc_bit(1, false);
+            let zero_wide = b.alloc_bit(2, false);
+            let cond = b.alloc_bit(1, false);
+            let query = b.alloc_bit(1, false);
+            b.emit(SIRInstruction::Imm(wide, SIRValue::new(2u8)));
+            b.emit(SIRInstruction::Imm(zero, SIRValue::new(0u8)));
+            b.emit(SIRInstruction::Imm(zero_wide, SIRValue::new(0u8)));
+            let next = b.new_block();
+            let exit = b.new_block();
+            b.emit(SIRInstruction::Unary(narrow, UnaryOp::Ident, wide));
+            if convert_operand {
+                b.emit(SIRInstruction::Binary(cond, narrow, op, zero));
+                b.emit(SIRInstruction::Binary(query, wide, op, zero_wide));
+            } else {
+                b.emit(SIRInstruction::Binary(cond, zero, op, narrow));
+                b.emit(SIRInstruction::Binary(query, zero, op, zero));
+            }
+            let (yes, no) = if matches!(op, BinaryOp::Eq | BinaryOp::EqWildcard) {
+                (next, exit)
+            } else {
+                (exit, next)
+            };
+            b.seal_block(SIRTerminator::Branch {
+                cond,
+                true_block: (yes, vec![]),
+                false_block: (no, vec![]),
+            });
+            b.switch_to_block(exit);
+            b.seal_block(SIRTerminator::Return);
+            b.switch_to_block(next);
+            choice_event(&mut b, query, arms);
+            check(&mut finish(b), false, &BranchifyMuxPass);
+        }
+    }
+}
+
 // The raw branch chooses a successor using only the payload. Passing the
 // tested register to a join also transports its mask.
 fn outcome_group(payload: u8, normalize: bool) -> (Unit, BlockId) {
@@ -1399,5 +1652,83 @@ fn if_conversion_keeps_a_masked_caller_condition_in_both_modes() {
             // would instead merge the two distinct arms into X.
             assert_eq!(events, [Event::Runtime(7, vec![SIRValue::new(payload)])]);
         }
+    }
+}
+
+/// Shape tests which need two-state operands explicitly clear all the
+/// masks at the entry, including when called with arbitrary SIRValues.
+pub(super) fn normalize_entry_arguments(u: &mut Unit) {
+    let entry = u.blocks.get_mut(&u.entry_block_id).unwrap();
+    let mut next = 0;
+    let mut conversions = Vec::with_capacity(entry.params.len());
+    for arg in &mut entry.params {
+        let raw = super::analysis::shared::next_register_id(&u.register_map, &mut next);
+        let ty = u.register_map[arg].clone();
+        assert!(matches!(ty, RegisterType::Bit { .. }));
+        u.register_map.insert(raw, ty);
+        conversions.push(SIRInstruction::Unary(*arg, UnaryOp::ToTwoState, raw));
+        *arg = raw;
+    }
+    entry.instructions.splice(0..0, conversions);
+}
+
+#[test]
+fn branchify_keeps_the_merge_for_a_masked_caller_condition() {
+    let mut b = SIRBuilder::new();
+    let arg = b.alloc_bit(1, false);
+    let factor = b.alloc_bit(64, false);
+    let zero = b.alloc_bit(64, false);
+    b.emit(SIRInstruction::Imm(factor, SIRValue::new(3u8)));
+    b.emit(SIRInstruction::Imm(zero, SIRValue::new(0u8)));
+    let mut power = factor;
+    for _ in 0..6 {
+        let next = b.alloc_bit(64, false);
+        b.emit(SIRInstruction::Binary(next, power, BinaryOp::Mul, factor));
+        power = next;
+    }
+    let result = b.alloc_bit(64, false);
+    b.emit(SIRInstruction::Mux(result, arg, power, zero));
+    b.emit(SIRInstruction::RuntimeEvent {
+        site_id: 32,
+        args: vec![result],
+    });
+    let source = finish_with_params(b, vec![arg]);
+    for four in [false, true] {
+        for payload in [0u8, 1] {
+            let cond = SIRValue::new_four_state(payload, 1u8);
+            let events = check_caller(&source, &cond, four, &BranchifyMuxPass);
+            let p = 3u64.pow(7);
+            assert_eq!(
+                events,
+                [Event::Runtime(32, vec![SIRValue::new_four_state(p, p)])]
+            );
+        }
+    }
+}
+
+#[test]
+fn branchify_keeps_a_caller_conversion_in_a_path_query() {
+    let mut b = SIRBuilder::new();
+    let raw = b.alloc_bit(1, false);
+    let clear = b.alloc_bit(1, false);
+    let arms = choices(&mut b);
+    b.emit(SIRInstruction::Unary(clear, UnaryOp::ToTwoState, raw));
+    let taken = b.new_block();
+    let exit = b.new_block();
+    b.seal_block(SIRTerminator::Branch {
+        cond: raw,
+        true_block: (taken, vec![]),
+        false_block: (exit, vec![]),
+    });
+    b.switch_to_block(exit);
+    b.seal_block(SIRTerminator::Return);
+    b.switch_to_block(taken);
+    choice_event(&mut b, clear, arms);
+    let source = finish_with_params(b, vec![raw]);
+    for four in [false, true] {
+        let x = SIRValue::new_four_state(1u8, 1u8);
+        let events = check_caller(&source, &x, four, &BranchifyMuxPass);
+        // The raw branch is taken, but converting X to Bit yields 0.
+        assert_eq!(events, [Event::Runtime(9, vec![SIRValue::new(7u8)])]);
     }
 }
