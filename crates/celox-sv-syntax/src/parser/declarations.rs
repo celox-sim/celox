@@ -1369,12 +1369,12 @@ impl Parser<'_> {
                     .parameter_declaration_in_scope(Some(&mut block.pulse_controls))
                     .map(|id| block.declarations.push(id)),
                 "(" | "if" | "ifnone" => self.module_path().map(|path| block.paths.push(path)),
-                "pulsestyle_onevent" | "pulsestyle_ondetect" => self
-                    .pulse_style()
-                    .map(|style| block.pulse_controls.push(style)),
-                "showcancelled" | "noshowcancelled" => {
-                    Err(self.unsupported("specify block with pulse control"))
-                }
+                "pulsestyle_onevent"
+                | "pulsestyle_ondetect"
+                | "showcancelled"
+                | "noshowcancelled" => self
+                    .pulse_control()
+                    .map(|control| block.pulse_controls.push(control)),
                 "$setup" | "$hold" | "$setuphold" | "$recovery" | "$removal" | "$recrem" => {
                     self.timing_check(&mut block.setup_checks)
                 }
@@ -1395,8 +1395,13 @@ impl Parser<'_> {
         Ok(block)
     }
 
-    fn pulse_style(&mut self) -> Result<PulseControl> {
+    fn pulse_control(&mut self) -> Result<PulseControl> {
         let start = self.at;
+        let show = match self.peek() {
+            "showcancelled" => Some(true),
+            "noshowcancelled" => Some(false),
+            _ => None,
+        };
         let on_detect = self.peek() == "pulsestyle_ondetect";
         self.at += 1;
         let mut outputs = vec![self.module_path_terminal()?];
@@ -1404,10 +1409,18 @@ impl Parser<'_> {
             outputs.push(self.module_path_terminal()?);
         }
         self.expect(";")?;
-        Ok(PulseControl::Style {
-            on_detect,
-            outputs,
-            tokens: self.range(start),
+        let tokens = self.range(start);
+        Ok(match show {
+            Some(show) => PulseControl::Cancellation {
+                show,
+                outputs,
+                tokens,
+            },
+            None => PulseControl::Style {
+                on_detect,
+                outputs,
+                tokens,
+            },
         })
     }
 

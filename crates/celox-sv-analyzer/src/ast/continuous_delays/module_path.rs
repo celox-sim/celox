@@ -158,7 +158,12 @@ impl PathInput {
     }
 }
 
-pub(in crate::ast) enum Paths {
+pub(in crate::ast) struct Paths {
+    pub(super) inputs: InputPaths,
+    /// Some(on_detect) when a negative pulse must be displayed as X.
+    pub(in crate::ast) show_cancelled: Option<bool>,
+}
+pub(super) enum InputPaths {
     Shared(Box<PathChoices>),
     Individual(IndividualPaths),
 }
@@ -177,7 +182,7 @@ impl Paths {
         limit: PulseLimits,
         on_detect: bool,
     ) -> Converted<()> {
-        let Self::Shared(path) = self else {
+        let InputPaths::Shared(path) = &mut self.inputs else {
             return Err(unsupported(
                 "PATHPULSE$ with individually selected module paths",
             ));
@@ -210,7 +215,7 @@ impl Paths {
         // Equal paths need no source tracking, unless annotation can
         // change them independently later (including a declared zero).
         let first = &inputs[0].1;
-        if covered
+        let inputs = if covered
             && sdf_scale.is_none()
             && inputs.iter().all(|(_, path)| path.edge.is_none())
             && inputs.iter().skip(1).all(|(_, other)| {
@@ -221,11 +226,10 @@ impl Paths {
                         .conditions
                         .iter()
                         .all(|pair| other.conditions.contains(pair))
-            })
-        {
-            Self::Shared(Box::new(inputs.swap_remove(0).1))
+            }) {
+            InputPaths::Shared(Box::new(inputs.swap_remove(0).1))
         } else {
-            Self::Individual(IndividualPaths {
+            InputPaths::Individual(IndividualPaths {
                 // An uncovered input can change the output on its own. A
                 // lone declared path must still be active to apply its delay.
                 watch_inputs: !covered || inputs.len() != 1 || first.edge.is_some(),
@@ -234,13 +238,17 @@ impl Paths {
                 destination_bit,
                 sdf_scale,
             })
+        };
+        Self {
+            inputs,
+            show_cancelled: None,
         }
     }
 
-    pub(super) fn uniform(&self) -> Option<u64> {
-        match self {
-            Self::Shared(path) => path.uniform(),
-            Self::Individual(_) => None,
+    pub(in crate::ast) fn uniform(&self) -> Option<u64> {
+        match &self.inputs {
+            InputPaths::Shared(path) => path.uniform(),
+            InputPaths::Individual(_) => None,
         }
     }
 }
@@ -266,6 +274,48 @@ fn assign(name: &str, rhs: Expr) -> Stmt {
         lhs: LValue::Ident(name.into()),
         rhs,
         nonblocking: false,
+    }
+}
+
+/// A second edge scheduled before the first turns the interval between
+/// them into X. The return to the new sample is due at the later time.
+/// On-detect includes a tie, so even coincident edges can give a visible
+/// interval from detection to delivery (30.7.4.2, Figures 30-7 to 30-9).
+pub(super) fn show_cancelled(
+    leading: &str,
+    due: &str,
+    driven: &str,
+    x_due: Option<&str>,
+    must_schedule: Expr,
+    never: Expr,
+) -> Stmt {
+    let id = |name: &str| Expr::Ident(name.into());
+    let (test, event) = if let Some(x_due) = x_due {
+        let earlier = binary(
+            binary(id(x_due), BinaryOp::Eq, never.clone()),
+            BinaryOp::LogicOr,
+            binary(id(due), BinaryOp::Lt, id(x_due)),
+        );
+        (
+            BinaryOp::Lt,
+            Stmt::If {
+                condition: earlier,
+                then_body: vec![assign(x_due, id(due))],
+                else_body: Vec::new(),
+            },
+        )
+    } else {
+        (BinaryOp::Le, assign(driven, Expr::Literal("1'bx".into())))
+    };
+    Stmt::If {
+        // An unarmed leading deadline is zero, below every armed due time.
+        condition: binary(id(due), test, id(leading)),
+        then_body: vec![event, assign(due, id(leading))],
+        else_body: vec![Stmt::If {
+            condition: must_schedule,
+            then_body: Vec::new(),
+            else_body: vec![assign(due, never)],
+        }],
     }
 }
 

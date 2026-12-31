@@ -5,6 +5,7 @@ use super::*;
 use crate::procedural::LoopKind;
 
 mod module_path;
+use module_path::InputPaths;
 pub(super) use module_path::{PathChoices, PathDelay, PathInput, Paths, PulseLimits};
 
 /// One slot per driven bit in increasing order, empty for undelayed bits.
@@ -591,6 +592,7 @@ impl DelayedDriver<'_> {
         let mut paths = module_path::Sampling::default();
         let mut propagation = None;
         let mut error_window = None;
+        let mut show_cancelled = None;
         let amount = match self.ticks {
             DriverDelay::Gate(delay) => delay.amount(transition, logic_width, |condition, rhs| {
                 // A dynamic operand can feed several paths through a minimum.
@@ -612,9 +614,10 @@ impl DelayedDriver<'_> {
             }),
             DriverDelay::Path(bits) => {
                 let path = bits[bit].as_ref().expect("only delayed bits are scheduled");
+                show_cancelled = path.show_cancelled;
                 match path.uniform() {
                     Some(ticks) => {
-                        if let Paths::Shared(path) = path
+                        if let InputPaths::Shared(path) = &path.inputs
                             && let Some(limit) = path.pulse_limit
                         {
                             propagation = Some(ticks - limit.error);
@@ -635,9 +638,9 @@ impl DelayedDriver<'_> {
                             rhs: Expr::Ident(sample.clone()),
                             nonblocking: false,
                         });
-                        match path {
-                            Paths::Shared(path) => path.amount(&previous, &sample),
-                            Paths::Individual(paths_by_input) => paths.select(
+                        match &path.inputs {
+                            InputPaths::Shared(path) => path.amount(&previous, &sample),
+                            InputPaths::Individual(paths_by_input) => paths.select(
                                 self,
                                 paths_by_input,
                                 &previous,
@@ -653,15 +656,15 @@ impl DelayedDriver<'_> {
         // Wait until the error limit before forwarding a stable edge.
         // A trailing edge in the error window filters the pulse to X
         // instead. The remaining delay preserves each accepted edge.
-        let pending = error_window.filter(|&(_, detect)| !detect).map(|_| {
-            let mut deadline = |name| {
-                self.storage_signal(
-                    name,
-                    classes::unsigned_type(celox_design::PROCESS_DEADLINE_WIDTH),
-                )
-            };
-            (deadline("x_due"), deadline("next_due"))
-        });
+        let mut deadline = |name| {
+            self.storage_signal(
+                name,
+                classes::unsigned_type(celox_design::PROCESS_DEADLINE_WIDTH),
+            )
+        };
+        let leading = show_cancelled.map(|_| deadline("leading"));
+        let pending = (show_cancelled == Some(false) || matches!(error_window, Some((_, false))))
+            .then(|| (deadline("x_due"), deadline("next_due")));
         let output = propagation
             .filter(|&delay| delay != 0)
             .map(|delay| (self.signal("propagated", width, signed), delay));
@@ -717,7 +720,7 @@ impl DelayedDriver<'_> {
         // they wait for, so a cancelled update leaves no event. A `due` past
         // the end of simulation time wraps to an earlier time, which the
         // wait does not take as due: the schedulers report the overflow.
-        // A cancellation needs no delay evaluation. Changes to the delay
+        // Only showcancelled needs the delay of a cancellation. Changes to the delay
         // alone must never shift a pending deadline (10.3.2, 10.3.3).
         schedule.push(assign(
             &due,
@@ -746,12 +749,6 @@ impl DelayedDriver<'_> {
                     BinaryOp::LogicAnd,
                     binary(ident(x_due), BinaryOp::Eq, never.clone()),
                 );
-                // Even a return to the driven value must recover from X.
-                must_schedule = binary(
-                    must_schedule,
-                    BinaryOp::LogicOr,
-                    binary(ident(x_due), BinaryOp::Ne, never.clone()),
-                );
                 assign(x_due, ident(&due))
             } else {
                 assign(&driven, Expr::Literal("1'bx".into()))
@@ -762,14 +759,35 @@ impl DelayedDriver<'_> {
                 else_body: Vec::new(),
             });
         }
-        changed_body.extend([
-            assign(&sample, value.clone()),
-            Stmt::If {
+        // Even a return to the driven value must recover from X.
+        if let Some((x_due, _)) = &pending {
+            must_schedule = binary(
+                must_schedule,
+                BinaryOp::LogicOr,
+                binary(ident(x_due), BinaryOp::Ne, never.clone()),
+            );
+        }
+        changed_body.push(assign(&sample, value.clone()));
+        if let Some(leading) = leading {
+            // A return to the driven value can precede the pending
+            // transition. Compute the trailing time once to compare them.
+            changed_body.push(assign(&leading, ident(&due)));
+            changed_body.extend(schedule);
+            changed_body.push(module_path::show_cancelled(
+                &leading,
+                &due,
+                &driven,
+                pending.as_ref().map(|(x, _)| x.as_str()),
+                must_schedule,
+                never.clone(),
+            ));
+        } else {
+            changed_body.push(Stmt::If {
                 condition: must_schedule,
                 then_body: schedule,
                 else_body: vec![assign(&due, never.clone())],
-            },
-        ]);
+            });
+        }
         let mut wake = binary(
             binary(value.clone(), BinaryOp::NeCase, ident(&sample)),
             BinaryOp::LogicOr,
@@ -819,9 +837,9 @@ impl DelayedDriver<'_> {
         cycle.push(Stmt::If {
             condition: binary(value.clone(), BinaryOp::NeCase, ident(&sample)),
             then_body: changed_body,
-            else_body: if paths.watch_inputs {
-                // An input alone can wake this process, even if its change
-                // did not propagate. Never deliver a pending value early.
+            else_body: if paths.watch_inputs || pending.is_some() {
+                // A change to an input or a transition to X can wake
+                // the process before the stable value is due.
                 vec![Stmt::If {
                     condition: binary(ident(&due), BinaryOp::Eq, armed(now)),
                     then_body: deliver,

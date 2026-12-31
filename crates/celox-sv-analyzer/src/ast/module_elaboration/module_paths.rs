@@ -45,6 +45,7 @@ pub(super) fn collect(
     let mut groups = Vec::new();
     let mut pulse_limits = HashMap::default();
     let mut styles = HashMap::default();
+    let mut cancellations = HashMap::default();
     let mut first_use = HashMap::default();
     let mut outputs: BTreeMap<&str, BTreeSet<(Terminal, usize)>> = BTreeMap::new();
     let mut guard_signals = None;
@@ -73,23 +74,32 @@ pub(super) fn collect(
         };
         let block_paths = parameters::specify_block_paths(block, tree, session, dimensions)?;
         for control in &block.pulse_controls {
-            if let celox_sv_syntax::PulseControl::Style {
-                on_detect,
-                outputs,
-                tokens,
-            } = control
-            {
-                for output in outputs {
-                    let name = output.name.value();
-                    terminal::port(name, false, ports)?;
-                    if output.select.is_some() {
-                        return Err(unsupported("pulse style on a selected module path output"));
-                    }
-                    if styles.insert(name, (*on_detect, tokens.start)).is_some() {
-                        return Err(unsupported(
-                            "multiple pulse style declarations for a module path output",
-                        ));
-                    }
+            use celox_sv_syntax::PulseControl;
+            let (map, setting, outputs, tokens) = match control {
+                PulseControl::Style {
+                    on_detect,
+                    outputs,
+                    tokens,
+                } => (&mut styles, *on_detect, outputs, tokens),
+                PulseControl::Cancellation {
+                    show,
+                    outputs,
+                    tokens,
+                } => (&mut cancellations, *show, outputs, tokens),
+                _ => continue,
+            };
+            for output in outputs {
+                let name = output.name.value();
+                terminal::port(name, false, ports)?;
+                if output.select.is_some() {
+                    return Err(unsupported(
+                        "pulse control on a selected module path output",
+                    ));
+                }
+                if map.insert(name, (setting, tokens.start)).is_some() {
+                    return Err(unsupported(
+                        "repeated pulse control of the same kind for an output",
+                    ));
                 }
             }
         }
@@ -190,15 +200,22 @@ pub(super) fn collect(
     }
     let mut by_driver = HashMap::default();
     for (destination, incoming) in outputs {
-        let mut on_detect = false;
-        if let Some(&(detect, at)) = styles.get(destination) {
+        let setting = |declaration: &str, setting: Option<&(bool, usize)>| {
+            let Some(&(enabled, at)) = setting else {
+                return Ok(false);
+            };
             if first_use.get(destination).is_some_and(|&first| at > first) {
                 return Err(AnalyzerError::Parse(format!(
-                    "pulse style for `{destination}` must precede its module path declaration"
+                    "{declaration} for `{destination}` must precede its module path declaration"
                 )));
             }
-            on_detect = detect;
-        }
+            Ok(enabled)
+        };
+        let on_detect = setting("pulse style", styles.get(destination))?;
+        let show = setting(
+            "pulse cancellation declaration",
+            cancellations.get(destination),
+        )?;
         // 30.7.1: the first pair in source order (not the sorted set)
         // selects one override for the entire multiple path declaration.
         let pulse_limit = if pulse_limits.is_empty() {
@@ -332,8 +349,15 @@ pub(super) fn collect(
             let paths = range
                 .map(|bit| {
                     let mut path = per_bit(bit, &incoming, &groups, port, sdf_scale, covered)?;
-                    if let (Some(limit), Some(path)) = (pulse_limit, &mut path) {
-                        path.set_pulse_limit(limit, on_detect)?;
+                    if let Some(path) = &mut path {
+                        if let Some(limit) = pulse_limit {
+                            path.set_pulse_limit(limit, on_detect)?;
+                        } else if show && (on_detect || path.uniform().is_none()) {
+                            // A uniform delay cannot reverse two edges, but a
+                            // #0 pulse can put both at the same deadline. Only
+                            // on-detect shows X for this tie (Figure 30-9).
+                            path.show_cancelled = Some(on_detect);
+                        }
                     }
                     Ok(path)
                 })

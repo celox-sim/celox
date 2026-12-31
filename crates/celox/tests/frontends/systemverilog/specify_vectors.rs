@@ -44,6 +44,86 @@ sv_backends! {
         }
     }
 
+    fn uniform_path_shows_a_coincident_pulse_only_on_detect(sim) {
+        @setup {
+            let source = r#"
+                `timescale 1ns/1ns
+                module Cell(input wire a, output wire d, e, n);
+                    assign d = a;
+                    assign e = a;
+                    assign n = a;
+                    specify
+                        showcancelled d, e;
+                        noshowcancelled n;
+                        pulsestyle_ondetect d, n;
+                        pulsestyle_onevent e;
+                        (a => d) = 6;
+                        (a => e) = 6;
+                        (a => n) = 6;
+                    endspecify
+                endmodule
+                module Top(output wire [2:0] unknown, nonzero);
+                    bit a;
+                    wire d, e, n;
+                    Cell dut(a,d,e,n);
+                    assign unknown = {d === 1'bx, e === 1'bx, n === 1'bx};
+                    assign nonzero = {d !== 1'b0, e !== 1'b0, n !== 1'b0};
+                    initial begin
+                        #10 a = 1;
+                        #0 a = 0;
+                    end
+                endmodule"#;
+        }
+        @build Simulation::from_sv_sources(vec![(source, Path::new("coincident.sv"))], "Top").four_state(true);
+        // Both edges are due at 16. Only d shows X from detection at 10.
+        for (time, expected) in [(9,0u8),(10,4),(15,4),(16,0),(17,0)] {
+            sim.run_until(time).unwrap();
+            for name in ["unknown", "nonzero"] {
+                let signal=sim.signal(name);
+                assert_eq!(sim.get(signal), expected.into(), "{name} at {time}");
+            }
+        }
+    }
+
+    fn negative_pulse_restores_both_deadlines(sim) {
+        @setup {
+            let source = r#"
+                `timescale 1ns/1ns
+                module Cell(input wire a, output wire q);
+                    assign q = a;
+                    specify
+                        showcancelled q;
+                        (a => q) = (4,6);
+                    endspecify
+                endmodule
+                module Top(output wire [1:0] observed);
+                    bit a;
+                    wire q;
+                    Cell dut(a, q);
+                    assign observed = (q === 1'bx) ? 2 : (q === 1'bz) ? 3 : q;
+                    initial begin
+                        a = 1;
+                        #10 a = 0;
+                        #1 a = 1;
+                    end
+                endmodule"#;
+        }
+        @build Simulation::from_sv_sources(vec![(source, Path::new("negative.sv"))], "Top").four_state(true);
+        let observed = sim.signal("observed");
+        // The fall was due at 16, but the new rise would arrive at 15.
+        sim.run_until(12).unwrap();
+        let saved = sim.checkpoint().unwrap();
+        for pass in 0..2 {
+            if pass == 1 {
+                sim.restore(&saved).unwrap();
+            }
+            for (time, value) in [(14, 1u8), (15, 2), (16, 1)] {
+                sim.run_until(time).unwrap();
+                assert_eq!(sim.get(observed), value.into(), "pass {pass}, tick {time}");
+            }
+        }
+    }
+
     fn pulse_error_and_recovery_survive_restore(sim) {
         @setup {
             let source = r#"
