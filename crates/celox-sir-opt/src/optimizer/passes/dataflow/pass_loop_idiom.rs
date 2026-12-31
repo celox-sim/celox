@@ -3,7 +3,7 @@
 //! explicit in SIR and can be replaced without guessing source intent.
 
 use super::pass_manager::ExecutionUnitPass;
-use super::shared::{def_reg, sir_value_to_u64};
+use super::shared::{def_reg, next_register_id, sir_value_to_u64};
 use crate::PassOptions;
 use crate::ir::*;
 use crate::{HashMap, HashSet};
@@ -149,11 +149,7 @@ fn recover_block(
         let source = match replacement.input {
             CountInput::Register(source) => source,
             CountInput::Predicates(predicates) => {
-                *next_reg += 1;
-                while register_map.contains_key(&RegisterId(*next_reg)) {
-                    *next_reg += 1;
-                }
-                let concat = RegisterId(*next_reg);
+                let concat = next_register_id(register_map, next_reg);
                 register_map.insert(
                     concat,
                     RegisterType::Bit {
