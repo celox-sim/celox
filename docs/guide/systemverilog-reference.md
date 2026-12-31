@@ -35,11 +35,6 @@ Celox does not implement the 16 programmable logic array (PLA) modeling
 tasks (20.16). This includes synchronous and asynchronous calls such as
 `$sync$or$plane` and `$async$and$array`.
 
-Celox rejects `showcancelled` and `noshowcancelled` in `specify` blocks
-(30.7.4.2). These declarations control how to display pulses when the trailing
-edge would arrive before the leading edge.
-Pulse limits and styles have [partial support](#partial-support).
-
 ## Partially supported features {#partial-support}
 
 | Feature | Supported | Not supported |
@@ -47,6 +42,7 @@ Pulse limits and styles have [partial support](#partial-support).
 | Checker instantiation (17.3) | Module items that instantiate a checker declared at compilation-unit or module scope | Instantiations in procedural code |
 | Module path pulse limits (30.7.1) | `specparam PATHPULSE$ = (2,6)` rejects pulses narrower than 2 time units, turns widths from 2 up to but excluding 6 into X and passes widths of 6 or more. A single limit sets both thresholds. `PATHPULSE$a$y` overrides the module default for the path from `a` to `y`. The first input and output select the limits for a multiple path declaration | Limits longer than the path delay, paths without one fixed delay and one pair of limits per output, vector outputs, edge-sensitive paths and SDF annotation |
 | Pulse styles (30.7.4.1) | In four-state simulation, `pulsestyle_onevent y` starts X at the scheduled leading edge (the default). `pulsestyle_ondetect y` starts X as soon as the pulse is detected. Declare the style before the first path to `y` | On-detect filtering to X when the error limit is shorter than the path delay. Selected output bits or multiple style declarations for one output |
+| Negative pulses (30.7.4.2) | With `showcancelled y`, if the trailing edge would arrive before the leading edge, `y` becomes X between the two delivery times. With `pulsestyle_ondetect y`, X starts at detection, even for equal delivery times. `noshowcancelled y` suppresses this indication and is the default | Declarations for selected output bits or repeated declarations for one output. The path restrictions above also apply when explicit pulse limits are used |
 | System timing checks (31) | `$setup`, `$hold`, `$recovery` and `$removal` in `specify` blocks. `$setuphold` and `$recrem` accept two nonnegative limits and an optional notifier. See [timing restrictions](#ports-and-gates) | Negative limits, optional timestamp and timecheck conditions after the notifier, delayed terminals and other checks such as `$skew` |
 | `disable` (9.6.2) | Named blocks and module-scope tasks in the same instance | Targets in another instance. See also [call and scope restrictions](#timing-controls) |
 | Parallel blocks (9.3.2) | `fork` with `join`, `join_any` or `join_none` in `initial` and `always` processes | `fork` in `always_ff`. See [process scheduling](#timing-controls) for initialization and `final` |

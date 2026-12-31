@@ -886,6 +886,12 @@ pub enum PulseControl {
         outputs: Vec<ModulePathTerminal>,
         tokens: TokenRange,
     },
+    /// Display a cancelled pulse as X or suppress it (30.7.4.2).
+    Cancellation {
+        show: bool,
+        outputs: Vec<ModulePathTerminal>,
+        tokens: TokenRange,
+    },
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]

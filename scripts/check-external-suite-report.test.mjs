@@ -695,6 +695,7 @@ test("every retained baseline accepts only its existing failures", () => {
                 "specparams::module_path_cancelled_leading_edge",
                 "specparams::module_path_four_state",
                 "specparams::module_path_inertial",
+                "specparams::module_path_negative_pulse",
                 "specparams::module_path_pulse_limit",
                 "specparams::module_path_pulse_styles",
                 "specparams::module_path_rounding",
