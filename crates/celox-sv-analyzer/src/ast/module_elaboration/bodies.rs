@@ -287,7 +287,7 @@ impl ScopeElaboration<'_> {
                 &mut session.types,
             ));
         }
-        net_drives::lower(&self.ports, &mut self.signals, &mut self.comb_processes);
+        net_drives::lower(&mut self.ports, &mut self.signals, &mut self.comb_processes);
         net_drives::feedback(
             &mut switches,
             &mut self.packed_dimensions,

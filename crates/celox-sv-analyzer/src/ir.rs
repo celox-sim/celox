@@ -7,6 +7,7 @@ pub(crate) mod flat;
 mod overrides;
 mod record_array;
 pub use crate::ast::module_overrides::MODULE_HANDLE;
+pub use celox_sv_syntax::UnconnectedDrive;
 pub use overrides::{ExportedOverride, ModuleClasses, ModuleMethods, OverrideArm, merge_overrides};
 pub use record_array::RecordArray;
 
@@ -403,6 +404,7 @@ pub struct Module {
     pub(crate) module_methods: ModuleMethods,
     pub(crate) instance_aliases: InstanceAliases,
     program: bool,
+    unconnected_drive: UnconnectedDrive,
     /// The subroutines the module does not carry, as nothing it runs reaches
     /// them, in name order (see [`Self::pruned`]).
     pruned_subroutines: Arc<[String]>,
@@ -797,6 +799,7 @@ impl Module {
             dpi_properties: Default::default(),
             imported_parameters: Vec::new(),
             program: false,
+            unconnected_drive: UnconnectedDrive::None,
             enum_literals: Default::default(),
             generated_parameters: Default::default(),
             interface_scope_names: Vec::new(),
@@ -934,6 +937,17 @@ impl Module {
     /// procedures run in the reactive region set (24.3.1).
     pub fn is_program(&self) -> bool {
         self.program
+    }
+
+    pub(crate) fn with_unconnected_drive(mut self, unconnected_drive: UnconnectedDrive) -> Self {
+        self.unconnected_drive = unconnected_drive;
+        self
+    }
+
+    /// The `` `unconnected_drive `` directive active when the module was
+    /// declared (IEEE 1800-2023 22.9).
+    pub fn unconnected_drive(&self) -> UnconnectedDrive {
+        self.unconnected_drive
     }
 
     pub(crate) fn with_imported_parameters(mut self, parameters: Vec<Parameter>) -> Self {
@@ -1856,6 +1870,7 @@ pub struct PortConnection {
     formal: String,
     actual: String,
     actual_expr: Option<Expr>,
+    implicit: bool,
     bound_pattern: Option<crate::ast::BoundPattern>,
     pub(crate) union_actual: Option<UnionPortType>,
     pub(crate) record_array: Option<RecordArrayPortType>,
@@ -1919,11 +1934,23 @@ impl PortConnection {
             formal,
             actual,
             actual_expr,
+            implicit: false,
             bound_pattern,
             array_operand,
             union_actual: None,
             record_array: None,
         }
+    }
+
+    pub(crate) fn with_implicit(mut self, implicit: bool) -> Self {
+        self.implicit = implicit;
+        self
+    }
+
+    /// Whether this connection was authored as an implicit named (`.name`)
+    /// or wildcard (`.*`) port connection (IEEE 1800-2023 23.3.2.3–23.3.2.4).
+    pub fn is_implicit(&self) -> bool {
+        self.implicit
     }
 
     /// An untyped assignment pattern with caller-owned values. The receiving

@@ -273,15 +273,36 @@ pub(super) fn net_signals(
         if ty.container().is_some() {
             return Err(unsupported("dynamic container net"));
         }
-        signals.push(net_signal(name, ty, &declaration.net_type));
+        signals.push(net_signal(
+            name,
+            ty,
+            &declaration.net_type,
+            declaration.strength.as_ref(),
+        ));
     }
     Ok(signals)
 }
 
+fn charge_strength(strength: Option<&celox_sv_syntax::NetStrength>) -> ChargeStrength {
+    match strength {
+        Some(celox_sv_syntax::NetStrength::Charge { name, .. }) => match name.as_str() {
+            "small" => ChargeStrength::Small,
+            "large" => ChargeStrength::Large,
+            _ => ChargeStrength::Medium,
+        },
+        _ => ChargeStrength::Medium,
+    }
+}
+
 /// The net `name` of type `ty` and of net type `net_type`.
-fn net_signal(name: String, ty: Type, net_type: &str) -> Signal {
+fn net_signal(
+    name: String,
+    ty: Type,
+    net_type: &str,
+    strength: Option<&celox_sv_syntax::NetStrength>,
+) -> Signal {
     let drive = match net_type {
-        "trireg" => NetDrive::Charge,
+        "trireg" => NetDrive::Charge(charge_strength(strength)),
         "tri0" => NetDrive::Pull(false),
         "tri1" => NetDrive::Pull(true),
         "supply0" => NetDrive::Supply(false),
@@ -297,7 +318,7 @@ fn net_signal(name: String, ty: Type, net_type: &str) -> Signal {
 /// The implicit scalar net `name` of net type `net_type` (IEEE 1800-2023
 /// 6.10), as a declaration `net_type name;` declares it.
 pub(super) fn implicit_net(name: String, net_type: &str) -> Signal {
-    net_signal(name, Type::implicit(), net_type)
+    net_signal(name, Type::implicit(), net_type, None)
 }
 
 /// Value/type ambiguity is retained in authored parameter syntax. A named

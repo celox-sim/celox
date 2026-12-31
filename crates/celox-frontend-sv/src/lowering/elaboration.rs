@@ -78,7 +78,7 @@ pub(crate) fn elaborate_instances(
             Some(&mut *design),
         )?
         .into_owned();
-        let mut connections = match instance.array_element {
+        let (authored_for_check, mut connections) = match instance.array_element {
             Some((position, count)) => {
                 if let Some(index) = instance.element_index()
                     && module
@@ -90,7 +90,7 @@ pub(crate) fn elaborate_instances(
                         .instance_index_bases
                         .insert(instance.instance_name.clone(), index);
                 }
-                array_element_connections(
+                let sliced = array_element_connections(
                     &authored_connections,
                     Some(design),
                     (&lowered.source, &child.source),
@@ -101,9 +101,10 @@ pub(crate) fn elaborate_instances(
                     &signal_names,
                     &lowered.constants,
                     &lowered.parameter_types,
-                )?
+                )?;
+                (Some(authored_connections), sliced)
             }
-            None => authored_connections,
+            None => (None, authored_connections),
         };
         for connection in &connections {
             note_packed_to_unpacked_port(
@@ -118,6 +119,13 @@ pub(crate) fn elaborate_instances(
         // shared by the instances of an array.
         bind_port_patterns(&mut connections, &child.source, design)?;
         check_aggregate_port_connections(&lowered.source, &child.source, &connections, design)?;
+        check_implicit_port_connections(
+            &lowered.source,
+            &child.source,
+            authored_for_check.as_deref().unwrap_or(&connections),
+            instance.array_element.map(|(_, count)| count),
+            design,
+        )?;
         ensure_parent_output_signals(
             module,
             &mut parent_variables,
@@ -1117,6 +1125,139 @@ fn check_unpacked_port_connection(
     ))
 }
 
+fn unpacked_range_size(range: &sv::ir::UnpackedRange) -> Option<usize> {
+    let (left, right) = range.resolved_bounds()?;
+    usize::try_from(left.abs_diff(right)).ok()?.checked_add(1)
+}
+
+fn integral_four_state(ty: &sv::ir::Type) -> Option<bool> {
+    match ty.kind() {
+        sv::ir::TypeKind::Bit => Some(false),
+        sv::ir::TypeKind::Logic | sv::ir::TypeKind::Reg | sv::ir::TypeKind::Implicit => Some(true),
+        _ => None,
+    }
+}
+
+/// Validates IEEE 1800-2023 §23.3.2.3–23.3.2.4 type equivalence for implicit
+/// named (`.name`) and wildcard (`.*`) port connections.
+pub(super) fn check_implicit_port_connections(
+    parent: &sv::ir::Module,
+    child: &sv::ir::Module,
+    connections: &[LoweredSvPortConnection],
+    array_count: Option<usize>,
+    design: &sv::Design,
+) -> Result<(), ParserError> {
+    for connection in connections {
+        if !connection.implicit {
+            continue;
+        }
+        let Some(sv::ir::Expr::Ident(actual_name)) = &connection.actual_expr else {
+            continue;
+        };
+        let Some(formal_port) = child
+            .ports()
+            .iter()
+            .find(|port| port.name() == connection.formal)
+        else {
+            continue;
+        };
+        if formal_port.direction() == sv::ir::PortDirection::Ref || formal_port.is_interconnect() {
+            continue;
+        }
+        let formal_ty = formal_port.r#type();
+        // Aggregate nominal types are validated by expand_structure_connections
+        // and check_aggregate_port_connections with their dedicated diagnostics.
+        if is_structure_parent(formal_ty)
+            || formal_ty.unpacked_union_port_type().is_some()
+            || formal_ty.fixed_record_array().is_some()
+            || formal_ty.tagged_identity().is_some()
+        {
+            continue;
+        }
+        let (actual_ty, actual_is_net, actual_is_interconnect, actual_net_resolution) =
+            if let Some(port) = parent.ports().iter().find(|p| p.name() == actual_name) {
+                (
+                    port.r#type(),
+                    port.is_net(),
+                    port.is_interconnect(),
+                    port.net_resolution(),
+                )
+            } else if let Some(signal) = parent.signals().iter().find(|s| s.name() == actual_name) {
+                (
+                    signal.r#type(),
+                    signal.is_net(),
+                    signal.is_interconnect(),
+                    signal.net_resolution(),
+                )
+            } else {
+                continue;
+            };
+        if actual_is_interconnect {
+            continue;
+        }
+        if matches!(
+            design.check_ref_port_type_equivalent(actual_ty, formal_ty),
+            Ok(()) | Err(sv::RefPortTypeError::QueueBoundsDiffer)
+        ) {
+            continue;
+        }
+        // IEEE 1800-2023 §23.3.2.3 sole exception: dissimilar net types of the
+        // same bit width.
+        if actual_is_net
+            && formal_port.is_net()
+            && actual_net_resolution != formal_port.net_resolution()
+            && actual_ty.unpacked_ranges().is_empty()
+            && formal_ty.unpacked_ranges().is_empty()
+            && actual_ty.resolved_width().is_some()
+            && actual_ty.resolved_width() == formal_ty.resolved_width()
+        {
+            continue;
+        }
+        // For an instance array, a distributed unpacked array or packed vector
+        // matches element-by-element across the array elements (23.3.3.5).
+        if let Some(count) = array_count {
+            let same_scalar_kind = actual_ty.is_signed() == formal_ty.is_signed()
+                && actual_ty.class() == formal_ty.class()
+                && actual_ty.is_chandle() == formal_ty.is_chandle()
+                && actual_ty.tagged_identity() == formal_ty.tagged_identity()
+                && (actual_ty.kind() == formal_ty.kind()
+                    || integral_four_state(actual_ty).is_some()
+                        && integral_four_state(actual_ty) == integral_four_state(formal_ty));
+            if same_scalar_kind {
+                let actual_dims = actual_ty.unpacked_ranges();
+                let formal_dims = formal_ty.unpacked_ranges();
+                let distributed_unpacked = actual_dims.len() == formal_dims.len() + 1
+                    && unpacked_range_size(&actual_dims[0]) == Some(count)
+                    && actual_dims[1..].iter().zip(formal_dims).all(|(a, b)| {
+                        unpacked_range_size(a).is_some()
+                            && unpacked_range_size(a) == unpacked_range_size(b)
+                    })
+                    && actual_ty.resolved_width() == formal_ty.resolved_width();
+                let distributed_packed = actual_dims.is_empty()
+                    && formal_dims.is_empty()
+                    && integral_four_state(actual_ty).is_some()
+                    && actual_ty.resolved_width().is_some()
+                    && formal_ty
+                        .resolved_width()
+                        .and_then(|w| w.checked_mul(count))
+                        == actual_ty.resolved_width();
+                if distributed_unpacked || distributed_packed {
+                    continue;
+                }
+            }
+        }
+        return Err(ParserError::illegal_context(
+            "systemverilog implicit port connection",
+            format!(
+                "implicit port connection `.{}` requires equivalent data types (IEEE 1800-2023 23.3.2.3)",
+                connection.formal
+            ),
+            None,
+        ));
+    }
+    Ok(())
+}
+
 /// Diagnose the same compatibility extension on port connections (10.8)
 /// once the formal's specialized type is known.
 fn note_packed_to_unpacked_port(
@@ -1346,12 +1487,13 @@ fn lower_port_connections(
                     })?;
                     let expr = connect_port_bits(arena, expr, width, source_signed, inout)?;
                     (expr, sources)
-                } else if let Some(default) = child
-                    .source
-                    .ports()
-                    .iter()
-                    .find(|port| port.name() == formal)
-                    .and_then(|port| port.default())
+                } else if connection.is_none()
+                    && let Some(default) = child
+                        .source
+                        .ports()
+                        .iter()
+                        .find(|port| port.name() == formal)
+                        .and_then(|port| port.default())
                 {
                     // IEEE 1800-2023 23.2.2.4: defaults belong to the child's
                     // parameter scope, and apply only to omitted connections.
@@ -1382,16 +1524,44 @@ fn lower_port_connections(
                         HashSet::default(),
                     )
                 } else {
-                    let unknown_mask = (BigUint::from(1u8) << width) - BigUint::from(1u8);
-                    (
-                        arena.alloc(SLTNode::Constant(
-                            BigUint::default(),
-                            unknown_mask,
-                            width,
-                            false,
-                        ))?,
-                        HashSet::default(),
-                    )
+                    let source_port = child
+                        .source
+                        .ports()
+                        .iter()
+                        .find(|port| port.name() == formal);
+                    let is_net = source_port.is_none_or(|port| port.is_net());
+                    if !is_net {
+                        // IEEE 1800-2023 23.3.3.2 & Table 6-7: an unconnected
+                        // variable input port has its data type's default value.
+                        let (value, mask) = child_var.default_bits(four_state);
+                        (
+                            arena.alloc(SLTNode::Constant(value, mask, width, child_var.signed))?,
+                            HashSet::default(),
+                        )
+                    } else {
+                        let drive = if !inout {
+                            child.source.unconnected_drive()
+                        } else {
+                            sv::ir::UnconnectedDrive::None
+                        };
+                        let (value, mask) = match drive {
+                            sv::ir::UnconnectedDrive::Pull0 => {
+                                (BigUint::default(), BigUint::default())
+                            }
+                            sv::ir::UnconnectedDrive::Pull1 => (
+                                (BigUint::from(1u8) << width) - BigUint::from(1u8),
+                                BigUint::default(),
+                            ),
+                            sv::ir::UnconnectedDrive::None => (
+                                BigUint::default(),
+                                (BigUint::from(1u8) << width) - BigUint::from(1u8),
+                            ),
+                        };
+                        (
+                            arena.alloc(SLTNode::Constant(value, mask, width, false))?,
+                            HashSet::default(),
+                        )
+                    }
                 };
                 if !child_var.is_4state || collapse_unknown_literal {
                     expr = arena.alloc(SLTNode::Unary(UnaryOp::ToTwoState, expr))?;
@@ -1450,33 +1620,78 @@ fn lower_port_connections(
                     pre_lower_nodes: Vec::new(),
                 });
                 if let Some(&sample) = child.signal_names.get(&strength_format::sample(&formal)) {
-                    let parts = connection
-                        .and_then(|c| c.actual_expr.as_ref())
-                        .and_then(|expr| {
-                            strength_format::ports::input_parts(
-                                expr,
-                                parent_variables,
-                                parent_signal_names,
-                                parent_constants,
-                                parent_parameter_types,
-                            )
-                        })
-                        .unwrap_or_default();
+                    let source_port = child
+                        .source
+                        .ports()
+                        .iter()
+                        .find(|port| port.name() == formal);
+                    let unconnected_pull = if !inout
+                        && connection.and_then(|c| c.actual_expr.as_ref()).is_none()
+                        && !(connection.is_none()
+                            && source_port.is_some_and(|port| port.default().is_some()))
+                        && source_port.is_none_or(|port| port.is_net())
+                    {
+                        match child.source.unconnected_drive() {
+                            sv::ir::UnconnectedDrive::Pull0 => Some(0x22u8),
+                            sv::ir::UnconnectedDrive::Pull1 => Some(0xDDu8),
+                            sv::ir::UnconnectedDrive::None => None,
+                        }
+                    } else {
+                        None
+                    };
                     let start = paths.len();
-                    strength_format::ports::input(
-                        arena,
-                        paths,
-                        child_ref(sample),
-                        &parts,
-                        |id| {
-                            parent_signal_names
-                                .get(&strength_format::sample(&parent_variables[&id].path[0]))
-                                .copied()
-                        },
-                        width,
-                        inout,
-                        four_state,
-                    )?;
+                    if let Some(byte) = unconnected_pull {
+                        let range = arena.alloc(SLTNode::Constant(
+                            BigUint::from_bytes_le(&vec![byte; width]),
+                            BigUint::default(),
+                            width * 8,
+                            false,
+                        ))?;
+                        paths.push(LogicPath {
+                            transparent_copy: false,
+                            target: LogicPathTarget::Var(VarAtomBase::new(
+                                child_ref(sample),
+                                0,
+                                width * 8 - 1,
+                            )),
+                            expr: range,
+                            sources: HashSet::default(),
+                            address_sources: HashSet::default(),
+                            previous_sources: HashSet::default(),
+                            local_inputs: Vec::new(),
+                            order_before: HashSet::default(),
+                            comb_capture_enable_sites: Vec::new(),
+                            comb_capture_enable_always: false,
+                            pre_lower_nodes: Vec::new(),
+                        });
+                    } else {
+                        let parts = connection
+                            .and_then(|c| c.actual_expr.as_ref())
+                            .and_then(|expr| {
+                                strength_format::ports::input_parts(
+                                    expr,
+                                    parent_variables,
+                                    parent_signal_names,
+                                    parent_constants,
+                                    parent_parameter_types,
+                                )
+                            })
+                            .unwrap_or_default();
+                        strength_format::ports::input(
+                            arena,
+                            paths,
+                            child_ref(sample),
+                            &parts,
+                            |id| {
+                                parent_signal_names
+                                    .get(&strength_format::sample(&parent_variables[&id].path[0]))
+                                    .copied()
+                            },
+                            width,
+                            inout,
+                            four_state,
+                        )?;
+                    }
                     if let Some(controls) = force {
                         for block in &mut paths[start..] {
                             strength_format::ports::apply_force(

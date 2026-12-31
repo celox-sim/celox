@@ -511,7 +511,7 @@ pub(super) fn lower(
                 {
                     supplies.insert(name.clone());
                 }
-                if signal.is_some_and(|s| s.net_drive() == NetDrive::Charge) {
+                if signal.is_some_and(|s| matches!(s.net_drive(), NetDrive::Charge(_))) {
                     return Err(unsupported(
                         "trireg charge sharing through a bidirectional switch",
                     ));

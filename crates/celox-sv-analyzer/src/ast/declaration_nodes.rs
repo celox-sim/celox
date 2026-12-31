@@ -445,6 +445,7 @@ impl Port {
             is_net,
             unresolved_net: false,
             net_resolution: NetResolution::Wire,
+            net_drive: NetDrive::None,
             default: None,
             expression: None,
             site: None,
@@ -523,6 +524,16 @@ impl Port {
         self
     }
 
+    /// The implicit pull or supply driver of the port's net type (6.6.5–6.6.6).
+    pub(crate) fn net_drive(&self) -> NetDrive {
+        self.net_drive
+    }
+
+    pub(crate) fn with_net_drive(mut self, drive: NetDrive) -> Self {
+        self.net_drive = drive;
+        self
+    }
+
     pub(crate) fn with_default(mut self, default: Option<ConstExpr>) -> Self {
         self.default = default;
         self
@@ -588,7 +599,8 @@ impl Instance {
                         connection.actual_expr.map(Into::into),
                         connection.bound_pattern,
                         connection.array_operand,
-                    );
+                    )
+                    .with_implicit(connection.implicit);
                     port.union_actual = connection.union_actual;
                     port.record_array = connection.record_array;
                     port
@@ -693,6 +705,7 @@ impl PortConnection {
             formal,
             actual,
             actual_expr,
+            implicit: false,
             bound_pattern: None,
             array_operand: None,
             union_actual: None,

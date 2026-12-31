@@ -326,6 +326,7 @@ impl Declarations {
             class_scopes: Vec::new(),
             lets: Vec::new(),
             default_nettype: Some("wire".to_string()),
+            unconnected_drive: UnconnectedDrive::None,
             primitive_names: Vec::new(),
             primitives: Vec::new(),
             configurations: Vec::new(),
@@ -722,6 +723,8 @@ struct Parser<'a> {
     /// The net type of implicit nets (IEEE 1800-2023 22.8), `None` after
     /// `default_nettype none`.
     default_nettype: Option<String>,
+    /// The `` `unconnected_drive `` directive currently active (IEEE 1800-2023 22.9).
+    unconnected_drive: UnconnectedDrive,
     lets: Vec<LetDeclaration>,
     /// The names of the user-defined primitives the source declares.
     primitive_names: Vec<String>,

@@ -306,6 +306,7 @@ fn publish(
         .with_home_handles(module.home_handles().to_vec())
         .with_dpi_imports(module.dpi_imports().to_vec(), module.dpi_properties.clone())
         .with_program(module.is_program())
+        .with_unconnected_drive(module.unconnected_drive())
         .with_imported_parameters(imported_parameters)
         .with_declaration_subroutines(module.declaration_subroutines().to_vec());
         lowered.instance_aliases = std::mem::take(&mut module.instance_aliases);

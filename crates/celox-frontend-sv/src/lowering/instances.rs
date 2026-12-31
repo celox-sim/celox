@@ -188,6 +188,7 @@ pub(super) fn lower_instances(
                         formal: connection.formal().to_string(),
                         actual: connection.actual().to_string(),
                         actual_expr: connection.actual_expr().cloned(),
+                        implicit: connection.is_implicit(),
                         bound_pattern: connection.bound_pattern().cloned(),
                         union_actual: connection.unpacked_union_actual(),
                         record_array: connection.fixed_record_array_actual(),
@@ -782,6 +783,7 @@ pub(super) fn array_element_connections(
                 formal: connection.formal.clone(),
                 actual: connection.actual.clone(),
                 actual_expr: Some(slice),
+                implicit: false,
                 bound_pattern: None,
                 union_actual: connection.union_actual.map(|actual| {
                     design.and_then(|d| d.union_port_array_element(actual)).unwrap_or(actual)
@@ -996,6 +998,7 @@ pub(super) fn expand_structure_connections<'a>(
                     formal: format!("{}.{member}", connection.formal),
                     actual: connection.actual.clone(),
                     actual_expr: Some(value),
+                    implicit: false,
                     bound_pattern: None,
                     union_actual: None,
                     record_array: None,
@@ -1045,6 +1048,7 @@ pub(super) fn expand_structure_connections<'a>(
                 formal: format!("{}.{member}", connection.formal),
                 actual: actual.clone(),
                 actual_expr: Some(sv::ir::Expr::Ident(actual)),
+                implicit: false,
                 bound_pattern: None,
                 union_actual: None,
                 record_array: None,

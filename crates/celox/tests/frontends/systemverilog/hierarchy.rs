@@ -345,13 +345,16 @@ fn input_port_defaults_preserve_elaborated_parameter_literals() {
             input logic [3:0] extended = F,
             input logic converted = B,
             input logic upper = W[159],
-            output logic normal, zero, high_z, unknown, connected
+            output logic normal, zero, high_z, unknown, open, connected
         );
             Child a(.y(normal));
             defparam b.F = 1'b0;
             Child b(.y(zero));
             Child #(.F(1'bz)) c(.y(high_z));
-            Child #(.F(1'bx)) d(.i(), .y(unknown));
+            Child #(.F(1'bx)) d(.y(unknown));
+            // Explicitly empty `.i()` leaves the input net unconnected (1'bz)
+            // rather than applying the default (IEEE 1800-2023 23.2.2.4).
+            Child #(.F(1'b1)) f(.i(), .y(open));
             Child #(.F(1'bz)) e(.i(1'b1), .y(connected));
         endmodule
     "#;
@@ -366,6 +369,7 @@ fn input_port_defaults_preserve_elaborated_parameter_literals() {
             ("zero", 0, 0),
             ("high_z", 0, 1),
             ("unknown", 1, 1),
+            ("open", 0, 1),
             ("connected", 1, 0),
             ("extended", 0b1111, 0b1110),
             ("converted", 0, 0),

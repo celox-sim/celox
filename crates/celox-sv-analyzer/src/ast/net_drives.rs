@@ -2,22 +2,8 @@
 //! 6.6.5–6). A net resolves its implicit and explicit drivers by strength.
 use super::*;
 
-pub(super) fn lower(ports: &[Port], signals: &mut [Signal], processes: &mut Vec<CombProcess>) {
-    for signal in signals {
-        let (value, strength) = match signal.net_drive() {
-            NetDrive::None | NetDrive::Charge => continue,
-            NetDrive::Pull(value) => (value, crate::ir::DriveStrength::PULL),
-            NetDrive::Supply(value) => (value, crate::ir::DriveStrength::SUPPLY),
-        };
-        let name = signal.name().to_owned();
-        // A port declaration has its own net type and resolution.
-        if ports.iter().any(|port| port.name() == name) {
-            continue;
-        }
-        // Keep the implicit driver even when the net connects to a child.
-        // Collapsing an inout joins its drivers to this wire, so a child
-        // releasing the bus exposes the pull again (23.3.3).
-        signal.net_resolution = NetResolution::Wire;
+pub(super) fn lower(ports: &mut [Port], signals: &mut [Signal], processes: &mut Vec<CombProcess>) {
+    let mut push_driver = |name: String, value: bool, strength: crate::ir::DriveStrength| {
         let mut driver = CombProcess::new(
             CombProcessKind::ContinuousAssign,
             None,
@@ -28,6 +14,37 @@ pub(super) fn lower(ports: &[Port], signals: &mut [Signal], processes: &mut Vec<
         );
         driver.drive_strength = Some(strength);
         processes.push(driver);
+    };
+    for port in ports.iter_mut() {
+        let (value, strength) = match port.net_drive() {
+            NetDrive::None | NetDrive::Charge(_) => continue,
+            NetDrive::Pull(value) => (value, crate::ir::DriveStrength::PULL),
+            NetDrive::Supply(value) => (value, crate::ir::DriveStrength::SUPPLY),
+        };
+        port.net_resolution = NetResolution::Wire;
+        push_driver(port.name().to_owned(), value, strength);
+    }
+    for signal in signals {
+        let (value, strength) = match signal.net_drive() {
+            NetDrive::None | NetDrive::Charge(_) => continue,
+            NetDrive::Pull(value) => (value, crate::ir::DriveStrength::PULL),
+            NetDrive::Supply(value) => (value, crate::ir::DriveStrength::SUPPLY),
+        };
+        let name = signal.name().to_owned();
+        // If the port declaration already carried this net drive, avoid
+        // emitting a duplicate implicit driver; otherwise lower a non-ANSI
+        // body pull/supply net declaration for the port here.
+        if let Some(port) = ports.iter_mut().find(|port| port.name() == name) {
+            if !matches!(port.net_drive(), NetDrive::None | NetDrive::Charge(_)) {
+                continue;
+            }
+            port.net_resolution = NetResolution::Wire;
+        }
+        // Keep the implicit driver even when the net connects to a child.
+        // Collapsing an inout joins its drivers to this wire, so a child
+        // releasing the bus exposes the pull again (23.3.3).
+        signal.net_resolution = NetResolution::Wire;
+        push_driver(name, value, strength);
     }
 }
 
