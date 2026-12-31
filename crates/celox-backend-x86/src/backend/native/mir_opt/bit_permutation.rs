@@ -162,9 +162,8 @@ fn is_const_one(reg: VReg, defs: &HashMap<VReg, &MInst>) -> bool {
 /// x = (x | x <<  7) & 0x0101010101010101
 /// ```
 ///
-/// On BMI2 this is exactly `pdep(enable, 0x0101010101010101)`. Matching the
-/// complete constant sequence prevents this target fold from becoming a
-/// speculative known-bits rewrite.
+/// The first mask also passes bits 32..35 of the unshifted input.
+/// They must be zero because PDEP reads only the eight low bits.
 pub(super) fn fold_byte_enable_spread_to_pdep(func: &mut MFunction) {
     let defs = func
         .blocks
@@ -177,6 +176,7 @@ pub(super) fn fold_byte_enable_spread_to_pdep(func: &mut MFunction) {
         })
         .collect::<HashMap<_, _>>();
 
+    let mut zeros = None;
     let mut replacements = Vec::new();
     for (block_index, block) in func.blocks.iter().enumerate() {
         for (inst_index, instruction) in block.insts.iter().enumerate() {
@@ -186,6 +186,11 @@ pub(super) fn fold_byte_enable_spread_to_pdep(func: &mut MFunction) {
             let Some((enable, lane_mask)) = match_byte_enable_spread(dst, &defs) else {
                 continue;
             };
+            const UNMASKED_HIGH_BITS: u64 = 0x0000_000f_0000_0000;
+            let zeros = zeros.get_or_insert_with(|| known_bits::known_zeros(func));
+            if zeros[enable.0 as usize] & UNMASKED_HIGH_BITS != UNMASKED_HIGH_BITS {
+                continue;
+            }
             let replacement = MInst::Pdep {
                 dst,
                 src: enable,
@@ -347,10 +352,13 @@ pub(super) fn fold_swar_stride_pack_to_pext(func: &mut MFunction) {
                 src = orig;
                 pext_mask <<= s;
             }
-            let mask_vreg = func.vregs.alloc();
-            while func.spill_descs.len() <= mask_vreg.0 as usize {
-                func.spill_descs.push(SpillDesc::remat(pext_mask));
-            }
+            let Some(mask_vreg) = try_alloc_helper(
+                &mut func.vregs,
+                &mut func.spill_descs,
+                SpillDesc::remat(pext_mask),
+            ) else {
+                continue;
+            };
             replacements.push((
                 block_index,
                 inst_index,
@@ -614,13 +622,14 @@ pub(super) fn fold_deposit_chain_to_pdep(func: &mut MFunction) {
                 continue;
             }
 
-            let mut chunks: Vec<(u8, u8, u8)> = Vec::new();
-            let mut source_reg: Option<VReg> = None;
-            if !collect_deposit_chain_chunks(dst, &defs, &mut chunks, &mut source_reg) {
+            let mut chunks = Vec::new();
+            let mut scan = ChunkScan {
+                defs: &defs,
+                remaining: 512,
+            };
+            let Some(src) = scan.collect(dst, &mut chunks) else {
                 continue;
-            }
-
-            let Some(src) = source_reg else { continue };
+            };
             let total_width: usize = chunks.iter().map(|(_, width, _)| *width as usize).sum();
             if !(8..=64).contains(&total_width) {
                 continue;
@@ -661,10 +670,13 @@ pub(super) fn fold_deposit_chain_to_pdep(func: &mut MFunction) {
                         imm: mask_val,
                     }]
                 } else {
-                    let mask_vreg = func.vregs.alloc();
-                    while func.spill_descs.len() <= mask_vreg.0 as usize {
-                        func.spill_descs.push(SpillDesc::remat(mask_val));
-                    }
+                    let Some(mask_vreg) = try_alloc_helper(
+                        &mut func.vregs,
+                        &mut func.spill_descs,
+                        SpillDesc::remat(mask_val),
+                    ) else {
+                        continue;
+                    };
                     vec![
                         MInst::LoadImm {
                             dst: mask_vreg,
@@ -678,10 +690,13 @@ pub(super) fn fold_deposit_chain_to_pdep(func: &mut MFunction) {
                     ]
                 }
             } else {
-                let mask_vreg = func.vregs.alloc();
-                while func.spill_descs.len() <= mask_vreg.0 as usize {
-                    func.spill_descs.push(SpillDesc::remat(mask_val));
-                }
+                let Some(mask_vreg) = try_alloc_helper(
+                    &mut func.vregs,
+                    &mut func.spill_descs,
+                    SpillDesc::remat(mask_val),
+                ) else {
+                    continue;
+                };
                 vec![
                     MInst::LoadImm {
                         dst: mask_vreg,
@@ -705,153 +720,83 @@ pub(super) fn fold_deposit_chain_to_pdep(func: &mut MFunction) {
     }
 }
 
-fn collect_deposit_chain_chunks(
-    reg: VReg,
-    defs: &HashMap<VReg, &MInst>,
-    chunks: &mut Vec<(u8, u8, u8)>,
-    source_reg: &mut Option<VReg>,
-) -> bool {
-    let Some(def) = defs.get(&reg) else {
-        return false;
-    };
-
-    match def {
-        MInst::Or { lhs, rhs, .. } => {
-            collect_deposit_chain_chunks(*lhs, defs, chunks, source_reg)
-                && collect_deposit_chain_chunks(*rhs, defs, chunks, source_reg)
-        }
-        MInst::OrImm { src, imm, .. } if *imm == 0 => {
-            collect_deposit_chain_chunks(*src, defs, chunks, source_reg)
-        }
-        MInst::Mov { src, .. } => collect_deposit_chain_chunks(*src, defs, chunks, source_reg),
-        _ => collect_deposit_term(reg, defs, chunks, source_reg),
-    }
+/// Bound each root independently, including lookups through register copies.
+/// Expanding both branches of a shared OR tree can otherwise be exponential.
+struct ChunkScan<'a> {
+    defs: &'a HashMap<VReg, &'a MInst>,
+    remaining: usize,
 }
 
-fn collect_deposit_term(
-    reg: VReg,
-    defs: &HashMap<VReg, &MInst>,
-    chunks: &mut Vec<(u8, u8, u8)>,
-    source_reg: &mut Option<VReg>,
-) -> bool {
-    let Some((src, src_lsb, width, dst_lsb)) = trace_deposit_term(reg, defs) else {
-        return false;
-    };
-    match source_reg {
-        Some(existing) if *existing != src => return false,
-        None => *source_reg = Some(src),
-        _ => {}
-    }
-    chunks.push((src_lsb, width, dst_lsb));
-    true
-}
-
-fn trace_deposit_term(reg: VReg, defs: &HashMap<VReg, &MInst>) -> Option<(VReg, u8, u8, u8)> {
-    trace_deposit_term_inner(reg, defs)
-        .filter(|(_, _, width, dst_lsb)| *width > 0 && (*dst_lsb as u16 + *width as u16) <= 64)
-}
-
-fn trace_deposit_term_inner(reg: VReg, defs: &HashMap<VReg, &MInst>) -> Option<(VReg, u8, u8, u8)> {
-    let Some(def) = defs.get(&reg) else {
-        return Some((reg, 0, 64, 0));
-    };
-    match def {
-        MInst::Mov { src, .. } => trace_deposit_term_inner(*src, defs),
-        MInst::ShlImm { src, imm, .. } if *imm < 64 => {
-            let (base, src_lsb, width) = trace_value_window(*src, defs)?;
-            Some((base, src_lsb, width.min(64 - *imm), *imm))
-        }
-        MInst::AndImm { src, imm, .. } => {
-            let (base, src_lsb, width, dst_lsb) = trace_deposit_term_inner(*src, defs)?;
-            let mask_w = mask_width(*imm)? as u8;
-            Some((
-                base,
-                src_lsb,
-                width.min(mask_w.saturating_sub(dst_lsb)),
-                dst_lsb,
-            ))
-        }
-        MInst::And { lhs, rhs, .. } => {
-            if let Some(mask) = load_imm_value(*lhs, defs) {
-                let (base, src_lsb, width, dst_lsb) = trace_deposit_term_inner(*rhs, defs)?;
-                let mask_w = mask_width(mask)? as u8;
-                Some((
-                    base,
-                    src_lsb,
-                    width.min(mask_w.saturating_sub(dst_lsb)),
-                    dst_lsb,
-                ))
-            } else if let Some(mask) = load_imm_value(*rhs, defs) {
-                let (base, src_lsb, width, dst_lsb) = trace_deposit_term_inner(*lhs, defs)?;
-                let mask_w = mask_width(mask)? as u8;
-                Some((
-                    base,
-                    src_lsb,
-                    width.min(mask_w.saturating_sub(dst_lsb)),
-                    dst_lsb,
-                ))
-            } else {
-                None
+impl ChunkScan<'_> {
+    fn constant(&mut self, mut reg: VReg) -> Option<u64> {
+        loop {
+            self.remaining = self.remaining.checked_sub(1)?;
+            match **self.defs.get(&reg)? {
+                MInst::LoadImm { value, .. } => return Some(value),
+                MInst::Mov { src, .. } => reg = src,
+                _ => return None,
             }
         }
-        _ => {
-            let (base, src_lsb, width) = trace_value_window(reg, defs)?;
-            Some((base, src_lsb, width, 0))
-        }
     }
-}
 
-fn trace_value_window(reg: VReg, defs: &HashMap<VReg, &MInst>) -> Option<(VReg, u8, u8)> {
-    let Some(def) = defs.get(&reg) else {
-        return Some((reg, 0, 64));
-    };
-    match def {
-        MInst::Mov { src, .. } => trace_value_window(*src, defs),
-        MInst::ShrImm { src, imm, .. } => {
-            let (base, lsb, width) = trace_value_window(*src, defs).unwrap_or((*src, 0, 64));
-            let new_lsb = lsb.checked_add(*imm)?;
-            Some((base, new_lsb, width.saturating_sub(*imm)))
-        }
-        MInst::AndImm { src, imm, .. } => {
-            let mask_w = mask_width(*imm)? as u8;
-            if let Some((base, lsb, width)) = trace_value_window(*src, defs) {
-                Some((base, lsb, width.min(mask_w)))
-            } else {
-                Some((reg, 0, mask_w))
-            }
-        }
-        MInst::And { lhs, rhs, .. } => {
-            if let Some(mask) = load_imm_value(*lhs, defs) {
-                let mask_w = mask_width(mask)? as u8;
-                if let Some((base, lsb, width)) = trace_value_window(*rhs, defs) {
-                    Some((base, lsb, width.min(mask_w)))
-                } else {
-                    Some((reg, 0, mask_w))
+    /// Walk from the output toward the source. At each step the term copies
+    /// exactly `width` bits starting at `src_lsb` to `dst_lsb` and is zero
+    /// elsewhere. Only low masks and a single output shift are recognized.
+    fn term(&mut self, mut reg: VReg) -> Option<(VReg, u8, u8, u8)> {
+        let mut src_lsb = 0_u8;
+        let mut dst_lsb = 0_u8;
+        let mut width = 64_u8;
+        while width > 0 {
+            self.remaining = self.remaining.checked_sub(1)?;
+            match self.defs.get(&reg).copied() {
+                Some(&MInst::Mov { src, .. }) => reg = src,
+                Some(&MInst::ShlImm { src, imm, .. }) if src_lsb == 0 && dst_lsb == 0 => {
+                    width = width.checked_sub(imm)?;
+                    dst_lsb = imm;
+                    reg = src;
                 }
-            } else if let Some(mask) = load_imm_value(*rhs, defs) {
-                let mask_w = mask_width(mask)? as u8;
-                if let Some((base, lsb, width)) = trace_value_window(*lhs, defs) {
-                    Some((base, lsb, width.min(mask_w)))
-                } else {
-                    Some((reg, 0, mask_w))
+                Some(&MInst::ShrImm { src, imm, .. }) => {
+                    src_lsb = src_lsb.checked_add(imm)?;
+                    width = width.min(64_u8.checked_sub(src_lsb)?);
+                    reg = src;
                 }
-            } else {
-                None
+                Some(&MInst::AndImm { src, imm, .. }) => {
+                    width = width.min((mask_width(imm)? as u8).checked_sub(src_lsb)?);
+                    reg = src;
+                }
+                Some(&MInst::And { lhs, rhs, .. }) => {
+                    let (src, mask) = if let Some(mask) = self.constant(lhs) {
+                        (rhs, mask)
+                    } else {
+                        (lhs, self.constant(rhs)?)
+                    };
+                    width = width.min((mask_width(mask)? as u8).checked_sub(src_lsb)?);
+                    reg = src;
+                }
+                _ => return Some((reg, src_lsb, width, dst_lsb)),
             }
         }
-        MInst::LoadConstantTableAddr { .. }
-        | MInst::Load { .. }
-        | MInst::LoadIndexed { .. }
-        | MInst::LoadPtr { .. } => Some((reg, 0, 64)),
-        _ => None,
+        None
     }
-}
 
-fn load_imm_value(reg: VReg, defs: &HashMap<VReg, &MInst>) -> Option<u64> {
-    match defs.get(&reg)? {
-        MInst::LoadImm { value, .. } => Some(*value),
-        MInst::Mov { src, .. } => load_imm_value(*src, defs),
-        _ => None,
+    fn collect(&mut self, root: VReg, chunks: &mut Vec<(u8, u8, u8)>) -> Option<VReg> {
+        let mut pending = vec![root];
+        let mut source = None;
+        while let Some(reg) = pending.pop() {
+            self.remaining = self.remaining.checked_sub(1)?;
+            match **self.defs.get(&reg)? {
+                MInst::Or { lhs, rhs, .. } => pending.extend([lhs, rhs]),
+                MInst::Mov { src, .. } | MInst::OrImm { src, imm: 0, .. } => pending.push(src),
+                _ => {
+                    let (src, start, width, dst) = self.term(reg)?;
+                    if src == root || *source.get_or_insert(src) != src {
+                        return None;
+                    }
+                    chunks.push((start, width, dst));
+                }
+            }
+        }
+        source
     }
 }
 
@@ -880,13 +825,14 @@ pub(super) fn fold_extract_chain_to_pext(func: &mut MFunction) {
                 continue;
             }
 
-            let mut chunks: Vec<(u8, u8, u8)> = Vec::new();
-            let mut source_reg: Option<VReg> = None;
-            if !collect_deposit_chain_chunks(dst, &defs, &mut chunks, &mut source_reg) {
+            let mut chunks = Vec::new();
+            let mut scan = ChunkScan {
+                defs: &defs,
+                remaining: 512,
+            };
+            let Some(src) = scan.collect(dst, &mut chunks) else {
                 continue;
-            }
-
-            let Some(src) = source_reg else { continue };
+            };
             let total_width: usize = chunks.iter().map(|(_, width, _)| *width as usize).sum();
             if !(8..=64).contains(&total_width) {
                 continue;
@@ -927,10 +873,13 @@ pub(super) fn fold_extract_chain_to_pext(func: &mut MFunction) {
                         imm: mask_val,
                     }]
                 } else {
-                    let mask_vreg = func.vregs.alloc();
-                    while func.spill_descs.len() <= mask_vreg.0 as usize {
-                        func.spill_descs.push(SpillDesc::remat(mask_val));
-                    }
+                    let Some(mask_vreg) = try_alloc_helper(
+                        &mut func.vregs,
+                        &mut func.spill_descs,
+                        SpillDesc::remat(mask_val),
+                    ) else {
+                        continue;
+                    };
                     vec![
                         MInst::LoadImm {
                             dst: mask_vreg,
@@ -944,10 +893,13 @@ pub(super) fn fold_extract_chain_to_pext(func: &mut MFunction) {
                     ]
                 }
             } else {
-                let mask_vreg = func.vregs.alloc();
-                while func.spill_descs.len() <= mask_vreg.0 as usize {
-                    func.spill_descs.push(SpillDesc::remat(mask_val));
-                }
+                let Some(mask_vreg) = try_alloc_helper(
+                    &mut func.vregs,
+                    &mut func.spill_descs,
+                    SpillDesc::remat(mask_val),
+                ) else {
+                    continue;
+                };
                 vec![
                     MInst::LoadImm {
                         dst: mask_vreg,
