@@ -5,7 +5,7 @@
 //! This recovers a guard at the loop's incoming edge from the SSA recurrence.
 
 use super::shared::{def_reg, next_register_id, sir_value_to_u64};
-use super::sir_analysis::instruction_uses;
+use super::sir_analysis::{instruction_uses, proven_clear_registers};
 use crate::ir::*;
 use crate::{HashMap, HashSet};
 
@@ -57,9 +57,12 @@ pub(super) fn run(eu: &mut ExecutionUnit<RegionedAbsoluteAddr>) -> usize {
                 .or_insert(Some(block.id));
         });
     }
+    // This subpass only runs in two-state mode. Caller values and wide
+    // loads can still carry X/Z, including through loop parameters.
+    let clear = proven_clear_registers(eu, &crate::PassOptions::default());
     let mut applied = 0;
     for id in ids {
-        let Some(plan) = plan(eu, id, &users, &constants) else {
+        let Some(plan) = plan(eu, id, &users, &constants, clear.as_ref()) else {
             continue;
         };
         let mut active = plan.guards[0];
@@ -127,6 +130,7 @@ fn plan(
     id: BlockId,
     users: &HashMap<RegisterId, Option<BlockId>>,
     constants: &HashMap<RegisterId, u64>,
+    clear: Option<&HashSet<RegisterId>>,
 ) -> Option<Plan> {
     let block = &eu.blocks[&id];
     if id == eu.entry_block_id || block.instructions.len() < 16 {
@@ -206,6 +210,21 @@ fn plan(
     let [(preheader, initial)] = incoming.as_slice() else {
         return None;
     };
+    // Increment/decrement visits zero from any *known* initial value.
+    // With a masked seed it can instead produce X indefinitely. Likewise,
+    // 0 << X is X, so the packed recurrence needs a known shift amount.
+    // The loop counter and its unit-stride successor are known by induction.
+    if let Some(clear) = clear
+        && (!clear.contains(initial.get(counter_index)?)
+            || block.instructions.iter().any(|inst| {
+                matches!(
+                    inst, SIRInstruction::Binary(_, _, BinaryOp::Shl, amount)
+                        if amount != previous && amount != counter && !clear.contains(amount)
+                )
+            }))
+    {
+        return None;
+    }
     let mut guards = Vec::new();
     let mut skipped = Vec::new();
     for output in &false_block.1 {
@@ -232,6 +251,10 @@ fn plan(
             return None;
         }
         if let Some(guard) = guard {
+            // A false payload alone cannot rule out a masked Mux merge.
+            if clear.is_some_and(|clear| !clear.contains(&guard)) {
+                return None;
+            }
             guards.push(guard);
         }
         skipped.push(*initial.get(index)?);
