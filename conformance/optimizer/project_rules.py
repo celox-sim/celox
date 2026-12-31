@@ -165,7 +165,8 @@ def _guards(dataflow):
     size, minimum, collision, nonempty = _one(
         r"if register_map\.get\(dst\)\.is_none_or\(\|ty\| ty\.width\(\) != 1 \|\| ty\.is_signed\(\)\)"
         r"\{ continue; \} .*? && bits\.len\(\) " + comparison + r" (\d+) && let Some\(src\) = source"
-        r".*? mask \^= bit; \} if four_state && mask\.count_ones\(\) "
+        r".*? mask \^= bit; \} let may_have_mask = known_two_state\.is_some_and\("
+        r"\|known\| !known\.contains\(&src\)\); if may_have_mask && mask\.count_ones\(\) "
         + comparison
         + r" bits\.len\(\) as u64 \{ continue; \} if mask "
         + comparison
@@ -196,14 +197,14 @@ theorem extract_guard (a : Extract.Shape) (limit : Nat) (fits : a.n ≤ limit)
   simp only [extractRule, Extract.canExtract, decide_eq_true_eq]
   cases four <;> cases written <;> simp <;> omega
 
-def parityRule (four : Bool) (count weight : Nat) : Bool :=
-  decide (count {op(size)} {minimum} ∧ ¬(four = true ∧ weight {op(collision)} count) ∧
+def parityRule (mayMask : Bool) (count weight : Nat) : Bool :=
+  decide (count {op(size)} {minimum} ∧ ¬(mayMask = true ∧ weight {op(collision)} count) ∧
       weight {op(nonempty)} 0)
 
-theorem parity_guard (four : Bool) (count weight : Nat) :
-    parityRule four count weight = Sir.canFold four count weight := by
+theorem parity_guard (mayMask : Bool) (count weight : Nat) :
+    parityRule mayMask count weight = Sir.canFold mayMask count weight := by
   apply Bool.eq_iff_iff.mpr
-  cases four <;> simp [parityRule, Sir.canFold] <;> omega
+  cases mayMask <;> simp [parityRule, Sir.canFold] <;> omega
 
 #print axioms extract_guard
 #print axioms parity_guard

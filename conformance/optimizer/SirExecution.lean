@@ -86,7 +86,7 @@ def execute (four : Bool) (signed : Nat → Bool) (i : Instruction width) (s : F
     List RuntimeEvent × Frame width :=
   match i with
   | .localOp op =>
-    let (es, t) := step signed id (extraStep four id) op s
+    let (es, t) := step signed id (extraStep id) op s
     (es.getD [], t)
   | .normalizeConditional dst cond =>
     let raw := s.regs dst
