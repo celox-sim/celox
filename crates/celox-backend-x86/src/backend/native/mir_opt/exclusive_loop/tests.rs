@@ -293,3 +293,28 @@ fn exclusive_dispatch_preserves_shared_results_and_rejects_unsafe_trees() {
         }
     }
 }
+
+#[test]
+fn exclusive_loop_checks_all_temporaries_before_editing() {
+    let original = fixture(true, 0);
+    let headers = [BlockId(1)].into_iter().collect();
+    let uses = count_uses(&original);
+    for zeros in [vec![0; 80], known_bits::known_zeros(&original)] {
+        let mut success = original.clone();
+        apply(&mut success, &headers, &zeros, &uses);
+        success.verify();
+        let required = success.vregs.count() - original.vregs.count();
+        assert_eq!(required, if zeros[6] == 0 { 5 } else { 1 });
+        let mut exact = original.clone();
+        exact.vregs.set_next_for_test(u32::MAX - required);
+        apply(&mut exact, &headers, &zeros, &uses);
+        assert_eq!(exact.vregs.count(), u32::MAX);
+        for free in 0..required {
+            let mut function = original.clone();
+            function.vregs.set_next_for_test(u32::MAX - free);
+            let before = format!("{function:?}");
+            apply(&mut function, &headers, &zeros, &uses);
+            assert_eq!(format!("{function:?}"), before);
+        }
+    }
+}
