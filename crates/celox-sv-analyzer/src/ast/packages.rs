@@ -345,6 +345,76 @@ impl Design {
         }
         Ok(())
     }
+
+    /// Whether distributing `actual` across an instance array of `count`
+    /// elements yields an element type equivalent to `formal`
+    /// (IEEE 1800-2023 7.4.1, 23.3.2.3, 23.3.3.5).
+    pub fn check_implicit_array_port_type_equivalent(
+        &self,
+        actual: &crate::ir::Type,
+        formal: &crate::ir::Type,
+        count: usize,
+    ) -> bool {
+        match (actual.semantic_type(), formal.semantic_type()) {
+            (Some(actual_id), Some(formal_id)) => self
+                .types
+                .distributed_element_equivalent(actual_id, formal_id, count),
+            (None, None) => {
+                let same_kind = actual.kind() == formal.kind()
+                    && actual.class() == formal.class()
+                    && actual.is_chandle() == formal.is_chandle()
+                    && actual.tagged_identity() == formal.tagged_identity();
+                if !same_kind {
+                    return false;
+                }
+                let actual_dims = actual.unpacked_ranges();
+                let formal_dims = formal.unpacked_ranges();
+                if actual_dims.len() == formal_dims.len() + 1 {
+                    return unpacked_range_len(&actual_dims[0]) == Some(count as u128)
+                        && actual_dims[1..].iter().zip(formal_dims).all(|(a, b)| {
+                            unpacked_range_len(a).is_some()
+                                && unpacked_range_len(a) == unpacked_range_len(b)
+                        })
+                        && actual.is_signed() == formal.is_signed()
+                        && actual.signed_element_depth() == formal.signed_element_depth()
+                        && actual.packed_bounds() == formal.packed_bounds()
+                        && match (actual.resolved_width(), formal.resolved_width()) {
+                            (Some(a), Some(f)) => f.checked_mul(count) == Some(a),
+                            (None, None) => true,
+                            _ => false,
+                        };
+                }
+                if actual_dims.is_empty() && formal_dims.is_empty() {
+                    let widths_match = actual.resolved_width().is_some()
+                        && formal.resolved_width().and_then(|w| w.checked_mul(count))
+                            == actual.resolved_width();
+                    if !widths_match {
+                        return false;
+                    }
+                    let mut peeled = 0usize;
+                    let mut product = 1u128;
+                    if let Some(bounds) = actual.packed_bounds() {
+                        for &(left, right) in bounds {
+                            let Some(next) = product.checked_mul(left.abs_diff(right) + 1) else {
+                                break;
+                            };
+                            product = next;
+                            peeled += 1;
+                            if product >= count as u128 {
+                                break;
+                            }
+                        }
+                    }
+                    let peels_dims = (product == count as u128 && peeled > 0).then_some(peeled);
+                    let element_signed =
+                        peels_dims.is_some() && actual.signed_element_depth() == peels_dims;
+                    return element_signed == formal.is_signed();
+                }
+                false
+            }
+            (Some(_), None) | (None, Some(_)) => false,
+        }
+    }
 }
 
 fn container_queue_bounds_match(actual: &ContainerType, formal: &ContainerType) -> bool {

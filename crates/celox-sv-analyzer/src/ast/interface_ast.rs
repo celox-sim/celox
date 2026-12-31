@@ -137,6 +137,7 @@ fn analyze_body(
             unresolved_net: false,
             net_resolution: NetResolution::Wire,
             net_drive: NetDrive::None,
+            net_kind: NetKind::Wire,
             package_variable: None,
             hierarchical: signal.paths.first().cloned(),
             shared_process_control: false,
@@ -554,7 +555,8 @@ fn signature_from(
                 )
                 .with_clocking_input(port.clocking_input)
                 .with_unresolved_net(port.unresolved_net)
-                .with_net_resolution(port.net_resolution));
+                .with_net_resolution(port.net_resolution)
+                .with_net_kind(port.net_kind));
             }
             let signal = declarations
                 .iter()
@@ -568,7 +570,8 @@ fn signature_from(
             )
             .with_clocking_input(signal.clocking_input)
             .with_unresolved_net(signal.unresolved_net)
-            .with_net_resolution(signal.net_resolution))
+            .with_net_resolution(signal.net_resolution)
+            .with_net_kind(signal.net_kind))
         })
         .collect::<Converted<_>>()?;
     module

@@ -302,6 +302,7 @@ impl Source {
                                     unresolved_net: false,
                                     net_resolution: NetResolution::Wire,
                                     net_drive: NetDrive::None,
+                                    net_kind: NetKind::Wire,
                                     package_variable: None,
                                     hierarchical: Some(format!(
                                         "{handle}.{}",
@@ -338,6 +339,7 @@ impl Source {
                             unresolved_net: false,
                             net_resolution: NetResolution::Wire,
                             net_drive: NetDrive::None,
+                            net_kind: NetKind::Wire,
                             package_variable: None,
                             hierarchical: signal.paths.first().cloned(),
                             shared_process_control: false,

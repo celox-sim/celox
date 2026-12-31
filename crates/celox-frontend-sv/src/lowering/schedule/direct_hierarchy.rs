@@ -898,6 +898,16 @@ impl Hierarchy<'_> {
                         check_aggregate_port_connections(module, source, &connections, design)
                             .ok()?;
                     }
+                    if connections.iter().any(|c| c.implicit) {
+                        check_implicit_port_connections(
+                            module,
+                            source,
+                            &connections,
+                            instance.array_element.map(|(_, count)| count),
+                            design,
+                        )
+                        .ok()?;
+                    }
                     let child = self.instance(
                         &key,
                         depth + 1,
@@ -1259,7 +1269,7 @@ pub(super) fn connect(
             }
         }
         let Some(expr) = &conn.actual_expr else {
-            // Explicitly open inputs use the same default as omitted inputs.
+            // Explicitly open inputs stay unconnected (defaults apply only when omitted).
             continue;
         };
         // Whole unpacked arrays need equal element counts in each
@@ -1441,7 +1451,9 @@ pub(super) fn connect(
     }
     std::mem::swap(&mut ctx.sites, &mut parent.sites);
     // Declaration binding has already evaluated each default with the
-    // child's parameter overrides. Undriven inputs without defaults see Z.
+    // child's parameter overrides. Omitted inputs with defaults take their
+    // default; explicitly empty or default-less inputs use variable type
+    // defaults (23.3.3.2), `unconnected_drive` pull (22.9), or Z for nets.
     for (index, port) in child.variables[..first_child].iter().enumerate() {
         if !matches!(
             port.var_kind,
@@ -1450,7 +1462,8 @@ pub(super) fn connect(
             continue;
         }
         let formal_name = port_formal(&port.path)?;
-        if ports.get(formal_name.as_ref())?.1 == Some(true) {
+        let conn_state = ports.get(formal_name.as_ref())?.1;
+        if conn_state == Some(true) {
             continue;
         }
         if port.var_kind == VariableKind::Ref {
@@ -1465,7 +1478,8 @@ pub(super) fn connect(
                 continue;
             }
         }
-        let has_default = match source {
+        let omitted = conn_state.is_none();
+        let formal = match source {
             Some(source) => {
                 let Some(formal) = source
                     .ports()
@@ -1474,7 +1488,7 @@ pub(super) fn connect(
                 else {
                     continue;
                 };
-                formal.default().is_some()
+                Some(formal)
             }
             None => {
                 // Veryl interface-capture expansion retains a modport handle
@@ -1487,9 +1501,11 @@ pub(super) fn connect(
                 {
                     continue;
                 }
-                false
+                None
             }
         };
+        let has_default = omitted && formal.is_some_and(|p| p.default().is_some());
+        let is_net = formal.is_none_or(|p| p.is_net());
         let (value, mask) = if has_default {
             let init = child.initial.iter().find(|init| init.address == index)?;
             let InitialStateData::Packed { value, mask, .. } = &init.data else {
@@ -1497,7 +1513,46 @@ pub(super) fn connect(
             };
             (value.clone(), mask.clone())
         } else {
-            (BigUint::default(), (BigUint::from(1u8) << port.width) - 1u8)
+            // An explicitly empty connection overrides any port default that
+            // declaration lowering seeded into `child.initial` (23.2.2.4).
+            if formal.is_some_and(|p| p.default().is_some()) {
+                child.initial.retain(|init| init.address != index);
+            }
+            if !is_net {
+                if formal.is_some_and(|p| p.default().is_none())
+                    && let Some(init) = child.initial.iter().find(|init| init.address == index)
+                    && let InitialStateData::Packed { value, mask, .. } = &init.data
+                {
+                    if ctx.four_state {
+                        (value.clone(), mask.clone())
+                    } else {
+                        (value ^ (value & mask), BigUint::default())
+                    }
+                } else if ctx.four_state && port.is_4state {
+                    let mask = (BigUint::from(1u8) << port.width) - 1u8;
+                    (mask.clone(), mask)
+                } else {
+                    (BigUint::default(), BigUint::default())
+                }
+            } else {
+                let drive = if port.var_kind == VariableKind::Input {
+                    source.map_or(
+                        sv::ir::UnconnectedDrive::None,
+                        sv::ir::Module::unconnected_drive,
+                    )
+                } else {
+                    sv::ir::UnconnectedDrive::None
+                };
+                match drive {
+                    sv::ir::UnconnectedDrive::Pull0 => (BigUint::default(), BigUint::default()),
+                    sv::ir::UnconnectedDrive::Pull1 => {
+                        ((BigUint::from(1u8) << port.width) - 1u8, BigUint::default())
+                    }
+                    sv::ir::UnconnectedDrive::None => {
+                        (BigUint::default(), (BigUint::from(1u8) << port.width) - 1u8)
+                    }
+                }
+            }
         };
         parent.comb.push(Stmt::Assign(
             base + index,

@@ -47,23 +47,27 @@ pub(super) fn connections(
     }
     let mut lowered = Vec::new();
     if ordered {
-        if native
+        let all_empty = native
             .connections
             .iter()
-            .all(|connection| matches!(connection.kind, InstanceConnectionKind::Ordered(None)))
-        {
-            return Ok(lowered);
-        }
-        let ports = interface
-            .map(|interface| interface.ports.as_slice())
-            .ok_or_else(|| unsupported("ordered port connection"))?;
+            .all(|connection| matches!(connection.kind, InstanceConnectionKind::Ordered(None)));
+        let ports = match interface {
+            Some(interface) if !all_empty || !interface.ports.is_empty() => {
+                interface.ports.as_slice()
+            }
+            Some(_) => return Ok(lowered),
+            None if all_empty => return Ok(lowered),
+            None => return Err(unsupported("ordered port connection")),
+        };
         for (position, connection) in native.connections.iter().enumerate() {
             let InstanceConnectionKind::Ordered(value) = connection.kind else {
                 unreachable!()
             };
-            let formal = ports
-                .get(position)
-                .ok_or_else(|| unsupported("ordered port connection"))?;
+            let formal = match ports.get(position) {
+                Some(formal) => formal,
+                None if all_empty => continue,
+                None => return Err(unsupported("ordered port connection")),
+            };
             if let Some(connections) = binding.and_then(|binding| binding.connections.get(formal)) {
                 lowered.extend(connections.iter().cloned());
                 continue;
@@ -76,6 +80,8 @@ pub(super) fn connections(
                     session,
                     dimensions,
                 ))?);
+            } else {
+                lowered.push(PortConnection::new(formal.clone(), formal.clone(), None));
             }
         }
     } else {
@@ -188,6 +194,7 @@ fn implicit_connection(
         .and_then(|shape| shape.type_id(&mut session.types, &tree.functions, &dims.const_env))
         .and_then(|ty| record_array_actual(&session.types, ty));
     let mut connection = PortConnection::new(name.clone(), name.clone(), Some(Expr::Ident(name)));
+    connection.implicit = true;
     connection.union_actual = ty.map(crate::ir::UnionPortType);
     connection.record_array = record_array;
     connection

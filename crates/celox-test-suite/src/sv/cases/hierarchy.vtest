@@ -21,7 +21,7 @@
   (top Top)
   (modify (set a 0))
   (assert_eq omitted 0x96)
-  (assert_eq open 0xa5)
+  (assert_eq open 0)
   (assert_eq connected 0)
   (assert_eq positional 0xa5)
   (assert_eq fill 0xff)

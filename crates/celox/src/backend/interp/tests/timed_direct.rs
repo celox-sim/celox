@@ -1297,7 +1297,9 @@ fn direct_port_patterns_keep_real_payloads_and_use_child_defaults() {
         endmodule",
     );
     sim.run_until(0).unwrap();
-    assert_eq!(sim.get(sim.signal("result")), 0xb7u8.into());
+    // `a` omits `delta` and takes child default V=3 (4+3=7); `b` explicitly
+    // leaves `.delta()` unconnected (0 for `int`, 5+0=5) per IEEE 1800-2023 23.2.2.4.
+    assert_eq!(sim.get(sim.signal("result")), 0x57u8.into());
 }
 
 #[test]

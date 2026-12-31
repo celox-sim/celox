@@ -628,6 +628,7 @@ impl ScopeElaboration<'_> {
         Module {
             name: self.name,
             program: self.program,
+            unconnected_drive: self.unconnected_drive,
             enum_literals: self.enum_literals,
             generated_parameters: self.generated_parameters,
             interface_scope_names,
