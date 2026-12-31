@@ -56,8 +56,8 @@ use selector::branchify_selector_guarded_predicates;
 
 use super::pass_manager::ExecutionUnitPass;
 use super::placement_analysis::{PlacementAnalysis, ValueId, ValueOrigin, ValueSafety, ValueUse};
-use super::shared::{def_reg, normalize_branch_condition};
-use super::sir_analysis::known_two_state_registers_for_options;
+use super::shared::{def_reg, normalize_branch_condition, same_width};
+use super::sir_analysis::proven_clear_registers;
 use crate::PassOptions;
 use crate::ir::analysis::{visit_instruction_uses, visit_terminator_uses};
 use crate::ir::cfg::{SirCfg, SirDominance};
@@ -155,7 +155,7 @@ struct PathFacts {
     entry_facts: Vec<Vec<(u32, bool)>>,
     block_indices: HashMap<BlockId, usize>,
     terminators: Vec<PrecomputedTerminator>,
-    filtered_conditions: bool,
+    definitions: HashMap<RegisterId, BlockId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -478,7 +478,7 @@ fn run_branchify_mux(
             panic!("during branchify_mux {stage}: {error}");
         }
     };
-    let known_two_state = known_two_state_registers_for_options(eu, options);
+    let known_two_state = proven_clear_registers(eu, options);
     let allowed = known_two_state.as_ref();
     // First consume Muxes whose arms are already guarded by an existing
     // branch.  This is the CFG case the old block-local pass missed: no
@@ -495,7 +495,26 @@ fn run_branchify_mux(
     let stats = diagnostics.branchify_stats;
     let stats_start = stats.then(crate::timing::now);
     let trace_reg = diagnostics.branchify_trace_reg.map(RegisterId);
-    let mut next_block_id = eu.blocks.keys().map(|id| id.0).max().unwrap_or(0) + 1;
+    // Each consumed mux introduces at most four blocks, including the
+    // optional short-circuit guard. Selector arms use two blocks per
+    // original predicate. No rewrite creates new muxes or selector tests.
+    // Keep IDs above the old watermark even for sparsely numbered input.
+    let Some(mut next_block_id) = eu
+        .blocks
+        .keys()
+        .map(|id| id.0)
+        .max()
+        .unwrap_or(0)
+        .checked_add(1)
+    else {
+        return;
+    };
+    let budget = eu.blocks.values().try_fold(next_block_id, |next, block| {
+        next.checked_add(block.instructions.len().checked_mul(4)?)
+    });
+    if budget.is_none() {
+        return;
+    }
     let mut reg_counter = eu.register_map.keys().map(|reg| reg.0).max().unwrap_or(0);
     let mut applied = 0usize;
     let mut cross_priority_applied = 0usize;
@@ -731,7 +750,7 @@ fn run_branchify_mux(
     // and apply the non-overlapping whole-unit plan atomically.  Running
     // here preserves every existing CFG/block-number decision and appends
     // only complete regions which the leaf transforms could not consume.
-    let known_two_state = known_two_state_registers_for_options(eu, options);
+    let known_two_state = proven_clear_registers(eu, options);
     let allowed = known_two_state.as_ref();
     let mut placement = enable_whole_function_rewrites
         .then(|| PlacementAnalysis::analyze(eu).ok())
@@ -774,7 +793,9 @@ fn run_branchify_mux(
     // only the selected payload DAG executes.  Planning is whole-EU and
     // each source block is rewritten once; newly added decision blocks do
     // not trigger a repeated global scan.
-    if enable_whole_function_rewrites && !options.four_state {
+    // This rewrite peels control casts inside an entire selector tree.
+    // Require a mask-free unit even when running in two-state mode.
+    if enable_whole_function_rewrites && allowed.is_none() {
         applied += branchify_selector_guarded_predicates(eu, &mut next_block_id, &mut reg_counter);
     }
     verify_stage(eu, "selector predicates");
@@ -941,10 +962,13 @@ impl CfgAnalysis {
     }
 
     fn incoming_edges(&self, target: BlockId) -> Option<&[(BlockId, Option<bool>)]> {
-        self.graph
-            .block_index(target)
-            .and_then(|block| self.incoming_edges.get(block))
-            .map(Vec::as_slice)
+        let edges = self.incoming_edges.get(self.graph.block_index(target)?)?;
+        // A backedge carries values from the previous iteration. It cannot
+        // witness a condition or arm redefined on entering this join.
+        edges
+            .iter()
+            .all(|(pred, _)| !self.graph.dominates(target, *pred))
+            .then_some(edges.as_slice())
     }
 }
 
@@ -963,6 +987,7 @@ impl PathFacts {
             block_indices.insert(block_id, idx);
         }
 
+        let definitions = all_def_blocks(eu);
         let mut interner = FactInterner::default();
         let mut terminators = Vec::with_capacity(block_count);
         for &block_id in &graph.block_ids {
@@ -1024,6 +1049,11 @@ impl PathFacts {
                         for &(key, value) in added_slice {
                             path_facts::insert_sorted(&mut scratch, key, value);
                         }
+                        // Entry rebinds block arguments and the block will execute
+                        // its definitions again. Drop their old values before
+                        // propagating the intersection to any successor.
+                        scratch
+                            .retain(|&(key, _)| interner.get(key).survives(target, &definitions));
                     } else {
                         scratch.retain(|&(key, value)| {
                             path_facts::lookup_edge_fact(pred_facts, added_slice, key)
@@ -1053,7 +1083,7 @@ impl PathFacts {
             entry_facts,
             block_indices,
             terminators,
-            filtered_conditions: allowed_conditions.is_some(),
+            definitions,
         }
     }
 
@@ -1069,46 +1099,22 @@ impl PathFacts {
     ) -> Option<bool> {
         let &pred_idx = self.block_indices.get(&predecessor)?;
         let pred_facts = &self.entry_facts[pred_idx];
-        if self.filtered_conditions == allowed_conditions.is_some() {
-            let (added_len, added) =
-                path_facts::edge_added_facts(&self.terminators[pred_idx], target, edge_truth)?;
-            let added_slice = &added[..added_len];
-            if path_facts::edge_has_contradiction(pred_facts, added_slice) {
-                return None;
-            }
-            path_facts::known_condition_truth_compact(
-                eu,
-                def_locations,
-                &self.interner,
-                pred_facts,
-                added_slice,
-                condition,
-                allowed_conditions,
-            )
-        } else {
-            // Fallback when the query uses a different allowed_conditions
-            // filter than the precomputed terminators.
-            let mut facts: HashMap<PathFactKey, bool> = pred_facts
-                .iter()
-                .map(|&(id, value)| (self.interner.get(id).clone(), value))
-                .collect();
-            let edge = path_facts::facts_on_edge_map(
-                eu,
-                def_locations,
-                predecessor,
-                target,
-                edge_truth,
-                &mut facts,
-                allowed_conditions,
-            )?;
-            path_facts::known_condition_truth_map(
-                eu,
-                def_locations,
-                edge,
-                condition,
-                allowed_conditions,
-            )
+        let (added_len, added) =
+            path_facts::edge_added_facts(&self.terminators[pred_idx], target, edge_truth)?;
+        let added_slice = &added[..added_len];
+        if path_facts::edge_has_contradiction(pred_facts, added_slice) {
+            return None;
         }
+        path_facts::known_condition_truth_compact(
+            eu,
+            def_locations,
+            &self.interner,
+            pred_facts,
+            added_slice,
+            condition,
+            allowed_conditions,
+            |key| key.survives(target, &self.definitions),
+        )
     }
 }
 

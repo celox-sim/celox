@@ -2,6 +2,26 @@
 
 use super::*;
 
+impl PathFactKey {
+    pub(super) fn survives(
+        &self,
+        target: BlockId,
+        definitions: &HashMap<RegisterId, BlockId>,
+    ) -> bool {
+        let stable = |r| definitions.get(r) != Some(&target);
+        match self {
+            Self::Register(r) => stable(r),
+            Self::Predicate(key) => {
+                stable(&key.lhs)
+                    && match &key.rhs {
+                        PredicateRhs::Register(r) => stable(r),
+                        PredicateRhs::Constant(..) => true,
+                    }
+            }
+        }
+    }
+}
+
 pub(super) fn resolve_boolean_alias(
     eu: &ExecutionUnit<RegionedAbsoluteAddr>,
     locations: &HashMap<RegisterId, (BlockId, usize)>,
@@ -15,11 +35,14 @@ pub(super) fn resolve_boolean_alias(
             break;
         };
         match &eu.blocks[&block_id].instructions[idx] {
-            SIRInstruction::Unary(_, crate::ir::UnaryOp::Ident, source) => {
+            SIRInstruction::Unary(_, crate::ir::UnaryOp::Ident, source)
+                if same_width(&eu.register_map, register, *source) =>
+            {
                 register = *source;
             }
             SIRInstruction::Unary(_, crate::ir::UnaryOp::ToTwoState, source)
-                if allowed_conditions.is_none_or(|allowed| allowed.contains(source)) =>
+                if same_width(&eu.register_map, register, *source)
+                    && allowed_conditions.is_none_or(|allowed| allowed.contains(source)) =>
             {
                 register = *source;
             }
@@ -42,6 +65,12 @@ pub(super) fn indexed_incoming_edges(
     let mut incoming = vec![Vec::new(); graph.block_ids.len()];
     for (target, predecessors) in graph.predecessors.iter().enumerate() {
         let target_id = graph.block_ids[target];
+        // Entry has an implicit caller edge. Switch edges cannot pass
+        // parameters. In either case discard all incoming facts so they
+        // cannot leak to a later jump, even through an empty block.
+        if target_id == eu.entry_block_id {
+            continue;
+        }
         for &predecessor in predecessors {
             let predecessor_id = graph.block_ids[predecessor];
             match &eu.blocks[&predecessor_id].terminator {
@@ -59,6 +88,10 @@ pub(super) fn indexed_incoming_edges(
                     if false_block.0 == target_id {
                         incoming[target].push((predecessor_id, Some(false)));
                     }
+                }
+                SIRTerminator::Switch { .. } => {
+                    incoming[target].clear();
+                    break;
                 }
                 _ => {}
             }
@@ -99,7 +132,7 @@ pub(super) enum PrecomputedTerminator {
     Branch {
         true_target: BlockId,
         false_target: BlockId,
-        reg: (u32, bool),
+        reg: Option<(u32, bool)>,
         pred: Option<(u32, bool)>,
     },
 }
@@ -121,9 +154,15 @@ pub(super) fn precompute_terminator(
             true_block,
             false_block,
         } => {
-            let (root, inverted) =
-                resolve_boolean_alias(eu, def_locations, *cond, allowed_conditions);
-            let reg_id = interner.intern(PathFactKey::Register(root));
+            // A branch on a masked payload adds no boolean fact. Both
+            // edges still participate in the incoming intersection.
+            let reg = allowed_conditions
+                .is_none_or(|allowed| allowed.contains(cond))
+                .then(|| {
+                    let (root, inverted) =
+                        resolve_boolean_alias(eu, def_locations, *cond, allowed_conditions);
+                    (interner.intern(PathFactKey::Register(root)), inverted)
+                });
             let pred = if allowed_conditions.is_none() {
                 predicate_key(eu, def_locations, *cond).map(|(predicate, pred_inverted)| {
                     (
@@ -137,7 +176,7 @@ pub(super) fn precompute_terminator(
             PrecomputedTerminator::Branch {
                 true_target: true_block.0,
                 false_target: false_block.0,
-                reg: (reg_id, inverted),
+                reg,
                 pred,
             }
         }
@@ -159,12 +198,15 @@ pub(super) fn edge_added_facts(
             PrecomputedTerminator::Branch {
                 true_target,
                 false_target,
-                reg: (reg_id, reg_inverted),
+                reg,
                 pred,
             },
             Some(truth),
         ) if (truth && *true_target == target) || (!truth && *false_target == target) => {
-            let mut out = [(*reg_id, truth ^ *reg_inverted), (0, false)];
+            let Some((reg_id, reg_inverted)) = *reg else {
+                return Some((0, [(0, false); 2]));
+            };
+            let mut out = [(reg_id, truth ^ reg_inverted), (0, false)];
             let len = if let Some((pred_id, pred_inverted)) = *pred {
                 out[1] = (pred_id, truth ^ pred_inverted);
                 2
@@ -222,9 +264,11 @@ pub(super) fn known_condition_truth_compact(
     added: &[(u32, bool)],
     condition: RegisterId,
     allowed_conditions: Option<&HashSet<RegisterId>>,
+    survives: impl Fn(&PathFactKey) -> bool,
 ) -> Option<bool> {
     let (root, inverted) = resolve_boolean_alias(eu, def_locations, condition, allowed_conditions);
-    if let Some(id) = interner.lookup(&PathFactKey::Register(root))
+    if survives(&PathFactKey::Register(root))
+        && let Some(id) = interner.lookup(&PathFactKey::Register(root))
         && let Some(value) = lookup_edge_fact(facts, added, id)
     {
         return Some(value ^ inverted);
@@ -233,7 +277,7 @@ pub(super) fn known_condition_truth_compact(
         return None;
     }
     let (predicate, predicate_inverted) = predicate_key(eu, def_locations, condition)?;
-    let value = known_predicate_truth_compact(interner, facts, added, &predicate)?;
+    let value = known_predicate_truth_compact(interner, facts, added, &predicate, survives)?;
     Some(value ^ predicate_inverted)
 }
 
@@ -242,8 +286,10 @@ fn known_predicate_truth_compact(
     facts: &[(u32, bool)],
     added: &[(u32, bool)],
     query: &PredicateKey,
+    survives: impl Fn(&PathFactKey) -> bool,
 ) -> Option<bool> {
     if let Some(id) = interner.lookup(&PathFactKey::Predicate(query.clone()))
+        && survives(interner.get(id))
         && let Some(value) = lookup_edge_fact(facts, added, id)
     {
         return Some(value);
@@ -252,106 +298,7 @@ fn known_predicate_truth_compact(
         let PathFactKey::Predicate(fact) = interner.get(id) else {
             continue;
         };
-        if fact.lhs != query.lhs {
-            continue;
-        }
-        if fact.kind == query.kind
-            && fact.kind == PredicateKind::Equal
-            && different_constants(&fact.rhs, &query.rhs)
-            && value
-        {
-            return Some(false);
-        }
-        if fact.rhs == query.rhs && fact.kind != query.kind && value {
-            return Some(false);
-        }
-        if fact.rhs == query.rhs && fact.kind != query.kind && !value {
-            return Some(true);
-        }
-    }
-    None
-}
-
-pub(super) fn facts_on_edge_map<'a>(
-    eu: &ExecutionUnit<RegionedAbsoluteAddr>,
-    def_locations: &HashMap<RegisterId, (BlockId, usize)>,
-    predecessor: BlockId,
-    target: BlockId,
-    edge_truth: Option<bool>,
-    result: &'a mut HashMap<PathFactKey, bool>,
-    allowed_conditions: Option<&HashSet<RegisterId>>,
-) -> Option<&'a HashMap<PathFactKey, bool>> {
-    let block = eu.blocks.get(&predecessor)?;
-    match (&block.terminator, edge_truth) {
-        (SIRTerminator::Jump(destination, _), None) if *destination == target => {}
-        (
-            SIRTerminator::Branch {
-                cond,
-                true_block,
-                false_block,
-            },
-            Some(truth),
-        ) if (truth && true_block.0 == target) || (!truth && false_block.0 == target) => {
-            let (root, inverted) =
-                resolve_boolean_alias(eu, def_locations, *cond, allowed_conditions);
-            let root_truth = truth ^ inverted;
-            let register_key = PathFactKey::Register(root);
-            if result
-                .get(&register_key)
-                .is_some_and(|known| *known != root_truth)
-            {
-                return None;
-            }
-            result.insert(register_key, root_truth);
-            if allowed_conditions.is_none()
-                && let Some((predicate, predicate_inverted)) =
-                    predicate_key(eu, def_locations, *cond)
-            {
-                let predicate_truth = truth ^ predicate_inverted;
-                let key = PathFactKey::Predicate(predicate);
-                if result
-                    .get(&key)
-                    .is_some_and(|known| *known != predicate_truth)
-                {
-                    return None;
-                }
-                result.insert(key, predicate_truth);
-            }
-        }
-        _ => return None,
-    }
-    Some(result)
-}
-
-pub(super) fn known_condition_truth_map(
-    eu: &ExecutionUnit<RegionedAbsoluteAddr>,
-    def_locations: &HashMap<RegisterId, (BlockId, usize)>,
-    facts: &HashMap<PathFactKey, bool>,
-    condition: RegisterId,
-    allowed_conditions: Option<&HashSet<RegisterId>>,
-) -> Option<bool> {
-    let (root, inverted) = resolve_boolean_alias(eu, def_locations, condition, allowed_conditions);
-    if let Some(value) = facts.get(&PathFactKey::Register(root)) {
-        return Some(*value ^ inverted);
-    }
-    if allowed_conditions.is_some() {
-        return None;
-    }
-    let (predicate, predicate_inverted) = predicate_key(eu, def_locations, condition)?;
-    let value = known_predicate_truth(facts, &predicate)?;
-    Some(value ^ predicate_inverted)
-}
-
-fn known_predicate_truth(facts: &HashMap<PathFactKey, bool>, query: &PredicateKey) -> Option<bool> {
-    if let Some(value) = facts.get(&PathFactKey::Predicate(query.clone())) {
-        return Some(*value);
-    }
-    let same_lhs = |key: &PredicateKey| key.lhs == query.lhs;
-    for (fact, &value) in facts {
-        let PathFactKey::Predicate(fact) = fact else {
-            continue;
-        };
-        if !same_lhs(fact) {
+        if fact.lhs != query.lhs || !survives(interner.get(id)) {
             continue;
         }
         if fact.kind == query.kind
@@ -403,7 +350,7 @@ pub(super) fn predicate_key(
                 _,
                 crate::ir::UnaryOp::Ident | crate::ir::UnaryOp::ToTwoState,
                 source,
-            ) => register = *source,
+            ) if same_width(&eu.register_map, register, *source) => register = *source,
             SIRInstruction::Binary(_, lhs, op, rhs)
                 if matches!(
                     op,
@@ -413,6 +360,11 @@ pub(super) fn predicate_key(
                         | crate::ir::BinaryOp::NeWildcard
                 ) =>
             {
+                // A literal's payload alone does not describe the
+                // sign/zero extension of a narrower operand.
+                if !same_width(&eu.register_map, *lhs, *rhs) {
+                    return None;
+                }
                 let kind = match op {
                     crate::ir::BinaryOp::Eq | crate::ir::BinaryOp::EqWildcard => {
                         PredicateKind::Equal
@@ -451,7 +403,7 @@ fn canonical_identity_register(
                 _,
                 crate::ir::UnaryOp::Ident | crate::ir::UnaryOp::ToTwoState,
                 source,
-            ) => register = *source,
+            ) if same_width(&eu.register_map, register, *source) => register = *source,
             _ => break,
         }
     }
@@ -474,7 +426,7 @@ fn immediate_value(
                 _,
                 crate::ir::UnaryOp::Ident | crate::ir::UnaryOp::ToTwoState,
                 source,
-            ) => register = *source,
+            ) if same_width(&eu.register_map, register, *source) => register = *source,
             _ => return None,
         }
     }
