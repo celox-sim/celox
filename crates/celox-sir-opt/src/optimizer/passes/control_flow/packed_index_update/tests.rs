@@ -93,6 +93,18 @@ fn fixture(
     }
 }
 
+fn normalize_selector(eu: &mut ExecutionUnit<RegionedAbsoluteAddr>) {
+    let raw = RegisterId(31);
+    let selector = RegisterId(0);
+    eu.register_map
+        .insert(raw, eu.register_map[&selector].clone());
+    let entry = eu.blocks.get_mut(&eu.entry_block_id).unwrap();
+    entry.params[0] = raw;
+    entry
+        .instructions
+        .push(SIRInstruction::Unary(selector, UnaryOp::ToTwoState, raw));
+}
+
 fn execute(
     eu: &ExecutionUnit<RegionedAbsoluteAddr>,
     selector: u64,
@@ -100,7 +112,10 @@ fn execute(
     initial: &BigUint,
 ) -> Vec<BigUint> {
     let mut values = HashMap::from_iter([
-        (RegisterId(0), BigUint::from(selector)),
+        (
+            eu.blocks[&eu.entry_block_id].params[0],
+            BigUint::from(selector),
+        ),
         (RegisterId(1), payload.clone()),
         (RegisterId(2), initial.clone()),
     ]);
@@ -180,7 +195,8 @@ fn execute(
 #[test]
 fn updates_every_selector_and_preserves_bits_across_word_boundaries() {
     for (lanes, element_width, word_width) in [(8, 3, 32), (32, 6, 192)] {
-        let original = fixture(lanes, element_width, word_width);
+        let mut original = fixture(lanes, element_width, word_width);
+        normalize_selector(&mut original);
         original.verify();
         let mut rewritten = original.clone();
         assert_eq!(run(&mut rewritten), 1);
@@ -221,6 +237,7 @@ fn updates_every_selector_and_preserves_bits_across_word_boundaries() {
 #[test]
 fn keeps_shared_literals_available_after_removing_the_scan() {
     let mut original = fixture(8, 3, 32);
+    normalize_selector(&mut original);
     original.blocks.get_mut(&BlockId(2)).unwrap().instructions[0] = SIRInstruction::RuntimeEvent {
         site_id: 0,
         args: vec![RegisterId(30), RegisterId(11)],
@@ -326,9 +343,40 @@ fn rejects_incomplete_domains_effects_and_escaping_loop_values() {
         },
     );
     for mut eu in variants {
+        normalize_selector(&mut eu);
         eu.verify();
         let before = eu.clone();
         assert_eq!(run(&mut eu), 0);
         assert_eq!(eu, before);
     }
+}
+
+#[test]
+fn a_masked_selector_need_not_visit_any_lane() {
+    use crate::optimizer::passes::differential_tests::run_with_memory;
+    let mut eu = fixture(8, 3, 32);
+    let output = RegionedAbsoluteAddr {
+        region: 0,
+        instance_id: crate::ir::InstanceId(0),
+        var_id: celox_design::StateObjectId(0),
+    };
+    eu.blocks.get_mut(&BlockId(2)).unwrap().instructions[0] = SIRInstruction::Store(
+        output,
+        SIROffset::Static(0),
+        32,
+        RegisterId(30),
+        vec![],
+        vec![],
+    );
+    let args = [
+        SIRValue::new_four_state(1u8, 1u8),
+        SIRValue::new(5u8),
+        SIRValue::new(7u8),
+    ];
+    // Each Eq gives X and ToTwoState maps it to false. The accumulator
+    // must keep its initial value, including every known bit.
+    let expected = run_with_memory(&eu, &args, HashMap::default());
+    assert_eq!(expected[&output], args[2]);
+    run(&mut eu);
+    assert_eq!(run_with_memory(&eu, &args, HashMap::default()), expected);
 }
