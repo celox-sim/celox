@@ -138,6 +138,12 @@ pub(super) fn fold_contiguous_load_packs(func: &mut MFunction) {
                 if matches!(original, MInst::Or { .. })
                     && last_write.is_none_or(|write| write < summary.earliest_instruction)
                     && let Some((offset, size)) = summary.native_load()
+                    && single_address_range(
+                        func.frame_window,
+                        summary.base,
+                        i64::from(offset),
+                        i64::from(offset) + i64::from(size.bytes()),
+                    )
                 {
                     block.insts[instruction_index] = MInst::Load {
                         dst,
