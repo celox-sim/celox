@@ -140,7 +140,24 @@ impl FixtureBuilder {
         ));
     }
 
-    fn finish(self, params: Vec<RegisterId>) -> ExecutionUnit<RegionedAbsoluteAddr> {
+    fn finish(mut self, params: Vec<RegisterId>) -> ExecutionUnit<RegionedAbsoluteAddr> {
+        // Even Bit parameters can receive masked arguments. Make the
+        // two-state assumption used by the positive fixtures explicit.
+        let mut prefix = Vec::new();
+        for &param in &params {
+            let ty = self.register_map[&param].clone();
+            let clear = self.register(ty.width());
+            self.register_map.insert(clear, ty);
+            for row in &mut self.instructions {
+                row.for_each_use_mut(|r| {
+                    if *r == param {
+                        *r = clear
+                    }
+                });
+            }
+            prefix.push(SIRInstruction::Unary(clear, UnaryOp::ToTwoState, param));
+        }
+        self.instructions.splice(0..0, prefix);
         let block = BasicBlock {
             id: BlockId(0),
             params,
@@ -267,7 +284,7 @@ fn cross_block_case_fixture(
         .get_mut(&BlockId(0))
         .unwrap()
         .instructions
-        .split_off(split);
+        .split_off(split + 1);
     eu.blocks.get_mut(&BlockId(0)).unwrap().terminator =
         SIRTerminator::Jump(BlockId(1), Vec::new());
     eu.blocks.insert(
@@ -522,6 +539,46 @@ fn sparse_dead_seed_worklist_keeps_existing_dead_dags_and_live_uses() {
         .map(|value| evaluate(&eu, selector, value, output))
         .collect::<Vec<_>>();
     assert_eq!(actual, expected);
+}
+
+#[test]
+fn recognizes_a_deeply_shared_condition_once_per_node() {
+    let mut builder = FixtureBuilder::new();
+    let input = builder.register(4);
+    let first = builder.exact_condition(input, 11, BinaryOp::Eq);
+    let other = builder.exact_condition(input, 3, BinaryOp::Eq);
+    let mut condition = builder.binary(1, first, BinaryOp::Or, other);
+    let depth = 16384;
+    for _ in 0..depth {
+        condition = builder.binary(1, condition, BinaryOp::LogicOr, condition);
+    }
+    let eu = builder.finish(vec![input]);
+    eu.verify();
+    let sites = definition_sites(&eu);
+    let matched = match_exact_case_condition(&eu, &sites, condition).unwrap();
+    assert_eq!(matched.keys, [BigUint::from(3u8), BigUint::from(11u8)]);
+    let mut out = HashSet::default();
+    collect_exact_condition_dag_defs(&eu, &sites, condition, matched.selector, &mut out);
+    assert_eq!(out.len(), depth + 5);
+}
+
+#[test]
+fn masked_selector_preserves_mux_merging() {
+    let (mut eu, _, _) = expensive_duplicate_fixture();
+    let block = eu.blocks.get_mut(&eu.entry_block_id).unwrap();
+    let SIRInstruction::Unary(_, cast, _) = &mut block.instructions[0] else {
+        unreachable!()
+    };
+    assert_eq!(*cast, UnaryOp::ToTwoState);
+    *cast = UnaryOp::Ident;
+    let args = [SIRValue::new_four_state(1u8, 1u8)];
+    let execute = |eu: &_| {
+        crate::optimizer::passes::differential_tests::run_with_memory(eu, &args, HashMap::default())
+    };
+    let before = execute(&eu);
+    assert!(before.values().any(|v| !v.mask.is_zero()));
+    SparseCaseDispatchPass::default().run(&mut eu, &PassOptions::default());
+    assert_eq!(execute(&eu), before);
 }
 
 #[test]
@@ -917,7 +974,9 @@ fn rejects_width_changing_constant_casts() {
             .any(|instruction| matches!(
                 instruction,
                 SIRInstruction::Unary(dst, UnaryOp::Ident, src)
-                    if *dst == selector_cast && *src == selector_source
+                    if *dst == selector_cast && cast_selector.blocks[&BlockId(0)].instructions.iter().any(|row|
+                        matches!(row, SIRInstruction::Unary(clean, UnaryOp::ToTwoState, arg)
+                            if clean == src && *arg == selector_source))
             ))
     );
     assert_eq!(
@@ -1501,7 +1560,7 @@ fn evaluate(
                     };
                     values.insert(*dst, truncate_to_width(value, eu.register_map[dst].width()));
                 }
-                SIRInstruction::Unary(dst, UnaryOp::Ident, src) => {
+                SIRInstruction::Unary(dst, UnaryOp::Ident | UnaryOp::ToTwoState, src) => {
                     values.insert(*dst, values[src].clone());
                 }
                 SIRInstruction::Concat(dst, args) => {

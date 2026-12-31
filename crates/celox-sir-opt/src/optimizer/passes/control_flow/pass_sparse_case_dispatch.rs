@@ -1,10 +1,14 @@
 use super::pass_manager::ExecutionUnitPass;
 use super::shared::def_reg;
+use super::sir_analysis::proven_clear_registers;
 use crate::PassOptions;
 use crate::ir::cfg::SirCfg;
 use crate::ir::{
     AbsoluteAddr, BasicBlock, BinaryOp, BlockId, ExecutionUnit, RegionedAbsoluteAddr, RegisterId,
     RegisterType, SIRInstruction, SIROffset, SIRSwitchCase, SIRTerminator, STABLE_REGION, UnaryOp,
+};
+use crate::optimizer::passes::analysis::exact_value::{
+    evaluate as evaluate_key, truncate as truncate_to_width,
 };
 use crate::{HashMap, HashSet};
 use num_bigint::BigUint;
@@ -167,12 +171,21 @@ impl ExecutionUnitPass for SparseCaseDispatchPass {
             if plans.is_empty() {
                 break;
             }
+            // A raw argument can still carry X/Z in a two-state unit.
+            // The Mux merges both arms on X, whereas Switch selects one.
+            let clear = proven_clear_registers(eu, options);
             // Recognition proves capacity for each plan separately. Reserve
             // the complete batch before allocating any IDs.
             let mut block_limit = next_block;
             let mut register_limit = next_register;
             let mut batches = BTreeMap::<BlockId, Vec<SparseCasePlan>>::new();
             for plan in plans {
+                if clear
+                    .as_ref()
+                    .is_some_and(|known| !known.contains(&plan.selector))
+                {
+                    continue;
+                }
                 let decisions = if plan.direct_switch {
                     0
                 } else {
@@ -837,32 +850,27 @@ fn match_exact_case_condition(
     def_sites: &HashMap<RegisterId, DefSite>,
     cond: RegisterId,
 ) -> Option<ExactCaseCondition> {
-    match_exact_case_condition_inner(eu, def_sites, cond, &mut HashSet::default())
-}
-
-fn match_exact_case_condition_inner(
-    eu: &ExecutionUnit<RegionedAbsoluteAddr>,
-    def_sites: &HashMap<RegisterId, DefSite>,
-    cond: RegisterId,
-    active: &mut HashSet<RegisterId>,
-) -> Option<ExactCaseCondition> {
-    if !active.insert(cond) {
-        return None;
-    }
-    let result = match_exact_case_condition_inner_impl(eu, def_sites, cond, active);
-    active.remove(&cond);
-    result
-}
-
-fn match_exact_case_condition_inner_impl(
-    eu: &ExecutionUnit<RegionedAbsoluteAddr>,
-    def_sites: &HashMap<RegisterId, DefSite>,
-    cond: RegisterId,
-    active: &mut HashSet<RegisterId>,
-) -> Option<ExactCaseCondition> {
-    let mut cursor = cond;
-    let mut seen = HashSet::default();
-    while seen.insert(cursor) {
+    // Each reachable OR node contributes the union of its leaves. Visit
+    // shared subgraphs only once, without recursing on the Rust stack.
+    let mut pending = vec![(cond, false)];
+    let mut active = HashSet::default();
+    let mut done = HashSet::default();
+    let mut constants = HashMap::default();
+    let mut selector = None;
+    let mut keys = BTreeSet::new();
+    while let Some((cursor, finished)) = pending.pop() {
+        if finished {
+            active.remove(&cursor);
+            done.insert(cursor);
+            continue;
+        }
+        if done.contains(&cursor) {
+            continue;
+        }
+        if !active.insert(cursor) {
+            return None;
+        }
+        pending.push((cursor, true));
         let inst = instruction_defining(eu, def_sites, cursor)?;
         match inst {
             SIRInstruction::Unary(
@@ -879,49 +887,51 @@ fn match_exact_case_condition_inner_impl(
                 {
                     return None;
                 }
-                cursor = *inner;
+                pending.push((*inner, false));
             }
             SIRInstruction::Concat(dst, args) if !args.is_empty() => {
                 let (&low, high) = args.split_last()?;
                 if eu.register_map.get(dst)?.width() == 0
                     || eu.register_map.get(&low)?.width() != 1
                     || high.iter().any(|reg| {
-                        exact_constant(eu, def_sites, *reg).is_none_or(|value| !value.is_zero())
+                        exact_constant(eu, def_sites, &mut constants, *reg)
+                            .is_none_or(|value| !value.is_zero())
                     })
                 {
                     return None;
                 }
-                cursor = low;
+                pending.push((low, false));
             }
-            _ => break,
+            SIRInstruction::Binary(result, lhs, BinaryOp::LogicOr | BinaryOp::Or, rhs) => {
+                if eu.register_map.get(result)?.width() != 1
+                    || eu.register_map.get(lhs)?.width() != 1
+                    || eu.register_map.get(rhs)?.width() != 1
+                {
+                    return None;
+                }
+                pending.extend([(*rhs, false), (*lhs, false)]);
+            }
+            _ => {
+                let (input, key) = match_exact_case_leaf(eu, def_sites, cursor, &mut constants)?;
+                if selector.replace(input).is_some_and(|old| old != input) {
+                    return None;
+                }
+                keys.insert(key);
+            }
         }
     }
+    Some(ExactCaseCondition {
+        selector: selector?,
+        keys: keys.into_iter().collect(),
+    })
+}
 
-    if let SIRInstruction::Binary(result, lhs, BinaryOp::LogicOr | BinaryOp::Or, rhs) =
-        instruction_defining(eu, def_sites, cursor)?
-    {
-        if eu.register_map.get(result)?.width() != 1
-            || eu.register_map.get(lhs)?.width() != 1
-            || eu.register_map.get(rhs)?.width() != 1
-        {
-            return None;
-        }
-        let lhs = match_exact_case_condition_inner(eu, def_sites, *lhs, active)?;
-        let rhs = match_exact_case_condition_inner(eu, def_sites, *rhs, active)?;
-        if lhs.selector != rhs.selector {
-            return None;
-        }
-        let mut keys = lhs.keys.into_iter().collect::<BTreeSet<_>>();
-        keys.extend(rhs.keys);
-        if keys.is_empty() {
-            return None;
-        }
-        return Some(ExactCaseCondition {
-            selector: lhs.selector,
-            keys: keys.into_iter().collect(),
-        });
-    }
-
+fn match_exact_case_leaf(
+    eu: &ExecutionUnit<RegionedAbsoluteAddr>,
+    def_sites: &HashMap<RegisterId, DefSite>,
+    cursor: RegisterId,
+    constants: &mut HashMap<RegisterId, Option<BigUint>>,
+) -> Option<(RegisterId, BigUint)> {
     let SIRInstruction::Binary(
         compare_result,
         lhs,
@@ -938,8 +948,8 @@ fn match_exact_case_condition_inner_impl(
         // a canonical one-bit predicate.
         return None;
     }
-    let lhs_constant = exact_constant(eu, def_sites, *lhs);
-    let rhs_constant = exact_constant(eu, def_sites, *rhs);
+    let lhs_constant = exact_constant(eu, def_sites, constants, *lhs);
+    let rhs_constant = exact_constant(eu, def_sites, constants, *rhs);
     let (selector, key_reg, key) = match op {
         BinaryOp::Eq | BinaryOp::EqCase => match (lhs_constant, rhs_constant) {
             (None, Some(key)) => (*lhs, *rhs, key),
@@ -962,7 +972,7 @@ fn match_exact_case_condition_inner_impl(
         return None;
     }
     let key = truncate_to_width(key, compare_width);
-    let selector = canonical_case_selector(eu, def_sites, selector);
+    let selector = canonical_case_selector(eu, def_sites, constants, selector);
     let selector_width = eu.register_map.get(&selector)?.width();
     // A zero-extension wrapper is removable only for keys whose high part is
     // zero.  A non-fitting key makes that equality constantly false; reject
@@ -970,15 +980,13 @@ fn match_exact_case_condition_inner_impl(
     if selector_width == 0 || !value_fits_width(&key, selector_width) {
         return None;
     }
-    Some(ExactCaseCondition {
-        selector,
-        keys: vec![key],
-    })
+    Some((selector, key))
 }
 
 fn canonical_case_selector(
     eu: &ExecutionUnit<RegionedAbsoluteAddr>,
     def_sites: &HashMap<RegisterId, DefSite>,
+    constants: &mut HashMap<RegisterId, Option<BigUint>>,
     mut reg: RegisterId,
 ) -> RegisterId {
     let mut seen = HashSet::default();
@@ -1008,7 +1016,8 @@ fn canonical_case_selector(
                 if low_width == 0
                     || dst_width != total_width
                     || high.iter().any(|high| {
-                        exact_constant(eu, def_sites, *high).is_none_or(|value| !value.is_zero())
+                        exact_constant(eu, def_sites, constants, *high)
+                            .is_none_or(|value| !value.is_zero())
                     })
                     || (dst_width == low_width && !identity_preserves_bits(eu, *dst, low))
                 {
@@ -1036,60 +1045,32 @@ fn canonical_case_selector(
 fn exact_constant(
     eu: &ExecutionUnit<RegionedAbsoluteAddr>,
     def_sites: &HashMap<RegisterId, DefSite>,
+    constants: &mut HashMap<RegisterId, Option<BigUint>>,
     reg: RegisterId,
 ) -> Option<BigUint> {
-    exact_constant_inner(eu, def_sites, reg, &mut HashSet::default())
-}
-
-fn exact_constant_inner(
-    eu: &ExecutionUnit<RegionedAbsoluteAddr>,
-    def_sites: &HashMap<RegisterId, DefSite>,
-    reg: RegisterId,
-    active: &mut HashSet<RegisterId>,
-) -> Option<BigUint> {
-    if !active.insert(reg) {
-        return None;
-    }
-    let width = eu.register_map.get(&reg)?.width();
-    let result = match instruction_defining(eu, def_sites, reg)? {
-        SIRInstruction::Imm(_, value) if value.mask.is_zero() => {
-            Some(truncate_to_width(value.payload.clone(), width))
-        }
-        SIRInstruction::Unary(dst, UnaryOp::Ident, inner)
-            if identity_preserves_bits(eu, *dst, *inner) =>
-        {
-            exact_constant_inner(eu, def_sites, *inner, active)
-        }
-        SIRInstruction::Concat(dst, args) if !args.is_empty() => {
-            let mut value = BigUint::zero();
-            let mut total_width = 0usize;
-            for &arg in args {
-                let arg_width = eu.register_map.get(&arg)?.width();
-                total_width = total_width.checked_add(arg_width)?;
-                value <<= arg_width;
-                value |= exact_constant_inner(eu, def_sites, arg, active)?;
-            }
-            if total_width != eu.register_map.get(dst)?.width() {
-                None
-            } else {
-                Some(truncate_to_width(value, width))
-            }
-        }
-        SIRInstruction::Slice(dst, src, offset, slice_width) => {
-            let end = offset.checked_add(*slice_width)?;
-            if *slice_width != eu.register_map.get(dst)?.width()
-                || end > eu.register_map.get(src)?.width()
+    // Keep the case grammar restricted to bit-preserving wrappers.
+    evaluate_key(&eu.register_map, reg, constants, |r| {
+        let inst = instruction_defining(eu, def_sites, r)?;
+        match inst {
+            SIRInstruction::Imm(..) => Some(inst),
+            SIRInstruction::Unary(dst, UnaryOp::Ident, inner)
+                if identity_preserves_bits(eu, *dst, *inner) =>
             {
-                None
-            } else {
-                let value = exact_constant_inner(eu, def_sites, *src, active)? >> offset;
-                Some(truncate_to_width(value, *slice_width))
+                Some(inst)
             }
+            SIRInstruction::Concat(dst, args) if !args.is_empty() => {
+                let total = args.iter().try_fold(0usize, |sum, arg| {
+                    sum.checked_add(eu.register_map.get(arg)?.width())
+                })?;
+                (total == eu.register_map.get(dst)?.width()).then_some(inst)
+            }
+            SIRInstruction::Slice(dst, src, offset, width) => (*width
+                == eu.register_map.get(dst)?.width()
+                && offset.checked_add(*width)? <= eu.register_map.get(src)?.width())
+            .then_some(inst),
+            _ => None,
         }
-        _ => None,
-    };
-    active.remove(&reg);
-    result
+    })
 }
 
 fn identity_preserves_bits(
@@ -1110,14 +1091,6 @@ fn instruction_defining<'a>(
 ) -> Option<&'a SIRInstruction<RegionedAbsoluteAddr>> {
     let site = def_sites.get(&reg)?;
     eu.blocks.get(&site.block)?.instructions.get(site.index)
-}
-
-fn truncate_to_width(value: BigUint, width: usize) -> BigUint {
-    if value_fits_width(&value, width) {
-        value
-    } else {
-        value & ((BigUint::one() << width) - BigUint::one())
-    }
 }
 
 fn value_fits_width(value: &BigUint, width: usize) -> bool {
@@ -1447,19 +1420,18 @@ fn collect_exact_condition_dag_defs(
     selector: RegisterId,
     out: &mut HashSet<RegisterId>,
 ) {
-    if reg == selector || out.contains(&reg) {
-        return;
-    }
-    let Some(inst) = instruction_defining(eu, def_sites, reg) else {
-        // Block parameters and external inputs are never removable defs.
-        return;
-    };
-    if !is_exact_condition_dag_instruction(inst) {
-        return;
-    }
-    out.insert(reg);
-    for operand in instruction_uses(inst) {
-        collect_exact_condition_dag_defs(eu, def_sites, operand, selector, out);
+    let mut pending = vec![reg];
+    while let Some(reg) = pending.pop() {
+        if reg == selector || out.contains(&reg) {
+            continue;
+        }
+        let Some(inst) = instruction_defining(eu, def_sites, reg) else {
+            continue;
+        };
+        if is_exact_condition_dag_instruction(inst) {
+            out.insert(reg);
+            inst.for_each_use(|arg| pending.push(arg));
+        }
     }
 }
 
