@@ -971,315 +971,179 @@ pub(super) fn fold_extract_chain_to_pext(func: &mut MFunction) {
     }
 }
 
-/// Fold XOR chains of single-bit extractions from the same source into
-/// PEXT + POPCNT + AND 1.
-///
-/// Pattern: `(src >> a) & 1 ^ (src >> b) & 1 ^ ...` where all extractions
-/// come from the same source register.
-///
-/// Replacement: `pext(src, mask) → popcnt → and 1` where
-/// `mask = (1 << a) | (1 << b) | ...`
+/// XOR counts a tap modulo two. A plain right shift may also contribute
+/// higher bits, so only follow such shifts beneath a low-bit mask.
 pub(super) fn fold_xor_chain_to_pext(func: &mut MFunction) {
-    // Keep the original definitions borrowed until all rewrites are planned.
-    let mut defs: HashMap<VReg, &MInst> = HashMap::default();
-    for block in &func.blocks {
-        for inst in &block.insts {
-            if let Some(d) = inst.def() {
-                defs.insert(d, inst);
-            }
-        }
-    }
-
-    // For each block, scan for Xor instructions and try to fold
-    let mut replacements = Vec::new();
-    for (block_index, block) in func.blocks.iter().enumerate() {
-        for (inst_idx, inst) in block.insts.iter().enumerate() {
-            // Look for: v = xor a, b  where result is 1-bit (used with and 1)
-            let MInst::Xor { dst, lhs, rhs } = inst else {
-                continue;
-            };
-
-            // Try to collect the full XOR chain and extract bit positions
-            let mut bits: Vec<(VReg, u64)> = Vec::new();
-            let mut source_reg: Option<VReg> = None;
-
-            let ok = collect_xor_chain_bits(*dst, *lhs, *rhs, &defs, &mut bits, &mut source_reg);
-            if !ok {
-                continue;
-            }
-
-            // Need at least 3 bits to be worth the PEXT overhead
-            let Some(src) = source_reg else { continue };
-            if bits.len() < 3 {
-                continue;
-            }
-
-            // Build mask from bit positions
-            let mut mask_val: u64 = 0;
-            for &(_, pos) in &bits {
-                if pos >= 64 {
-                    continue;
-                } // skip wide
-                mask_val |= 1u64 << pos;
-            }
-            if mask_val == 0 {
-                continue;
-            }
-
-            // Generate: mask_vreg = imm mask_val
-            //           pext_vreg = pext src, mask_vreg
-            //           popcnt_vreg = popcnt pext_vreg
-            //           dst = and popcnt_vreg, 1
-            let mask_vreg = func.vregs.alloc();
-            while func.spill_descs.len() <= mask_vreg.0 as usize {
-                func.spill_descs.push(SpillDesc::remat(mask_val));
-            }
-            let pext_vreg = func.vregs.alloc();
-            while func.spill_descs.len() <= pext_vreg.0 as usize {
-                func.spill_descs.push(SpillDesc::transient());
-            }
-            let popcnt_vreg = func.vregs.alloc();
-            while func.spill_descs.len() <= popcnt_vreg.0 as usize {
-                func.spill_descs.push(SpillDesc::transient());
-            }
-
-            let new_insts = vec![
-                MInst::LoadImm {
-                    dst: mask_vreg,
-                    value: mask_val,
-                },
-                MInst::Pext {
-                    dst: pext_vreg,
-                    src,
-                    mask: mask_vreg,
-                },
-                MInst::Popcnt {
-                    dst: popcnt_vreg,
-                    src: pext_vreg,
-                },
-                MInst::AndImm {
-                    dst: *dst,
-                    src: popcnt_vreg,
-                    imm: 1,
-                },
-            ];
-            replacements.push((block_index, inst_idx, new_insts));
-        }
-    }
-    drop(defs);
-    // Reverse instruction order preserves indices within each block.
-    for (block, idx, new_insts) in replacements.into_iter().rev() {
-        func.blocks[block].insts.splice(idx..=idx, new_insts);
-    }
+    fold_bit_reductions(func, Reduction::Parity);
 }
 
-/// Fold add trees of single-bit extractions from the same source into
-/// `and mask` + `popcnt`.
-///
-/// Pattern: `(src >> a) & 1 + (src >> b) & 1 + ...`
-/// Replacement:
-///   if mask == all_ones: `popcnt src`
-///   else: `masked = and src, mask; popcnt masked`
+/// Summing distinct bits counts the selected positions in the source.
 pub(super) fn fold_add_chain_to_popcnt(func: &mut MFunction) {
-    let mut defs: HashMap<VReg, &MInst> = HashMap::default();
-    for block in &func.blocks {
-        for inst in &block.insts {
-            if let Some(d) = inst.def() {
-                defs.insert(d, inst);
-            }
+    fold_bit_reductions(func, Reduction::Sum);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reduction {
+    Sum,
+    Parity,
+}
+
+impl Reduction {
+    fn operands(self, inst: &MInst) -> Option<(VReg, VReg)> {
+        match (self, inst) {
+            (Self::Sum, MInst::Add { lhs, rhs, .. })
+            | (Self::Parity, MInst::Xor { lhs, rhs, .. }) => Some((*lhs, *rhs)),
+            _ => None,
         }
     }
 
-    let mut replacements = Vec::new();
-    for (block_index, block) in func.blocks.iter().enumerate() {
-        for (inst_idx, inst) in block.insts.iter().enumerate() {
-            let MInst::Add { dst, lhs, rhs } = inst else {
-                continue;
-            };
-
-            let mut bits: Vec<(VReg, u64)> = Vec::new();
-            let mut source_reg: Option<VReg> = None;
-
-            if !collect_add_chain_bits(*lhs, &defs, &mut bits, &mut source_reg)
-                || !collect_add_chain_bits(*rhs, &defs, &mut bits, &mut source_reg)
+    fn collect(
+        self,
+        lhs: VReg,
+        rhs: VReg,
+        defs: &HashMap<VReg, &MInst>,
+        pending: &mut Vec<(VReg, bool)>,
+    ) -> Option<(VReg, u64)> {
+        // Bound work per root even for shared subtrees. A full 64-tap
+        // reduction needs 63 binary nodes, 64 masks and 64 shifts.
+        let mut budget = 256_usize;
+        pending.clear();
+        pending.extend([(lhs, false), (rhs, false)]);
+        let mut source = None;
+        let mut mask = 0;
+        let mut taps = 0;
+        while let Some((reg, low_only)) = pending.pop() {
+            budget = budget.checked_sub(1)?;
+            let def = defs.get(&reg).copied();
+            // A mask distributes over XOR. It does not distribute over
+            // integer addition because the mask discards carries.
+            if (!low_only || self == Self::Parity)
+                && let Some((a, b)) = def.and_then(|inst| self.operands(inst))
             {
+                pending.extend([(a, low_only), (b, low_only)]);
                 continue;
             }
-
-            let Some(src) = source_reg else { continue };
-            if bits.len() < 3 {
-                continue;
-            }
-
-            let mut mask: u64 = 0;
-            for &(_, bit) in &bits {
-                if bit < 64 {
-                    if (mask >> bit) & 1 == 1 {
-                        mask = 0;
-                        break;
-                    }
-                    mask |= 1u64 << bit;
+            let (src, bit) = match def {
+                Some(&MInst::Mov { src, .. }) | Some(&MInst::AddImm { src, imm: 0, .. }) => {
+                    pending.push((src, low_only));
+                    continue;
                 }
-            }
-            if mask == 0 {
-                continue;
-            }
-
-            let all_bits_mask = if bits.len() >= 64 {
-                u64::MAX
-            } else {
-                (1u64 << bits.len()) - 1
+                Some(&MInst::AndImm { src, imm: 1, .. }) => {
+                    pending.push((src, true));
+                    continue;
+                }
+                Some(&MInst::ShrImm { src, imm, .. }) if low_only && imm < 64 => (src, imm),
+                _ if low_only => (reg, 0),
+                _ => return None,
             };
+            if *source.get_or_insert(src) != src {
+                return None;
+            }
+            let tap = 1_u64 << bit;
+            if self == Self::Sum && mask & tap != 0 {
+                return None;
+            }
+            mask ^= tap;
+            taps += 1;
+        }
+        (taps >= 3).then_some((source?, mask))
+    }
 
-            let new_insts = if mask == u64::MAX || mask == all_bits_mask {
-                vec![MInst::Popcnt { dst: *dst, src }]
-            } else {
-                let masked_vreg = func.vregs.alloc();
-                while func.spill_descs.len() <= masked_vreg.0 as usize {
-                    func.spill_descs.push(SpillDesc::transient());
-                }
-                vec![
+    fn emit(
+        self,
+        dst: VReg,
+        src: VReg,
+        mask: u64,
+        vregs: &mut VRegAllocator,
+        descs: &mut Vec<SpillDesc>,
+    ) -> Option<Vec<MInst>> {
+        match self {
+            Self::Parity if mask == 0 => Some(vec![MInst::LoadImm { dst, value: 0 }]),
+            Self::Parity => {
+                vregs.count().checked_add(3)?;
+                let bits = try_alloc_helper(vregs, descs, SpillDesc::remat(mask))?;
+                let packed = try_alloc_helper(vregs, descs, SpillDesc::transient())?;
+                let count = try_alloc_helper(vregs, descs, SpillDesc::transient())?;
+                Some(vec![
+                    MInst::LoadImm {
+                        dst: bits,
+                        value: mask,
+                    },
+                    MInst::Pext {
+                        dst: packed,
+                        src,
+                        mask: bits,
+                    },
+                    MInst::Popcnt {
+                        dst: count,
+                        src: packed,
+                    },
                     MInst::AndImm {
-                        dst: masked_vreg,
+                        dst,
+                        src: count,
+                        imm: 1,
+                    },
+                ])
+            }
+            Self::Sum if mask == u64::MAX => Some(vec![MInst::Popcnt { dst, src }]),
+            Self::Sum if and_imm_ok(mask) => {
+                let value = try_alloc_helper(vregs, descs, SpillDesc::transient())?;
+                Some(vec![
+                    MInst::AndImm {
+                        dst: value,
                         src,
                         imm: mask,
                     },
-                    MInst::Popcnt {
-                        dst: *dst,
-                        src: masked_vreg,
+                    MInst::Popcnt { dst, src: value },
+                ])
+            }
+            Self::Sum => {
+                vregs.count().checked_add(2)?;
+                let bits = try_alloc_helper(vregs, descs, SpillDesc::remat(mask))?;
+                let value = try_alloc_helper(vregs, descs, SpillDesc::transient())?;
+                Some(vec![
+                    MInst::LoadImm {
+                        dst: bits,
+                        value: mask,
                     },
-                ]
-            };
-
-            replacements.push((block_index, inst_idx, new_insts));
+                    MInst::And {
+                        dst: value,
+                        lhs: src,
+                        rhs: bits,
+                    },
+                    MInst::Popcnt { dst, src: value },
+                ])
+            }
         }
     }
-    drop(defs);
-    // Reverse instruction order preserves indices within each block.
+}
+
+fn fold_bit_reductions(func: &mut MFunction, reduction: Reduction) {
+    let defs = func
+        .blocks
+        .iter()
+        .flat_map(|block| &block.insts)
+        .filter_map(|inst| inst.def().map(|dst| (dst, inst)))
+        .collect::<HashMap<_, _>>();
+    let mut replacements = Vec::new();
+    let mut pending = Vec::new();
+    for (block_index, block) in func.blocks.iter().enumerate() {
+        for (inst_idx, inst) in block.insts.iter().enumerate() {
+            let Some((lhs, rhs)) = reduction.operands(inst) else {
+                continue;
+            };
+            let Some((src, mask)) = reduction.collect(lhs, rhs, &defs, &mut pending) else {
+                continue;
+            };
+            let Some(dst) = inst.def() else { continue };
+            if let Some(code) =
+                reduction.emit(dst, src, mask, &mut func.vregs, &mut func.spill_descs)
+            {
+                replacements.push((block_index, inst_idx, code));
+            }
+        }
+    }
     for (block, idx, new_insts) in replacements.into_iter().rev() {
         func.blocks[block].insts.splice(idx..=idx, new_insts);
-    }
-}
-
-/// Recursively collect single-bit extractions from a XOR chain.
-/// Returns true if the entire chain consists of single-bit extractions
-/// from the same source register.
-fn collect_xor_chain_bits(
-    _vreg: VReg,
-    lhs: VReg,
-    rhs: VReg,
-    defs: &HashMap<VReg, &MInst>,
-    bits: &mut Vec<(VReg, u64)>,
-    source_reg: &mut Option<VReg>,
-) -> bool {
-    // Try to extract a bit from each operand
-    for &operand in &[lhs, rhs] {
-        if let Some(def_inst) = defs.get(&operand) {
-            match def_inst {
-                // Pattern: v = xor a, b (recursive)
-                MInst::Xor {
-                    lhs: l2, rhs: r2, ..
-                } => {
-                    if !collect_xor_chain_bits(operand, *l2, *r2, defs, bits, source_reg) {
-                        return false;
-                    }
-                }
-                // Pattern: v = shr src, imm (bit extraction)
-                MInst::ShrImm { src, imm, .. } => {
-                    match source_reg {
-                        Some(s) if *s != *src => return false, // different source
-                        None => *source_reg = Some(*src),
-                        _ => {}
-                    }
-                    bits.push((*src, *imm as u64));
-                }
-                // Pattern: v = and src, 1 (masked bit — look through)
-                MInst::AndImm {
-                    src: and_src,
-                    imm: 1,
-                    ..
-                } => {
-                    if let Some(inner) = defs.get(and_src) {
-                        match inner {
-                            MInst::ShrImm { src, imm, .. } => {
-                                match source_reg {
-                                    Some(s) if *s != *src => return false,
-                                    None => *source_reg = Some(*src),
-                                    _ => {}
-                                }
-                                bits.push((*src, *imm as u64));
-                            }
-                            MInst::Xor {
-                                lhs: l2, rhs: r2, ..
-                            } => {
-                                if !collect_xor_chain_bits(
-                                    *and_src, *l2, *r2, defs, bits, source_reg,
-                                ) {
-                                    return false;
-                                }
-                            }
-                            _ => return false,
-                        }
-                    } else {
-                        return false;
-                    }
-                }
-                _ => return false,
-            }
-        } else {
-            return false;
-        }
-    }
-    true
-}
-
-/// Recursively collect single-bit extractions from an add tree.
-/// Returns true if the tree contains only 0/1 bit extractions from one source.
-fn collect_add_chain_bits(
-    reg: VReg,
-    defs: &HashMap<VReg, &MInst>,
-    bits: &mut Vec<(VReg, u64)>,
-    source_reg: &mut Option<VReg>,
-) -> bool {
-    let Some(def) = defs.get(&reg) else {
-        return false;
-    };
-
-    match def {
-        MInst::Add { lhs, rhs, .. } => {
-            collect_add_chain_bits(*lhs, defs, bits, source_reg)
-                && collect_add_chain_bits(*rhs, defs, bits, source_reg)
-        }
-        MInst::Mov { src, .. } => collect_add_chain_bits(*src, defs, bits, source_reg),
-        MInst::AddImm { src, imm, .. } if *imm == 0 => {
-            collect_add_chain_bits(*src, defs, bits, source_reg)
-        }
-        MInst::AndImm { src, imm, .. } if *imm == 1 => {
-            let Some(inner) = defs.get(src) else {
-                return false;
-            };
-            match inner {
-                MInst::ShrImm { src, imm, .. } => {
-                    match source_reg {
-                        Some(s) if *s != *src => return false,
-                        None => *source_reg = Some(*src),
-                        _ => {}
-                    }
-                    bits.push((*src, *imm as u64));
-                    true
-                }
-                MInst::Mov { src, .. } => {
-                    match source_reg {
-                        Some(s) if *s != *src => return false,
-                        None => *source_reg = Some(*src),
-                        _ => {}
-                    }
-                    bits.push((*src, 0));
-                    true
-                }
-                _ => false,
-            }
-        }
-        _ => false,
     }
 }
