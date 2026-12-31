@@ -218,6 +218,7 @@ Some modules also contain executable examples checked by the kernel.
 | --- | --- |
 | [Reachability and dead definitions](SirDce.lean) | A finite worklist follows successors and definition uses. Keep the entry signature, observable roots, terminator operands and live edge arguments, even across a backedge. |
 | [Four-state Boolean expressions](SirLogic.lean) | Relate interpreter and native truth bounds to IEEE 1800-2023 §11.4.7. A known one decides a vector operand, including when the remaining chunks contain X or Z. |
+| [Constant evaluation](SirArithmetic.lean) | Track operand widths and signed extension before arithmetic. The SCCP lattice distinguishes an unseen register, a constant with both planes and a varying register. |
 
 ### Connection to the Rust implementation
 
