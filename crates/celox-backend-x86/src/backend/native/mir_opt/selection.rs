@@ -167,6 +167,7 @@ struct IndexedLoadSelectionPlan {
 #[derive(Clone, Copy)]
 struct IndexedLoadTreeSummary {
     base: BaseReg,
+    frame: bool,
     index: VReg,
     size: OpSize,
     first_definition: usize,
@@ -174,7 +175,10 @@ struct IndexedLoadTreeSummary {
 
 impl IndexedLoadTreeSummary {
     fn same_address_shape(self, other: Self) -> bool {
-        self.base == other.base && self.index == other.index && self.size == other.size
+        self.base == other.base
+            && self.frame == other.frame
+            && self.index == other.index
+            && self.size == other.size
     }
 }
 
@@ -287,6 +291,7 @@ pub(super) fn sink_selected_indexed_loads(func: &mut MFunction) {
             if let MInst::LoadIndexed {
                 dst,
                 base,
+                offset,
                 index,
                 scale,
                 size,
@@ -300,6 +305,7 @@ pub(super) fn sink_selected_indexed_loads(func: &mut MFunction) {
                     *dst,
                     IndexedLoadTreeSummary {
                         base: *base,
+                        frame: uses_frame(func.frame_window, *base, *offset),
                         index: *index,
                         size: *size,
                         first_definition: instruction,
