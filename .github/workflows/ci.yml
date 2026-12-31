@@ -54,6 +54,7 @@ jobs:
       javascript: ${{ steps.classify.outputs.javascript }}
       napi: ${{ steps.classify.outputs.napi }}
       napi_arm64: ${{ steps.classify.outputs.napi_arm64 }}
+      optimizer_only: ${{ steps.classify.outputs.optimizer_only }}
       rust: ${{ steps.classify.outputs.rust }}
       rust_full: ${{ steps.classify.outputs.rust_full }}
       rust_packages: ${{ steps.classify.outputs.rust_packages }}
@@ -123,8 +124,10 @@ jobs:
   lint:
     name: Lint & Format
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.rust == 'true' || needs.changes.outputs.javascript == 'true' || needs.changes.outputs.scripts == 'true') }}
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.optimizer_only == 'true' || needs.changes.outputs.rust == 'true' || needs.changes.outputs.javascript == 'true' || needs.changes.outputs.scripts == 'true') }}
     runs-on: ubuntu-latest
+    outputs:
+      optimizer_proofs: ${{ steps.optimizer-proofs.outcome }}
     env:
       VERYL_LANE: ${{ (github.ref_name == 'develop' || github.base_ref == 'develop' || (github.event_name == 'merge_group' && github.event.merge_group.base_ref == 'refs/heads/develop')) && 'detect' || 'stable' }}
     steps:
@@ -144,7 +147,7 @@ jobs:
           nix build --no-link --no-update-lock-file .#checks.x86_64-linux.rust-toolchain
 
       - uses: $/.github/actions/setup-rust
-        if: needs.changes.result != 'success' || needs.changes.outputs.rust == 'true' || needs.changes.outputs.scripts == 'true'
+        if: needs.changes.result != 'success' || needs.changes.outputs.optimizer_only == 'true' || needs.changes.outputs.rust == 'true' || needs.changes.outputs.scripts == 'true'
 
       - name: Check public crate compile-time includes
         if: needs.changes.result != 'success' || needs.changes.outputs.rust == 'true' || needs.changes.outputs.scripts == 'true'
@@ -157,7 +160,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
-        if: needs.changes.result != 'success' || needs.changes.outputs.rust == 'true'
+        if: needs.changes.result != 'success' || needs.changes.outputs.optimizer_only == 'true' || needs.changes.outputs.rust == 'true'
 
       - name: cargo fmt
         if: needs.changes.result != 'success' || needs.changes.outputs.rust == 'true'
@@ -178,13 +181,16 @@ jobs:
             node scripts/veryl-vendor.mjs check
           fi
 
+      # Proof-only diffs use this required job and the same complete checker as Rust changes.
       - name: Check optimizer proofs against rustc MIR
+        id: optimizer-proofs
         if: >-
-          needs.changes.outputs.rust == 'true' &&
-          (needs.changes.outputs.rust_full != 'false' ||
-           contains(needs.changes.outputs.rust_packages, 'celox-sir-opt') ||
-           contains(needs.changes.outputs.rust_packages, 'celox-backend-arm64') ||
-           contains(needs.changes.outputs.rust_packages, 'celox-backend-x86'))
+          needs.changes.outputs.optimizer_only == 'true' ||
+          (needs.changes.outputs.rust == 'true' &&
+           (needs.changes.outputs.rust_full != 'false' ||
+            contains(needs.changes.outputs.rust_packages, 'celox-sir-opt') ||
+            contains(needs.changes.outputs.rust_packages, 'celox-backend-arm64') ||
+            contains(needs.changes.outputs.rust_packages, 'celox-backend-x86')))
         shell: bash
         run: |
           python3 -B -m unittest discover -s conformance/optimizer
@@ -1182,7 +1188,7 @@ jobs:
             const required = {
               "workflow-lockfile": changed.full_validation === "true" || changed.workflow_lockfile === "true",
               docs: changed.docs === "true",
-              lint: [changed.rust, changed.javascript, changed.scripts].includes("true"),
+              lint: [changed.optimizer_only, changed.rust, changed.javascript, changed.scripts].includes("true"),
               rust: [changed.rust, changed.napi].includes("true"),
               "napi-windows": changed.full_validation === "true" && changed.napi === "true",
               "napi-linux-arm64": changed.full_validation === "true" && changed.napi_arm64 === "true",
@@ -1191,6 +1197,7 @@ jobs:
               "playground-browser": changed.fast_queue !== "true" && [changed.napi, changed.javascript].includes("true"),
             };
             if (Object.entries(required).some(([name, required]) => required && jobs[name].result !== "success") ||
+                (changed.optimizer_only === "true" && jobs.lint.outputs?.optimizer_proofs !== "success") ||
                 jobs.changes.result !== "success" || jobs.changes.outputs.queue !== "true" ||
                 Object.values(jobs).some(job => !["success", "skipped"].includes(job.result))) {
               process.exit(1);
