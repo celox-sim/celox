@@ -147,11 +147,11 @@ pub(super) fn call(
     let functions = &tree.functions;
     let members = &domain.members;
     let member = |index: usize| {
-        Expr::Literal(format_typed_parameter_literal(
-            members[index].value,
-            domain.width,
-            domain.signed,
-        ))
+        Expr::Literal(
+            domain
+                .value_of(&members[index])
+                .literal(domain.width, domain.signed),
+        )
     };
     let int = |value: usize| Expr::Literal(format_typed_parameter_literal(value as i128, 32, true));
     let wide =
@@ -316,8 +316,9 @@ fn member_lookup(
 
 /// Whether `value`, of `width` bits and signedness `signed`, is the value of
 /// one of the members of `domain`: what makes `$cast` to the type valid
-/// (IEEE 1800-2023 6.24.2). Values are compared as numbers, so a member that
-/// `value`'s type cannot represent is none; a value with unknown bits is none.
+/// (IEEE 1800-2023 6.24.2). Values are compared by case equality at the
+/// comparing type's width and signing, matching 4-state X/Z members as well
+/// as known numeric values.
 pub(in crate::ast) fn membership(
     domain: &EnumDomain,
     value: Expr,

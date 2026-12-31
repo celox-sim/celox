@@ -160,11 +160,10 @@ fn finish_type(
         }
         width = width.checked_add(tag_width)?;
     }
-    let kind = if !tagged
-        && members
-            .iter()
-            .all(|member| matches!(member.r#type.kind, TypeKind::Bit | TypeKind::Chandle))
-    {
+    let kind = if !matches!(kind, AggregateKind::TaggedUnion { packed: false })
+        && members.iter().all(|member| {
+            member.is_void || matches!(member.r#type.kind, TypeKind::Bit | TypeKind::Chandle)
+        }) {
         TypeKind::Bit
     } else {
         TypeKind::Logic

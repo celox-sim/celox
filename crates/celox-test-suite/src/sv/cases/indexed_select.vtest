@@ -462,7 +462,7 @@ endmodule
       assign checks = {ABOVE === 4'bx101, BELOW === 4'b011x,
         PLUS === 4'bxx10, MINUS === 4'b11xx, OUTSIDE === 4'bxxxx,
         OFFSET === 4'bx101, UP === 4'bx101,
-        BIT_ABOVE === 4'bx101, BIT_PLUS === 4'bxx10,
+        BIT_ABOVE === 4'b0101, BIT_PLUS === 4'b0010,
         X_PLUS === 2'bxx, Z_MINUS === 3'bxxx, X_UP === 4'bxxxx,
         KNOWN === 2'b01};
       assign width = $bits(ABOVE);

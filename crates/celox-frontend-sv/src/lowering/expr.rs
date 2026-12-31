@@ -506,7 +506,7 @@ pub(super) fn lower_bits_with_context(
                     HashSet::default(),
                 ));
             }
-            let literal = sv::typecheck::parse_integral_literal(literal)?;
+            let literal = sv::typecheck::parse_integral_literal_for_width(literal, context_width)?;
             let signed = literal.signed;
             let node = arena
                 .alloc(SLTNode::Constant(

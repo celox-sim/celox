@@ -1019,12 +1019,22 @@ fn bind_in_context(
                             lsb: Box::new(ConstExpr::Literal(offset.to_string())),
                             signed,
                         },
-                        // An index out of range reads X bits (11.5.1).
-                        Err(width) => ConstExpr::Literal(format!(
-                            "{width}'{}b{}",
-                            if signed { "s" } else { "" },
-                            "x".repeat(width)
-                        )),
+                        // An index out of range reads 0 for two-state or X for four-state (11.5.1).
+                        Err(width) => {
+                            let fill = if dimensions::parameter_is_two_state_in_const_env(
+                                &dimensions.const_env,
+                                &name,
+                            ) {
+                                "0"
+                            } else {
+                                "x"
+                            };
+                            ConstExpr::Literal(format!(
+                                "{width}'{}b{}",
+                                if signed { "s" } else { "" },
+                                fill.repeat(width)
+                            ))
+                        }
                     });
                 } else if indices.len() == 1
                     && parameters::parameter_rank(&name, &dimensions.const_env)

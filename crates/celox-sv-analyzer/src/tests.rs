@@ -1522,20 +1522,25 @@ fn preserves_unknown_out_of_range_constant_parameter_elements() {
 
 #[test]
 fn preserves_overhanging_constant_parameter_part_selects() {
-    for (declaration, selection, expected) in [
-        ("logic [7:0] W = 8'hab", "W[8:5]", "4'bx101"),
-        ("logic [7:0] W = 8'hab", "W[2:-1]", "4'b011x"),
-        ("logic [7:0] W = 8'hab", "W[6 +: 4]", "4'bxx10"),
-        ("logic [7:0] W = 8'hab", "W[1 -: 4]", "4'b11xx"),
-        ("logic [7:0] W = 8'hab", "W[12:9]", "4'bxxxx"),
-        ("bit [7:0] W = 8'hab", "W[8:5]", "4'bx101"),
-        ("bit [7:0] W = 8'hab", "W[6 +: 4]", "4'bxx10"),
-        ("logic [11:4] W = 8'hab", "W[12:9]", "4'bx101"),
-        ("logic [4:11] W = 8'hab", "W[3:6]", "4'bx101"),
-        ("logic [1:0][7:4] W = 8'hab", "W[0][8:5]", "4'bx101"),
-        ("logic [1:0][7:4] W = 8'hab", "W[0][6 +: 4]", "4'bxx10"),
-        ("logic [1:0][7:4] W = 8'hab", "W[2][7:4]", "4'bxxxx"),
-        ("logic [1:0][7:4] W = 8'hab", "W[2:1]", "8'bxxxx1010"),
+    for (declaration, selection, expected, resolved) in [
+        ("logic [7:0] W = 8'hab", "W[8:5]", "4'bx101", None),
+        ("logic [7:0] W = 8'hab", "W[2:-1]", "4'b011x", None),
+        ("logic [7:0] W = 8'hab", "W[6 +: 4]", "4'bxx10", None),
+        ("logic [7:0] W = 8'hab", "W[1 -: 4]", "4'b11xx", None),
+        ("logic [7:0] W = 8'hab", "W[12:9]", "4'bxxxx", None),
+        ("bit [7:0] W = 8'hab", "W[8:5]", "4'b0101", Some(5)),
+        ("bit [7:0] W = 8'hab", "W[6 +: 4]", "4'b0010", Some(2)),
+        ("logic [11:4] W = 8'hab", "W[12:9]", "4'bx101", None),
+        ("logic [4:11] W = 8'hab", "W[3:6]", "4'bx101", None),
+        ("logic [1:0][7:4] W = 8'hab", "W[0][8:5]", "4'bx101", None),
+        (
+            "logic [1:0][7:4] W = 8'hab",
+            "W[0][6 +: 4]",
+            "4'bxx10",
+            None,
+        ),
+        ("logic [1:0][7:4] W = 8'hab", "W[2][7:4]", "4'bxxxx", None),
+        ("logic [1:0][7:4] W = 8'hab", "W[2:1]", "8'bxxxx1010", None),
     ] {
         let source = format!(
             "module Top; parameter {declaration}; localparam N = {selection}; \
@@ -1544,7 +1549,7 @@ fn preserves_overhanging_constant_parameter_part_selects() {
         let ir = analyze_source(&source, Path::new("overhanging_parameter_select.sv"))
             .unwrap_or_else(|error| panic!("{selection}: {error}"));
         let parameters = ir.modules()[0].parameters();
-        assert_eq!(parameters[1].resolved_value(), None, "{selection}");
+        assert_eq!(parameters[1].resolved_value(), resolved, "{selection}");
         let expected_width = expected
             .split('\'')
             .next()

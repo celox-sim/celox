@@ -342,6 +342,7 @@ fn eval_const_integral_expr_preserving_mask(
             if width > MAX_CONSTANT_VALUE_BITS {
                 return None;
             }
+            let two_state = select_expr_is_two_state(expr, const_env);
             let operand = eval_const_integral_expr_preserving_mask(
                 tree,
                 session,
@@ -351,6 +352,11 @@ fn eval_const_integral_expr_preserving_mask(
             )?;
             let mut value = num_bigint::BigUint::default();
             let mut mask = num_bigint::BigUint::default();
+            let oob = if two_state {
+                (false, false)
+            } else {
+                (true, true)
+            };
             for offset in 0..width {
                 let bit = lsb.checked_add(i128::try_from(offset).ok()?)?;
                 let index = usize::try_from(bit).ok().filter(|bit| *bit < operand.width);
@@ -359,8 +365,9 @@ fn eval_const_integral_expr_preserving_mask(
                         operand.value.bit(index as u64),
                         operand.mask.bit(index as u64),
                     ),
-                    // Out-of-range bits of a constant part-select are X.
-                    None => (true, true),
+                    // Out-of-range bits of a constant part-select are 0 for
+                    // two-state vectors and X for four-state vectors (11.5.1).
+                    None => oob,
                 };
                 value.set_bit(offset as u64, value_bit);
                 mask.set_bit(offset as u64, mask_bit);
@@ -822,6 +829,17 @@ fn concat_integral_literals(
         value,
         mask,
     })
+}
+
+fn select_expr_is_two_state(expr: &Expr, const_env: &ConstEnv) -> bool {
+    match expr {
+        Expr::Ident(name) => dimensions::parameter_is_two_state_in_const_env(const_env, name),
+        Expr::Unary {
+            op: UnaryOp::ToTwoState,
+            ..
+        } => true,
+        _ => false,
+    }
 }
 
 fn expr_is_intrinsically_two_state(expr: &Expr, const_env: &ConstEnv) -> bool {

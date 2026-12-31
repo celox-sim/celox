@@ -352,6 +352,16 @@ pub(super) fn parameter_signed_marker(name: &str) -> String {
     ["__parameter::signed::", name].concat()
 }
 
+pub(super) fn parameter_two_state_marker(name: &str) -> String {
+    ["__parameter::two_state::", name].concat()
+}
+
+pub(super) fn parameter_is_two_state_in_const_env(const_env: &ConstEnv, name: &str) -> bool {
+    const_env
+        .get(&parameter_two_state_marker(name))
+        .is_some_and(|two_state| *two_state != 0)
+}
+
 pub(super) fn parameter_rank_marker(name: &str) -> String {
     ["__parameter::rank::", name].concat()
 }

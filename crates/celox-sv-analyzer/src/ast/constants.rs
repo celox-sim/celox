@@ -71,6 +71,10 @@ pub(super) fn bind_generate_parameter_with_types(
     };
     if let Some(ty) = resolved_type {
         insert_parameter_type_markers(const_env, parameter.name(), ty);
+        const_env.insert(
+            dimensions::parameter_two_state_marker(parameter.name()),
+            i128::from(parameter.declared_is_2state),
+        );
         parameter_types.insert(parameter.name().to_string(), ty);
     }
     if let Some(literal) = literal {
