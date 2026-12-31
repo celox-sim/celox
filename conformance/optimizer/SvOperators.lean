@@ -105,7 +105,7 @@ private theorem xor_bit (a b : Parity.Bit) :
   cases a <;> cases b <;> rfl
 
 theorem xor_sound (x : Word w) (t : XorTree w) :
-    fromParity (Parity.eval (source true x) (tree t)) = evalXor (decode x) t := by
+    fromParity (Parity.eval (source x) (tree t)) = evalXor (decode x) t := by
   induction t with
   | bit i =>
     simp only [tree, Parity.eval, source, evalXor, decode]
@@ -113,9 +113,9 @@ theorem xor_sound (x : Word w) (t : XorTree w) :
   | xor l r ih jh => rw [tree, Parity.eval, xor_bit, ih, jh, evalXor]
 
 theorem parity_sound (x : Word w) (l r : XorTree w)
-    (guard : Parity.known (source true x) w ∨
+    (guard : Parity.known (source x) w ∨
       Parity.weight (Parity.mask (tree (.xor l r))) w = Parity.leaves (tree (.xor l r))) :
-    fromParity (Parity.reduce (source true x) (Parity.mask (tree (.xor l r))) w) =
+    fromParity (Parity.reduce (source x) (Parity.mask (tree (.xor l r))) w) =
       evalXor (decode x) (.xor l r) := by
   rw [← xor_sound, tree, Parity.xor_chain_sound _ _ _ guard]
 

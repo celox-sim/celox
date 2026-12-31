@@ -410,11 +410,28 @@ def parity(text):
     weight = match(
         weight_block, "$ref = &$mask; $count = num_bigint::BigUint::count_ones(move $ref)" + call
     )
+    name = "fold_xor_chains::{closure#1}"
+    ty = closure_type(text, name)
+    known = "std::collections::HashSet<celox_sir::RegisterId, BuildHasherDefault<FxHasher>>"
+    gate = match(
+        find(graph, ty).replace(ty, "Closure"),
+        "$arg = &$src; $closure = Closure { src: move $arg }; "
+        f"$flag = Option::<&{known}>::is_some_and::<Closure>(copy _4, move $closure)" + call,
+    )
+    predicate = blocks(text, name)
+    test_src = match(
+        predicate["bb0"],
+        "$arg = no_retag copy (_1.0: &celox_sir::RegisterId); "
+        "$hit = std::collections::HashSet::<celox_sir::RegisterId, BuildHasherDefault<FxHasher>>"
+        "::contains::<celox_sir::RegisterId>(copy _2, copy $arg) -> [return: @next, unwind continue];",
+    )
+    match(predicate[test_src["next"]], "_0 = Not(move $hit); return;", hit=test_src["hit"])
+    check_inputs(text, name, known="_2", src="(*(_1.0: &celox_sir::RegisterId))")
     state = match(
-        find(graph, "switchInt(copy _4)"), "switchInt(copy _4) -> [0: @zero, otherwise: @count];"
+        graph[gate["next"]], "switchInt(copy $flag) -> [0: @zero, otherwise: @count];", flag=gate["flag"]
     )
     if graph[state["count"]] != weight_block:
-        raise ValueError("expected four-state population count")
+        raise ValueError("expected population count when the source may have a mask")
     count = match(graph[weight["next"]], length)
     compare = match(
         graph[count["next"]],
@@ -460,7 +477,8 @@ def parity(text):
     check_inputs(
         text,
         "fold_xor_chains",
-        four_state="_4",
+        known_two_state="_4",
+        may_have_mask=gate["flag"],
         bits=count["bits"],
         mask=weight["mask"],
         replacements=push["replacements"],
@@ -469,6 +487,8 @@ def parity(text):
         src=push["src"],
         src_width=push["width"],
     )
+    if gate["src"] != push["src"]:
+        raise ValueError("mask test must refer to the source of the replacement")
     minimum = limit["min_usize"].removesuffix("_usize")
     if not re.fullmatch(r"\d+_usize", limit["min_usize"]):
         raise ValueError("expected usize threshold")

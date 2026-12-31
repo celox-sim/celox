@@ -27,15 +27,27 @@ def projected (four : Bool) : Pass → Local width → Local width
   | .parity, .other (.chain dst src one l r) =>
     let t := Tree.xor l r
     let m := mask t
-    if parityRule four (leaves t) (weight m (width src))
+    if parityRule true (leaves t) (weight m (width src))
     then .other (.masked dst src one m)
     else .other (.chain dst src one l r)
   | _, i => i
 
+/-- A proven clear register allows repeated positions to cancel.
+    With no such evidence the population count must cover every leaf.
+    The execution mode alone never supplies this premise. -/
+theorem projected_parity {w : Nat} (v : Word w) (l r : Tree w)
+    (mayMask : Bool) (clear : mayMask = false → v.mask = 0)
+    (accepted : parityRule mayMask (leaves (.xor l r)) (weight (mask (.xor l r)) w)) :
+    reduce (source v) (mask (.xor l r)) w = eval (source v) (.xor l r) := by
+  rw [parity_guard, canFold, decide_eq_true_eq] at accepted
+  exact chain_eq v l r (accepted.2.2.imp_left clear)
+
+#print axioms projected_parity
+
 private theorem projected_step (four : Bool) (signed : Nat → Bool) (rule : Pass)
     (op : Local width) (s : Frame width) :
-    step signed id (extraStep four id) (projected four rule op) s =
-      step signed id (extraStep four id) op s := by
+    step signed id (extraStep id) (projected four rule op) s =
+      step signed id (extraStep id) op s := by
   have model := transform_step four id signed rule op s
   cases rule with
   | mux => simpa only [projected, mux_eq, transform] using model

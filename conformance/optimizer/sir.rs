@@ -195,7 +195,9 @@ fn execute(q: &mut Query, eu: &Unit, four: bool) -> Vec<Exit> {
                 Load(d, a, SIROffset::Static(start), w) => {
                     let name = object(a);
                     let data = path.load(q, &name, *start, *w);
-                    let mask = if four {
+                    // Only a narrow two-state load uses load_u64. A wider
+                    // load can return X/Z even in a two-state unit.
+                    let mask = if four || *w > 64 {
                         path.load(q, &format!("mask_{name}"), *start, *w)
                     } else {
                         Bv::literal(*w, 0)
@@ -208,9 +210,7 @@ fn execute(q: &mut Query, eu: &Unit, four: bool) -> Vec<Exit> {
                     let v = r[src].map(|x| x.resize(*w, false));
                     let name = object(a);
                     path.store(q, &name, *start, &v.data);
-                    if four {
-                        path.store(q, &format!("mask_{name}"), *start, &v.mask);
-                    }
+                    path.store(q, &format!("mask_{name}"), *start, &v.mask);
                     continue;
                 }
                 Slice(d, src, offset, w) => (d, r[src].map(|v| v.extract(*offset, *w))),
@@ -450,9 +450,12 @@ fn formal_sir_parity() {
         for w in [8, 64, 65, 129] {
             for bits in [[0, 2, w - 1], [0, 0, w - 1], [0, 2, 0]] {
                 let changed = validate(&XorChainFoldingPass, &mut parity(w, &bits), &options);
-                if !four_state || bits == [0, 2, w - 1] {
-                    assert!(changed);
-                }
+                let clear = !four_state && w <= 64;
+                assert_eq!(
+                    changed,
+                    clear || bits == [0, 2, w - 1],
+                    "{options:?} {w} {bits:?}"
+                );
             }
         }
     }
@@ -551,6 +554,20 @@ fn formal_sir_pipelines() {
 #[test]
 #[ignore = "requires z3"]
 fn formal_sir_rejects_mutations() {
+    // Pretend a wide load cannot supply an unknown bit, then check the
+    // resulting rewrite against unrestricted memory in two-state mode.
+    use crate::optimizer::XorChainFoldingPass;
+    let wide = parity(65, &[0, 0, 64]);
+    let mut folded = wide.clone();
+    let options = PassOptions {
+        known_two_state_objects: Some(std::sync::Arc::new(
+            [addr(0).absolute_addr()].into_iter().collect(),
+        )),
+        ..Default::default()
+    };
+    XorChainFoldingPass.run(&mut folded, &options);
+    assert!(equivalent(&wide, &folded, false).is_err());
+
     let a = extract(2, 255, 64, 8);
     assert!(equivalent(&a, &extract(3, 255, 64, 8), false).is_err());
     let mut bad = a.clone();
