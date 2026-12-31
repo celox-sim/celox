@@ -19,7 +19,9 @@ import logic_rules
 import memory_rules
 import partial_rules
 import predicate_rules
+import round_rules
 import sccp_rules
+import segment_rules
 import store_rules
 import typed_rules
 
@@ -336,6 +338,9 @@ def _parts(root, mir=None):
 
     yield read(memory_rules, SIR, memory)
     yield read(store_rules, None, memory / "pass_dead_store_elimination.rs", crates / "celox-sir/src/effects.rs")
+    yield read(round_rules, SIR, memory / "pass_eliminate_working_round_trip.rs")
+
+    yield read(segment_rules, SIR, memory / "commit_ops.rs")
 
 
 def from_source(root: Path) -> str:
