@@ -208,7 +208,16 @@ impl Plan {
         let load = func.blocks[self.load].id;
         let fallback = self.constant.map(|i| func.blocks[i].id);
         let min = *self.offsets.iter().min().unwrap();
-        let span = (*self.offsets.iter().max().unwrap() - min) as usize;
+        let max = *self.offsets.iter().max().unwrap();
+        if !single_address_range(
+            func.frame_window,
+            BaseReg::SimState,
+            i64::from(min),
+            i64::from(max) + i64::from(self.size.bytes()),
+        ) {
+            return;
+        }
+        let span = (max - min) as usize;
         let Some((key, plan, result)) = self.reserve(func, span) else {
             return;
         };

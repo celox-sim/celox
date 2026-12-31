@@ -553,6 +553,20 @@ fn same_address_base(window: Option<FrameWindow>, base: BaseReg, old: i32, new: 
     uses_frame(window, base, old) == uses_frame(window, base, new)
 }
 
+/// A widened operand must still be addressable through one register.
+/// Check the half-open extent, including a frame strictly inside it.
+fn single_address_range(window: Option<FrameWindow>, base: BaseReg, start: i64, end: i64) -> bool {
+    let Some(window) = window else {
+        return true;
+    };
+    if base != BaseReg::SimState {
+        return true;
+    }
+    let frame = i64::from(window.base);
+    let limit = frame + i64::from(window.size);
+    end <= frame || limit <= start || (frame <= start && end <= limit)
+}
+
 /// Fold single-use byte displacements and power-of-two indexes into x86
 /// memory operands. The offset must remain an encodable signed displacement;
 /// scaling preserves the original modulo-64-bit address arithmetic. The alias

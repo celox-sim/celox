@@ -28,7 +28,7 @@ fn make_func(insts: Vec<MInst>, vreg_count: u32) -> MFunction {
 }
 
 #[cfg(target_arch = "x86_64")]
-fn run_frame_load(mut func: MFunction, index: i64) -> u8 {
+pub(super) fn run_frame_load(mut func: MFunction, index: i64) -> u8 {
     use crate::native::{emit, jit_mem::JitCode, regalloc};
     type Function = unsafe extern "sysv64" fn(*mut u8, *mut u8) -> i64;
 
