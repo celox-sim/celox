@@ -32,6 +32,7 @@ struct Machine {
 impl Machine {
     fn start(access: ResolvedAccess<'_>) -> usize {
         match access.offset {
+            SIROffset::Dynamic(_) => (&access.dynamics[0].unwrap().payload).try_into().unwrap(),
             SIROffset::Element {
                 element_width,
                 bit_offset,
