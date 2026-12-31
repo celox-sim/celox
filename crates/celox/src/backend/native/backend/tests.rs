@@ -372,3 +372,94 @@ fn scheduler_callee_internal_status_is_an_internal_error() {
         Err(SimulatorErrorCode::InternalError)
     );
 }
+
+#[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
+#[test]
+fn finish_background_work_restores_tier1_extern_table_from_pgo_probing() {
+    use crate::backend::SimBackend;
+
+    let mut source = String::from(
+        "module Top(input logic [7:0] a, input logic [7:0] b, output logic [7:0] y, output logic [7:0] z);\n\
+         logic [7:0] m0 [0:31];\n\
+         logic [7:0] m1 [0:31];\n\
+         always_comb begin\n\
+             y = 8'd0;\n\
+             case (a[4:0])\n",
+    );
+    for i in 0..30u8 {
+        let _ = std::fmt::Write::write_fmt(
+            &mut source,
+            format_args!(
+                "            5'd{i}: begin m0[{i}] = b ^ 8'd{}; y = m0[{i}] + a; end\n",
+                i.wrapping_mul(3).wrapping_add(1)
+            ),
+        );
+    }
+    source.push_str(
+        "            default: y = a ^ b;\n\
+             endcase\n\
+         end\n\
+         always_comb begin\n\
+             z = 8'd0;\n\
+             case (b[4:0])\n",
+    );
+    for i in 0..30u8 {
+        let _ = std::fmt::Write::write_fmt(
+            &mut source,
+            format_args!(
+                "            5'd{i}: begin m1[{i}] = a ^ 8'd{}; z = m1[{i}] + b; end\n",
+                i.wrapping_mul(5).wrapping_add(2)
+            ),
+        );
+    }
+    source.push_str(
+        "            default: z = a + b;\n\
+             endcase\n\
+         end\n\
+         endmodule\n",
+    );
+    let (mut program, _, options, _, _) = crate::Simulator::from_sv_sources(
+        vec![(source.as_str(), std::path::Path::new("chunks.sv"))],
+        "Top",
+    )
+    .four_state(false)
+    .into_laid_out_program(crate::MemoryLayoutMode::ElementStrided, false, false)
+    .unwrap();
+    NativeBackend::split_comb_units_for_test(&mut program);
+    assert!(program.sir.updates.observe.len() > 1);
+    let image = NativeBackend::compile_outlined_image_for_test(&program, &options).unwrap();
+    // SAFETY: image was produced by the compiler immediately above.
+    let shared = Arc::new(unsafe { SharedNativeCode::from_image(image).unwrap() });
+    let tier1_table = shared.extern_functions.as_ptr() as u64;
+    let mut backend = NativeBackend::from_shared(shared);
+    assert!(
+        backend
+            .pgo
+            .force_enter_probing_for_test(&mut backend.memory),
+        "expected PGO probing bundle to be built"
+    );
+    backend.install_extern_functions();
+    let offset = celox_state_layout::STATE_HEADER_EXTERN_FUNCTIONS_ADDR_OFFSET;
+    let read_installed_table = |backend: &NativeBackend| unsafe {
+        backend
+            .memory
+            .as_ptr()
+            .cast::<u8>()
+            .add(offset)
+            .cast::<u64>()
+            .read_unaligned()
+    };
+    let probing_table = read_installed_table(&backend);
+    assert_ne!(
+        probing_table, tier1_table,
+        "probing bundle should install its own patched extern table"
+    );
+
+    backend.finish_background_work();
+    assert_eq!(
+        read_installed_table(&backend),
+        tier1_table,
+        "finish_background_work must restore the Tier 1 extern table before dropping a PGO bundle"
+    );
+    backend.eval_comb().unwrap();
+}

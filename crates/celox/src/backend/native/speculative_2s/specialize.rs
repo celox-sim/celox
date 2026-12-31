@@ -2071,6 +2071,8 @@ fn emit_specialized_sir(
         ))]
         required_native_features: 0,
         region_entry_offset: None,
+        #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
+        pgo: None,
     })
 }
 

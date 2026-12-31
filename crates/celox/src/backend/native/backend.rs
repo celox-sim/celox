@@ -290,6 +290,11 @@ pub struct SharedNativeCode {
     /// Lazy speculative per-object two-state compilation inputs attached by
     /// in-process four-state native/tiered builds.
     speculative_source: Option<Arc<super::speculative_2s::Speculative2sSource>>,
+    /// Online JIT-PGO blueprint source (in-memory for fresh compilations, or
+    /// lazily decoded bytes for cached `NativeProgramImage` loads).
+    pgo_source: Option<super::online_pgo::PgoSource>,
+    /// Counter buffer bytes required during the online PGO sampling window.
+    pgo_counter_bytes: usize,
     /// The function units that compile at their first call, and the stubs
     /// their table slots reach until then.
     #[cfg(lazy_native_functions)]
@@ -734,6 +739,24 @@ impl SharedNativeCode {
         } else {
             program_image.scheduler_callee_arena_ceiling
         };
+        #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
+        let (pgo_source, pgo_counter_bytes) = if let Some(in_mem) = &program_image.pgo_in_memory {
+            (
+                Some(super::online_pgo::PgoSource::InMemory(Arc::clone(in_mem))),
+                program_image.pgo_counter_bytes,
+            )
+        } else if let Some(archive) = &program_image.pgo_archive {
+            (
+                Some(super::online_pgo::PgoSource::Archive(Arc::from(
+                    archive.as_slice(),
+                ))),
+                program_image.pgo_counter_bytes,
+            )
+        } else {
+            (None, 0)
+        };
+        #[cfg(not(all(target_arch = "x86_64", not(feature = "arm64-codegen"))))]
+        let (pgo_source, pgo_counter_bytes) = (None, 0);
         Ok(Self {
             comb_func,
             clock_alias_funcs,
@@ -760,6 +783,8 @@ impl SharedNativeCode {
             comb_chunk_slots,
             scheduler_callee_arena_ceiling,
             speculative_source: None,
+            pgo_source,
+            pgo_counter_bytes,
             #[cfg(lazy_native_functions)]
             lazy_functions,
         })
@@ -837,6 +862,43 @@ impl SharedNativeCode {
         self.speculative_source.as_ref()
     }
 
+    #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
+    pub(in crate::backend::native) fn pgo_source(&self) -> Option<&super::online_pgo::PgoSource> {
+        self.pgo_source.as_ref()
+    }
+
+    #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
+    pub(in crate::backend::native) fn pgo_counter_bytes(&self) -> usize {
+        self.pgo_counter_bytes
+    }
+
+    #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
+    pub(in crate::backend::native) fn num_events(&self) -> usize {
+        self.id_to_event.len()
+    }
+
+    #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
+    pub(in crate::backend::native) fn process_funcs_slice(&self) -> &[NativeSimFunc] {
+        &self.process_funcs
+    }
+
+    #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
+    pub(in crate::backend::native) fn has_parallel_lanes(&self) -> bool {
+        self.lane_kernels.is_some() || self.tier3_parallel.is_some()
+    }
+
+    #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
+    pub(in crate::backend::native) fn perf_map_enabled(&self) -> bool {
+        self.options.perf_map
+    }
+
+    #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
+    pub(in crate::backend::native) fn tier1_code_addr(&self, offset: usize) -> Option<usize> {
+        native_function_at(&self._jit_image, offset)
+            .ok()
+            .map(|f| f as usize)
+    }
+
     pub(super) fn lane_kernels(&self) -> Option<&super::lanes::NativeLaneKernels> {
         self.lane_kernels.as_ref()
     }
@@ -872,7 +934,10 @@ impl SharedNativeCode {
     /// `error` of a status of this code, with the error of the function
     /// unit that failed to compile at its first call when that status says
     /// so.
-    fn lazy_error(&self, error: SimulatorErrorCode) -> SimulatorErrorCode {
+    pub(in crate::backend::native) fn lazy_error(
+        &self,
+        error: SimulatorErrorCode,
+    ) -> SimulatorErrorCode {
         #[cfg(lazy_native_functions)]
         if let SimulatorErrorCode::Runtime { message, .. } = &error
             && message == LAZY_COMPILE_FAILED_MESSAGE
@@ -944,6 +1009,9 @@ pub struct NativeBackend {
     /// trampoline table. Boxed so its address in `ExternFunctionTable` slot -4
     /// survives moves.
     speculative: Box<super::speculative_2s::Speculative2sState>,
+    /// Per-instance online JIT-PGO controller (warmup -> instrumented sample ->
+    /// profile-guided hot/cold layout & settle-guard coalescing Tier 2).
+    pgo: Box<super::online_pgo::PgoState>,
     /// Open split `eval_only_ff` / `apply_ff` pairs. Speculative Tier 2
     /// promotion is deferred while non-zero so `WORKING` mask zeroing never
     /// interferes with an already-evaluated split domain.
@@ -1263,6 +1331,15 @@ impl NativeBackend {
             // strictly above `tier1.native_memory_size` to avoid overlapping
             // `CompiledScheduler`'s spill arena.
             mem_size_words.saturating_add((mem_size_words / 4).max(4096))
+        } else if shared.pgo_counter_bytes > 0 {
+            // Pre-reserve room above `native_memory_size` for online JIT-PGO
+            // block counters so entering the sampling phase never moves memory.
+            let counter_base = shared.native_memory_size.next_multiple_of(64);
+            let needed = counter_base
+                .saturating_add(shared.pgo_counter_bytes)
+                .div_ceil(8)
+                .saturating_add(16);
+            mem_size_words.max(needed)
         } else {
             mem_size_words
         };
@@ -1306,6 +1383,10 @@ impl NativeBackend {
         let speculative = Box::new(super::speculative_2s::Speculative2sState::new(Arc::clone(
             &shared,
         )));
+        let pgo = Box::new(super::online_pgo::PgoState::new(
+            Arc::clone(&shared),
+            cap_bytes,
+        ));
         let mut backend = Self {
             compiled: shared,
             memory,
@@ -1316,6 +1397,7 @@ impl NativeBackend {
             slow_calls,
             parallel_dispatch,
             speculative,
+            pgo,
             pending_split_applies: 0,
         };
         backend.install_event_buffers();
@@ -1365,6 +1447,10 @@ impl NativeBackend {
         let speculative = Box::new(super::speculative_2s::Speculative2sState::new(Arc::clone(
             &shared,
         )));
+        let pgo = Box::new(super::online_pgo::PgoState::new(
+            Arc::clone(&shared),
+            cap_bytes,
+        ));
         let mut backend = Self {
             compiled: shared,
             memory,
@@ -1375,6 +1461,7 @@ impl NativeBackend {
             slow_calls,
             parallel_dispatch,
             speculative,
+            pgo,
             pending_split_applies: 0,
         };
         // The state names the previous tier's extern function table; point it
@@ -1576,7 +1663,9 @@ impl NativeBackend {
             self.memory.len_words() * 8,
             self.memory.capacity_words() * 8,
         );
-        self.speculative.update_tier1(shared);
+        let cap_bytes = self.memory.capacity_words() * 8;
+        self.speculative.update_tier1(Arc::clone(&shared));
+        self.pgo.update_tier1(shared, cap_bytes);
         // The helper and image-local kernel table belongs to this code image.
         // Replacement may release the previous table, so rebind before any
         // generated function can execute against the transferred live state.
@@ -1603,6 +1692,18 @@ impl NativeBackend {
             return;
         }
         if self.speculative.poll_and_advance(slots, &mut self.memory) {
+            self.install_extern_functions();
+        }
+    }
+
+    /// Advance online JIT-PGO warmup/sampling/promotion and update the active
+    /// extern function table when switching between Tier 1, instrumented, and
+    /// PGO Tier 2 code.
+    pub(super) fn pgo_poll_and_adopt(&mut self, slots: u64) {
+        if self.pending_split_applies != 0 {
+            return;
+        }
+        if self.pgo.poll_and_advance(slots, &mut self.memory) {
             self.install_extern_functions();
         }
     }
@@ -1754,6 +1855,7 @@ impl NativeBackend {
         let ptr = self
             .speculative
             .active_extern_table_ptr()
+            .or_else(|| self.pgo.active_extern_table_ptr())
             .or_else(|| self.parallel_dispatch.install_private_table())
             .unwrap_or_else(|| self.compiled.extern_functions.as_ptr());
         self.memory.write_header_word(
@@ -1964,7 +2066,10 @@ impl NativeBackend {
         unsafe { Self::call_raw(memory.as_mut_ptr().cast(), func) }
     }
 
-    unsafe fn call_raw(ptr: *mut u8, func: NativeSimFunc) -> Result<(), SimulatorErrorCode> {
+    pub(in crate::backend::native) unsafe fn call_raw(
+        ptr: *mut u8,
+        func: NativeSimFunc,
+    ) -> Result<(), SimulatorErrorCode> {
         // SAFETY: the caller supplies the native image and exclusive execution.
         native_status(unsafe { func(ptr) })
     }
@@ -1980,8 +2085,12 @@ impl NativeBackend {
 
     #[cold]
     fn call_func_slow(&mut self, func: NativeSimFunc) -> Result<(), SimulatorErrorCode> {
-        if func as usize == self.compiled.comb_func as usize && self.compiled.layout.settle_check()
-        {
+        let is_comb = func as usize == self.compiled.comb_func as usize
+            || self
+                .pgo
+                .active_comb()
+                .is_some_and(|pgo_comb| func as usize == pgo_comb as usize);
+        if is_comb && self.compiled.layout.settle_check() {
             let compiled = Arc::clone(&self.compiled);
             return crate::settle::run_checked(
                 self,
