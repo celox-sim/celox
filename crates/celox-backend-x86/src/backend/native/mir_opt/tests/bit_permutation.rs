@@ -740,3 +740,185 @@ fn does_not_fold_add_tree_with_duplicate_bit() {
         }
     )));
 }
+
+// Exercise the MIR pass on hosts without BMI2 as well. Read the entire output
+// word, including any non-parity bits left by a shift.
+fn reduction_value(func: &MFunction, input: u64) -> u64 {
+    let mut regs = vec![0_u64; func.vregs.count() as usize];
+    for inst in &func.blocks[0].insts {
+        let get = |v: VReg| regs[v.0 as usize];
+        let value = match *inst {
+            MInst::Load { .. } => input,
+            MInst::LoadImm { value, .. } => value,
+            MInst::Mov { src, .. } => get(src),
+            MInst::ShrImm { src, imm, .. } => get(src) >> imm,
+            MInst::AndImm { src, imm, .. } => get(src) & imm,
+            MInst::And { lhs, rhs, .. } => get(lhs) & get(rhs),
+            MInst::Add { lhs, rhs, .. } => get(lhs).wrapping_add(get(rhs)),
+            MInst::Xor { lhs, rhs, .. } => get(lhs) ^ get(rhs),
+            MInst::Pext { src, mask, .. } => {
+                let mut packed = 0;
+                for bit in (0..64).rev() {
+                    if (get(mask) >> bit) & 1 != 0 {
+                        packed = (packed << 1) | ((get(src) >> bit) & 1);
+                    }
+                }
+                packed
+            }
+            MInst::Popcnt { src, .. } => u64::from(get(src).count_ones()),
+            MInst::Store { src, .. } => return get(src),
+            _ => panic!("unexpected instruction {inst:?}"),
+        };
+        regs[inst.def().unwrap().0 as usize] = value;
+    }
+    panic!("missing result store")
+}
+
+fn reduction_tree(taps: [u8; 3], xor: bool, masked: bool) -> MFunction {
+    let mut insts = vec![MInst::Load {
+        dst: VReg(0),
+        base: BaseReg::SimState,
+        offset: 8,
+        size: OpSize::S64,
+    }];
+    let mut operands = Vec::new();
+    for imm in taps {
+        let src = VReg(insts.len() as u32);
+        insts.push(MInst::ShrImm {
+            dst: src,
+            src: VReg(0),
+            imm,
+        });
+        if masked {
+            let dst = VReg(src.0 + 1);
+            insts.push(MInst::AndImm { dst, src, imm: 1 });
+            operands.push(dst);
+        } else {
+            operands.push(src);
+        }
+    }
+    let mut lhs = operands[0];
+    for rhs in operands.into_iter().skip(1) {
+        let dst = VReg(insts.len() as u32);
+        insts.push(if xor {
+            MInst::Xor { dst, lhs, rhs }
+        } else {
+            MInst::Add { dst, lhs, rhs }
+        });
+        lhs = dst;
+    }
+    insts.push(MInst::Store {
+        base: BaseReg::SimState,
+        offset: 0,
+        src: lhs,
+        size: OpSize::S64,
+    });
+    insts.push(MInst::Return);
+    make_func(insts, lhs.0 + 1)
+}
+
+fn check_reduction(mut func: MFunction, pass: fn(&mut MFunction)) -> MFunction {
+    func.verify_result().unwrap();
+    let inputs = [1, 8, 1 << 40, 1 << 63, 0xaa55_1234_5678_9abc, u64::MAX];
+    let expected = inputs.map(|input| reduction_value(&func, input));
+    pass(&mut func);
+    func.verify_result().unwrap();
+    for (input, value) in inputs.into_iter().zip(expected) {
+        assert_eq!(reduction_value(&func, input), value, "input {input:#x}");
+    }
+    func
+}
+
+#[test]
+fn reduction_popcnt_masks_unselected_high_bits() {
+    let func = check_reduction(
+        reduction_tree([0, 1, 2], false, true),
+        fold_add_chain_to_popcnt,
+    );
+    assert!(
+        func.blocks[0]
+            .insts
+            .iter()
+            .any(|i| matches!(i, MInst::Popcnt { .. }))
+    );
+}
+
+#[test]
+fn reduction_popcnt_encodes_wide_masks() {
+    let func = check_reduction(
+        reduction_tree([1, 40, 63], false, true),
+        fold_add_chain_to_popcnt,
+    );
+    assert!(
+        func.blocks[0]
+            .insts
+            .iter()
+            .any(|i| matches!(i, MInst::Popcnt { .. }))
+    );
+}
+
+#[test]
+fn reduction_xor_cancels_repeated_taps() {
+    check_reduction(
+        reduction_tree([0, 0, 2], true, true),
+        fold_xor_chain_to_pext,
+    );
+    let func = check_reduction(
+        reduction_tree([1, 40, 63], true, true),
+        fold_xor_chain_to_pext,
+    );
+    assert!(
+        func.blocks[0]
+            .insts
+            .iter()
+            .any(|i| matches!(i, MInst::Pext { .. }))
+    );
+}
+
+#[test]
+fn reduction_xor_preserves_unmasked_shift_results() {
+    check_reduction(
+        reduction_tree([0, 1, 2], true, false),
+        fold_xor_chain_to_pext,
+    );
+}
+
+#[test]
+fn reduction_reserves_all_helpers_before_allocating() {
+    for parity in [false, true] {
+        let mut func = reduction_tree([1, 40, 63], parity, true);
+        let next = u32::MAX - if parity { 2 } else { 1 };
+        func.vregs.set_next_for_test(next);
+        if parity {
+            fold_xor_chain_to_pext(&mut func);
+        } else {
+            fold_add_chain_to_popcnt(&mut func);
+        }
+        assert_eq!(func.vregs.count(), next);
+        assert_eq!(func.spill_descs.len(), 9);
+    }
+}
+
+#[test]
+fn reduction_bounds_work_for_shared_parity_trees() {
+    let mut func = reduction_tree([0, 1, 2], true, true);
+    let block = &mut func.blocks[0];
+    let mut end = block.insts.split_off(block.insts.len() - 2);
+    let MInst::Store { src: output, .. } = &mut end[0] else {
+        panic!("missing store");
+    };
+    let mut src = *output;
+    for _ in 0..80 {
+        let dst = func.vregs.alloc();
+        func.spill_descs.push(SpillDesc::transient());
+        block.insts.push(MInst::Xor {
+            dst,
+            lhs: src,
+            rhs: src,
+        });
+        src = dst;
+    }
+    *output = src;
+    block.insts.extend(end);
+    check_reduction(func, fold_xor_chain_to_pext);
+}
