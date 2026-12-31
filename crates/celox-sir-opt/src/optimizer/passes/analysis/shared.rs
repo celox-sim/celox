@@ -62,6 +62,16 @@ impl StateWritePositions {
     }
 }
 
+/// The interpreter takes the payload-only load_u64 path exactly for narrow
+/// two-state reads. Changing that decision could discard or introduce a mask.
+pub(in crate::optimizer) fn same_load_planes(
+    four_state: bool,
+    before: usize,
+    after: usize,
+) -> bool {
+    four_state || (before <= 64) == (after <= 64)
+}
+
 /// Register IDs need not be dense. Wrapping past usize::MAX can only
 /// visit occupied IDs once before reaching a gap in this finite map.
 pub(in crate::optimizer) fn next_register_id(

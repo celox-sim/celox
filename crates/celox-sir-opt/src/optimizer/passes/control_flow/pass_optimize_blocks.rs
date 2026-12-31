@@ -1,5 +1,6 @@
-use super::block_opt::{optimize_block, schedule_instructions};
+use super::block_opt::{LoadPlanes, optimize_block, schedule_instructions};
 use super::shared::{batch_replace_in_inst, batch_replace_in_terminator};
+use super::sir_analysis::proven_clear_registers;
 use crate::HashMap;
 use crate::PassOptions;
 use crate::ir::*;
@@ -26,9 +27,14 @@ impl ExecutionUnitPass for OptimizeBlocksPass {
         true
     }
 
-    fn run(&self, eu: &mut ExecutionUnit<RegionedAbsoluteAddr>, _options: &PassOptions) {
+    fn run(&self, eu: &mut ExecutionUnit<RegionedAbsoluteAddr>, options: &PassOptions) {
         let skip_final_schedule = self.skip_final_schedule;
 
+        let clear = proven_clear_registers(eu, options);
+        let planes = LoadPlanes {
+            four_state: options.four_state,
+            clear: clear.as_ref(),
+        };
         let mut replacement_map = HashMap::default();
         let mut block_ids: Vec<_> = eu.blocks.keys().copied().collect();
         block_ids.sort();
@@ -44,6 +50,7 @@ impl ExecutionUnitPass for OptimizeBlocksPass {
                 &mut reg_counter,
                 true,
                 &self.element_widths,
+                planes,
             );
         }
 
