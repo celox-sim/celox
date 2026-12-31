@@ -440,7 +440,10 @@ pub(super) fn sink_selected_indexed_loads(func: &mut MFunction) {
                     complete_alias = false;
                 }
             }
-            if failed {
+            if failed
+                || (complete_alias
+                    && !single_address_range(func.frame_window, base, alias_start, alias_end))
+            {
                 continue;
             }
 

@@ -941,6 +941,22 @@ fn selected_load_pair(
 }
 
 #[test]
+fn selected_load_alias_range_cannot_span_the_frame() {
+    // Both leaves use the state register. Their combined alias range
+    // would also cover the frame and fail the emitter's range check.
+    let mut func = selected_load_pair(64, 192, |offset| MemoryAliasRange::new(offset, 8));
+    func.frame_window = Some(FrameWindow {
+        base: 128,
+        size: 64,
+    });
+    let original = func.blocks[0].insts.clone();
+    sink_selected_indexed_loads(&mut func);
+    assert_eq!(func.blocks[0].insts, original);
+    assert_eq!(func.vregs.count(), 5);
+    assert_eq!(func.spill_descs.len(), 5);
+}
+
+#[test]
 fn selected_indexed_loads_require_one_frame_base() {
     use crate::native::function_unit::FrameWindow;
 
