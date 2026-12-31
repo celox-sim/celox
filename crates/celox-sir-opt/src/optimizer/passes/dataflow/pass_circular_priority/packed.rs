@@ -321,11 +321,17 @@ pub(super) fn index_prefix_lhs(
         .and_then(|width| width.checked_sub(1))
         .and_then(|mask| u64::try_from(mask).ok());
     loop {
+        if !holds_lane(eu, value, lanes) {
+            return false;
+        }
         if value == index {
             return true;
         }
         match instruction(eu, definitions, value) {
-            Some(SIRInstruction::Unary(_, UnaryOp::Ident | UnaryOp::ToTwoState, source)) => {
+            Some(SIRInstruction::Unary(_, UnaryOp::Ident | UnaryOp::ToTwoState, source))
+                if !eu.register_map[source].is_signed()
+                    || eu.register_map[source].width() >= eu.register_map[&value].width() =>
+            {
                 value = *source
             }
             Some(SIRInstruction::Binary(_, lhs, BinaryOp::Shr, rhs))
@@ -510,75 +516,18 @@ pub(super) fn boolean_constant(
     cache.get(&root).copied().flatten()
 }
 
-pub(super) fn ids_available(
+pub(super) fn block_ids_available(
     eu: &ExecutionUnit<RegionedAbsoluteAddr>,
     plans: &[CircularPriorityPlan],
-    linear_plans: &[LinearBitmapScanPlan],
     payload_plans: &[LastPayloadScanPlan],
-    sparse_plans: &[SparseBitmapLoopPlan],
 ) -> bool {
-    // A packed node normally emits one register. Prefix and Broadcast may emit
-    // three, and materializing a constant root/inversion needs at most two
-    // more. Keep this bound independent of the expression shape so ID-space
-    // exhaustion is rejected before mutating the EU.
-    let expression_registers = |expression: &PackedExpression, lanes: usize| {
-        expression.nodes.iter().try_fold(2usize, |total, node| {
-            let registers = if matches!(node, PackedNode::LaneEq { .. }) {
-                lanes.checked_mul(2)?.checked_add(1)?
-            } else {
-                3
-            };
-            total.checked_add(registers)
-        })
-    };
-    let required_registers = plans
-        .iter()
-        .try_fold(0usize, |total, plan| {
-            total
-                .checked_add(expression_registers(&plan.predicate, plan.lanes)?)?
-                .checked_add(9)
-        })
-        .and_then(|total| {
-            linear_plans.iter().try_fold(total, |total, plan| {
-                total
-                    .checked_add(expression_registers(&plan.predicate, plan.lanes)?)?
-                    .checked_add(8)
-            })
-        })
-        .and_then(|total| {
-            payload_plans.iter().try_fold(total, |total, plan| {
-                total
-                    .checked_add(expression_registers(&plan.predicate, plan.lanes)?)?
-                    .checked_add(plan.payloads.len())?
-                    .checked_add(5)
-            })
-        })
-        .and_then(|total| {
-            sparse_plans.iter().try_fold(total, |total, plan| {
-                total
-                    .checked_add(expression_registers(&plan.predicate, plan.lanes)?)?
-                    // CTZ may need one extra zero-extension register when the
-                    // original loop index is wider than its result.
-                    .checked_add(10)
-            })
-        });
-    let required_blocks = plans
+    let max_block = eu.blocks.keys().map(|block| block.0).max().unwrap_or(0);
+    plans
         .len()
         .checked_add(payload_plans.len())
-        .and_then(|count| count.checked_mul(2));
-    let (Some(required_registers), Some(required_blocks)) = (required_registers, required_blocks)
-    else {
-        return false;
-    };
-    let max_register = eu
-        .register_map
-        .keys()
-        .map(|register| register.0)
-        .max()
-        .unwrap_or(0);
-    let max_block = eu.blocks.keys().map(|block| block.0).max().unwrap_or(0);
-    max_register.checked_add(required_registers).is_some()
-        && max_block.checked_add(required_blocks).is_some()
+        .and_then(|count| count.checked_mul(2))
+        .and_then(|required| max_block.checked_add(required))
+        .is_some()
 }
 
 pub(super) fn fresh_register(
@@ -586,8 +535,7 @@ pub(super) fn fresh_register(
     next_register: &mut usize,
     register_type: RegisterType,
 ) -> RegisterId {
-    *next_register += 1;
-    let register = RegisterId(*next_register);
+    let register = next_register_id(&eu.register_map, next_register);
     assert!(eu.register_map.insert(register, register_type).is_none());
     register
 }

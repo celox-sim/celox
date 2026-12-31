@@ -90,7 +90,7 @@ pub(super) fn recognize_bit_map_loop(
     let update = backedge[accumulator_position];
     let (shift, bit) = match_inserted_bit(eu, definitions, current, update)?;
     let index = block.params[index_position];
-    if !shift_is_index(eu, definitions, shift, index) {
+    if !holds_lane(eu, shift, lanes) || !shift_is_index(eu, definitions, shift, index) {
         return None;
     }
     let exit_result_position = exit_arguments.iter().position(|&value| value == update)?;
@@ -137,6 +137,14 @@ pub(super) fn common_jump_target(
     Some(*target)
 }
 
+pub(super) fn holds_lane(
+    eu: &ExecutionUnit<RegionedAbsoluteAddr>,
+    value: RegisterId,
+    lanes: usize,
+) -> bool {
+    eu.register_map[&value].width() >= (usize::BITS - (lanes - 1).leading_zeros()) as usize
+}
+
 pub(super) fn is_add_one(
     eu: &ExecutionUnit<RegionedAbsoluteAddr>,
     definitions: &HashMap<RegisterId, Definition>,
@@ -147,7 +155,8 @@ pub(super) fn is_add_one(
         instruction(eu, definitions, value),
         Some(SIRInstruction::Binary(_, lhs, BinaryOp::Add, rhs))
             if (*lhs == source && immediate(eu, definitions, *rhs) == Some(1))
-                || (*rhs == source && immediate(eu, definitions, *lhs) == Some(1))
+                || (*rhs == source && immediate(eu, definitions, *lhs) == Some(1)
+                    && !(eu.register_map[lhs].is_signed() && eu.register_map[lhs].width() == 1))
     )
 }
 
@@ -347,19 +356,16 @@ pub(super) fn match_index_recurrence(
             continue;
         }
         let next_index = backedge_arguments[position];
-        let Some(SIRInstruction::Binary(_, lhs, BinaryOp::Add, rhs)) =
-            instruction(eu, definitions, next_index)
-        else {
-            continue;
-        };
         let index = header.params[position];
-        let matches = *lhs == index && immediate(eu, definitions, *rhs) == Some(1)
-            || *rhs == index && immediate(eu, definitions, *lhs) == Some(1);
-        if !matches || found.replace(position).is_some() {
+        if is_add_one(eu, definitions, next_index, index) && found.replace(position).is_some() {
             return None;
         }
     }
-    found
+    // The packed scan reads each lane exactly once. A narrower index
+    // wraps and revisits the first lanes in the original loop.
+    let lanes =
+        usize::try_from(immediate(eu, definitions, entry_arguments[count_position])?).ok()?;
+    found.filter(|&position| holds_lane(eu, header.params[position], lanes))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -650,6 +656,9 @@ pub(super) fn match_circular_age(
     else {
         return None;
     };
+    if !holds_lane(eu, *difference, lanes) {
+        return None;
+    }
     matches_index_mod(eu, definitions, *lane, index, mask).then_some(*head)
 }
 
@@ -661,6 +670,9 @@ pub(super) fn matches_index_mod(
     mask: u64,
 ) -> bool {
     loop {
+        if !holds_lane(eu, register, mask as usize + 1) {
+            return false;
+        }
         if register == index {
             return true;
         }

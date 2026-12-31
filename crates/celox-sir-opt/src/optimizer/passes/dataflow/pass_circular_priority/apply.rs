@@ -59,6 +59,11 @@ pub(super) fn prepare_escaping_definitions(
     let mut keep = vec![true; plans.len()];
     for (plan_index, plan) in plans.iter_mut().enumerate() {
         let loop_blocks = plan.loop_blocks.iter().copied().collect::<HashSet<_>>();
+        // The recovered rotation reads the head in the preheader,
+        // even when its only original use was inside the deleted loop.
+        if loop_blocks.contains(&definitions[&plan.head].block()) {
+            escaping_roots[plan_index].insert(plan.head);
+        }
         let Some(instructions) = hoist_escaping_definitions(
             eu,
             cfg,
@@ -653,7 +658,8 @@ pub(super) fn apply_bit_map_loop(
                         else {
                             return None;
                         };
-                        Some((*condition, *on_true, *on_false, other, mux_is_lhs))
+                        (eu.register_map[condition].width() == 1)
+                            .then_some((*condition, *on_true, *on_false, other, mux_is_lhs))
                     });
                 if let Some((condition, on_true, on_false, other, mux_is_lhs)) = mux_operand {
                     let true_compare = fresh_register(eu, next_register, definition_type.clone());
@@ -698,6 +704,7 @@ pub(super) fn apply_bit_map_loop(
             replace_instruction_definition(&mut cloned, new_definition);
             if let SIRInstruction::Mux(_, condition, true_value, false_value) = &cloned
                 && definition_type.width() == 1
+                && eu.register_map[condition].width() == 1
             {
                 emit_boolean_mux(
                     eu,
@@ -715,7 +722,8 @@ pub(super) fn apply_bit_map_loop(
             replacements.insert(old_definition, new_definition);
             emitted.push(cloned);
         }
-        lane_bits.push(replacements[&plan.bit]);
+        // A dominating invariant is shared by every lane.
+        lane_bits.push(replacements.get(&plan.bit).copied().unwrap_or(plan.bit));
     }
     lane_bits.reverse();
     let packed = fresh_register(eu, next_register, unsigned_type(plan.lanes));

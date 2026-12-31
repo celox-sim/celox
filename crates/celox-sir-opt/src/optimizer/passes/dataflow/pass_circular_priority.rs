@@ -8,7 +8,8 @@
 
 use super::pass_manager::ExecutionUnitPass;
 use super::pass_vectorize_concat::remove_dead_definitions;
-use super::shared::{def_reg, sir_value_to_u64};
+use super::shared::{def_reg, next_register_id, sir_value_to_u64};
+use super::sir_analysis::{known_load, proven_clear_registers};
 use crate::PassOptions;
 use crate::ir::cfg::SirCfg;
 use crate::ir::*;
@@ -247,6 +248,7 @@ impl ExecutionUnitPass for CircularPriorityPass {
         };
         let definitions = collect_definitions(eu);
         let use_blocks = collect_use_blocks(eu);
+        let clear = proven_clear_registers(eu, options);
         let mut constant_cache = HashMap::default();
         let mut plans = Vec::new();
         let mut linear_plans = Vec::new();
@@ -271,6 +273,16 @@ impl ExecutionUnitPass for CircularPriorityPass {
                 .iter()
                 .map(|&block| cfg.block_ids[block])
                 .collect::<HashSet<_>>();
+            if !loop_inputs_clear(
+                eu,
+                &cfg,
+                natural_loop.header,
+                &loop_blocks,
+                &definitions,
+                clear.as_ref(),
+            ) {
+                continue;
+            }
             if let Some(plan) = recognize_loop(
                 eu,
                 &cfg,
@@ -342,6 +354,20 @@ impl ExecutionUnitPass for CircularPriorityPass {
         {
             return;
         }
+        // Scalar one-bit loads drop the mask in two-state mode. A newly
+        // packed load wider than a word also reads the stored mask plane.
+        let safe = |expr: &PackedExpression, lanes: usize| {
+            lanes <= 64
+                || expr.nodes.iter().all(|node| match node {
+                    PackedNode::Load { address, .. } => options
+                        .known_two_state_objects
+                        .as_deref()
+                        .is_some_and(|objects| known_load(address, objects)),
+                    _ => true,
+                })
+        };
+        linear_plans.retain(|p| safe(&p.predicate, p.lanes));
+        payload_plans.retain(|p| safe(&p.predicate, p.lanes));
         plans.sort_unstable_by_key(|plan| plan.preheader);
         let mut occupied = HashSet::default();
         plans.retain(|plan| {
@@ -389,7 +415,7 @@ impl ExecutionUnitPass for CircularPriorityPass {
             && payload_plans.is_empty()
             && sparse_plans.is_empty()
             && bit_map_plans.is_empty())
-            || !ids_available(eu, &plans, &linear_plans, &payload_plans, &sparse_plans)
+            || !block_ids_available(eu, &plans, &payload_plans)
         {
             return;
         }
@@ -429,11 +455,12 @@ pub(in crate::optimizer) fn recover_native_fixed_bit_map_loops(
     };
     let definitions = collect_definitions(eu);
     let use_blocks = collect_use_blocks(eu);
+    let clear = proven_clear_registers(eu, &PassOptions::default());
     let mut planned_headers = HashSet::default();
     let mut plans = Vec::new();
     for natural_loop in &cfg.loops {
         let header = cfg.block_ids[natural_loop.header];
-        if !planned_headers.insert(header) {
+        if natural_loop.blocks.len() != 1 || !planned_headers.insert(header) {
             continue;
         }
         let loop_blocks = natural_loop
@@ -441,6 +468,16 @@ pub(in crate::optimizer) fn recover_native_fixed_bit_map_loops(
             .iter()
             .map(|&block| cfg.block_ids[block])
             .collect::<HashSet<_>>();
+        if !loop_inputs_clear(
+            eu,
+            &cfg,
+            natural_loop.header,
+            &loop_blocks,
+            &definitions,
+            clear.as_ref(),
+        ) {
+            continue;
+        }
         if let Some(plan) =
             recognize_bit_map_loop(eu, &cfg, header, &loop_blocks, &definitions, &use_blocks)
         {
@@ -458,6 +495,51 @@ pub(in crate::optimizer) fn recover_native_fixed_bit_map_loops(
     }
     remove_dead_definitions(eu);
     plan_count
+}
+
+/// The recurrences prove two-state identities. Seed the induction with
+/// every incoming argument and free variable, then check loads inside
+/// the loop. Asking the acyclic mask analysis about the backedge itself
+/// would reject even a counter initialized and incremented by constants.
+fn loop_inputs_clear(
+    eu: &ExecutionUnit<RegionedAbsoluteAddr>,
+    cfg: &SirCfg,
+    header: usize,
+    blocks: &HashSet<BlockId>,
+    definitions: &HashMap<RegisterId, Definition>,
+    clear: Option<&HashSet<RegisterId>>,
+) -> bool {
+    if blocks.contains(&eu.entry_block_id) {
+        return false;
+    }
+    let Some(clear) = clear else {
+        return true;
+    };
+    let mut uses = Vec::new();
+    for &pred in &cfg.predecessors[header] {
+        let block = cfg.block_ids[pred];
+        if !blocks.contains(&block) {
+            terminator_uses(&eu.blocks[&block].terminator, &mut uses);
+        }
+    }
+    for id in blocks {
+        let block = &eu.blocks[id];
+        for inst in &block.instructions {
+            if let SIRInstruction::Load(dst, ..) = inst
+                && !clear.contains(dst)
+            {
+                return false;
+            }
+            instruction_uses(inst, &mut uses);
+        }
+        terminator_uses(&block.terminator, &mut uses);
+    }
+    uses.iter().all(|reg| {
+        clear.contains(reg)
+            || definitions
+                .get(reg)
+                .is_some_and(|def| blocks.contains(&def.block()))
+    })
 }
 
 fn collect_definitions(
