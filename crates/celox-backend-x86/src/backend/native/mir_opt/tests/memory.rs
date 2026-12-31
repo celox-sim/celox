@@ -176,6 +176,35 @@ fn does_not_fold_state_copy_when_loaded_value_has_another_use() {
     );
 }
 
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn contiguous_load_pack_keeps_each_frame_base() {
+    let mut f = byte_load_pack(false);
+    f.frame_window = Some(FrameWindow { base: 36, size: 8 });
+    // The first four bytes come from the state and the upper four
+    // from the frame. Observe the first byte of the high half.
+    let block = &mut f.blocks[0];
+    block.insts.pop();
+    let high = f.vregs.alloc();
+    f.spill_descs.push(SpillDesc::transient());
+    block.push(MInst::ShrImm {
+        dst: high,
+        src: VReg(21),
+        imm: 32,
+    });
+    block.push(MInst::Store {
+        base: BaseReg::SimState,
+        offset: 8,
+        src: high,
+        size: OpSize::S8,
+    });
+    block.push(MInst::Return);
+    let before = run_frame_load(f.clone(), 0);
+    assert_eq!(before, 0x7a);
+    fold_contiguous_load_packs(&mut f);
+    assert_eq!(run_frame_load(f, 0), before);
+}
+
 #[test]
 fn folds_little_endian_byte_load_pack_into_one_native_load() {
     let mut func = byte_load_pack(false);
