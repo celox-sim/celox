@@ -16,6 +16,7 @@ from typed_rules import body, compile_mir
 import forwarding_rules
 import segment_rules
 import partial_rules
+import working_rules
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -56,9 +57,10 @@ MODULES = {
         "exclusive_step", "piece_read", "piece_eq", "piece_contains", "piece_left", "piece_right",
         "piece_whole", "piece_order", "forward_planes", "previous_store", "covers_load", "or_alias",
         "copy_ident", "copy_mux", "stop_alias", "interp_and", "reduce_logic", "arm_and_mask", "x86_and_mask",
-        "next_id", "retry_id", "concat_source", "alias_eq", "seal_eq", "coalescible_eq", "barrier_eq",
-        "access_overlaps", "store_reads", "store_keep", "can_redirect", "copy_removed", "segment_write",
-        "segment_read", "segment_clip",
+        "working_key", "working_overlap", "working_covers", "working_keep", "next_id", "retry_id",
+        "concat_source", "alias_eq", "seal_eq", "coalescible_eq", "barrier_eq", "access_overlaps",
+        "store_reads", "store_keep", "can_redirect", "copy_removed", "segment_write", "segment_read",
+        "segment_clip",
     ],
     "SirEquivalence": [
         "projected_parity", "valid_optimize", "bypass_empty_jump", "optimizer_correct", "divergence",
@@ -169,9 +171,28 @@ MODULES = {
         "ready_of_check", "published", "initial", "joined", "included", "accepts_of_check", "sound",
         "untouched", "capture_before", "early_trigger", "keeps_observers",
     ],
+    "VectorQueue": [
+        "increasing", "changed", "progress", "fixed", "value", "extremal", "start", "pop", "drained",
+        "project", "grows", "progress", "start", "next", "run", "finish",
+    ],
+    "SirWorking": [
+        "exclusive_ok", "scan_ok", "edit", "valid", "unit_sound", "sound", "meet", "kill", "included",
+        "at_exit", "required", "before_other", "dead", "writing", "retained", "removed", "stopped", "edit",
+    ],
+    "SirOptimization": [
+        "block", "before_mono", "monotone", "depends", "queue", "live_eq", "successor", "out_exit", "enter",
+        "advance", "unit_sound", "valid", "step_sound", "sound", "valid",
+    ],
+    "SirWorkingQueue": [
+        "localize_mono", "update_restrict", "localize_depends", "localize_solve", "raw_alike", "propagate",
+        "same_scan", "closed", "local_column", "alike_column", "within_step", "unknown_done",
+        "sliced_update", "alike_done", "combined_done", "same_decisions", "safe_step", "zero_gen",
+        "finite_step", "moves_step", "finite_flow", "converges", "both_paths", "reads", "overflow",
+    ],
     "SvLowerNBA": [
-        "normalize_sound", "view_memory", "source_to_optimized", "shared_z_observable", "capture_sound",
-        "publish_sound", "slot_sound", "valid_program", "optimized_slot",
+        "source_to_pipeline", "source_to_optimizer", "normalize_sound", "view_memory", "source_to_optimized",
+        "shared_z_observable", "capture_sound", "publish_sound", "slot_sound", "valid_program",
+        "optimized_slot",
     ],
 }
 ALLOWED = {"propext", "Classical.choice", "Quot.sound"}
@@ -424,6 +445,33 @@ MUTATIONS = [
         "register_map[&p.src].width() == width", "register_map[&p.src].width() != width",
         "synthesize_load",
         r" = Eq\(move (_\d+), copy (_\d+)\)", r" = Ne(move \1, copy \2)",
+    ),
+    (
+        "working_overlap",
+        "celox-sir-opt/src/optimizer/passes/analysis/dead_working_stores.rs",
+        "self.offset < other.end()",
+        "self.offset <= other.end()",
+        working_rules.overlaps,
+        r"(\b_[1-9]\d* = )Lt\(move (_\d+), move (_\d+)\);",
+        r"\1Le(move \2, move \3);",
+    ),
+    (
+        "working_covers",
+        "celox-sir-opt/src/optimizer/passes/analysis/dead_working_stores.rs",
+        "other.end() <= self.end()",
+        "other.end() < self.end()",
+        working_rules.covers,
+        r"_0 = Le\(move ",
+        "_0 = Lt(move ",
+    ),
+    (
+        "working_keep",
+        "celox-sir-opt/src/optimizer/passes/analysis/dead_working_stores.rs",
+        "keep[index] = false;",
+        "keep[index] = true;",
+        "eliminate_stores",
+        r"(\(\*_\d+\) = const )false;(\s*_\d+ = const true;)",
+        r"\1true;\2",
     ),
     (
         "concat_source",
