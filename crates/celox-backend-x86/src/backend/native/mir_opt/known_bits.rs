@@ -1149,7 +1149,7 @@ fn demand_masks(func: &MFunction, facts: &[KnownBits]) -> Vec<u64> {
             definitions[row.dst.0 as usize] = Some(ValueDefinition::Phi { block, phi });
         }
         for (instruction, inst) in body.insts.iter().enumerate() {
-            if let Some(dst) = inst.def() {
+            if let Some(dst) = removable_definition(inst) {
                 definitions[dst.0 as usize] =
                     Some(ValueDefinition::Instruction { block, instruction });
             } else {
@@ -1403,7 +1403,9 @@ pub(super) fn fold_demanded(func: &mut MFunction) {
     let demanded = demand_masks(func, &facts);
     for block in &mut func.blocks {
         for inst in &mut block.insts {
-            let Some(dst) = inst.def() else { continue };
+            let Some(dst) = removable_definition(inst) else {
+                continue;
+            };
             let mask = demanded[dst.0 as usize];
             let fact = facts[dst.0 as usize];
             if mask != 0 && mask & !(fact.zero | fact.one) == 0 {

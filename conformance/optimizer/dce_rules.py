@@ -2,10 +2,12 @@
 
 Read the bodies of the retention closures, including the lookup of the
 destination in the captured set. A bool in Option Bool means the membership
-of the scalar definition, with None for an instruction without one. The
-worklist, vector operations and interpreter are defined separately in Lean.
+of the scalar definition, with None for an instruction without a
+removable definition. Lean defines the worklist, vector operations and
+interpreter separately.
 """
 
+import re
 from dataclasses import dataclass
 
 from typed_rules import PathReader, blocks, check_inputs, closure_type, find, match
@@ -16,6 +18,7 @@ class Rules:
     arm_or: bool
     arm_none: bool
     x86_none: bool
+    x86_publish: bool
     before: bool
     after: bool
     phi_seed: bool
@@ -53,14 +56,31 @@ def from_source(function, one, arm, x86, sir):
             function(mode_file, name),
         ))
 
-    x86_body = function(x86.parent / "dead_code.rs", "eliminate")
+    dead_code = x86.parent / "dead_code.rs"
+    publish = one(
+        r"^pub\(crate\)fnremovable_definition\(inst:&MInst\)->Option<VReg>\{"
+        r"if(!?)matches!\(inst,MInst::BranchlessFlagPublish\{\.\.\}\)"
+        r"\{None\}else\{inst\.def\(\)\}\}$",
+        function(dead_code, "removable_definition"),
+    )
+    # Check the instruction tag independently of the rustc visitor.
+    mir = x86.parent.parent / "mir.rs"
+    body = one(r"(?ms)^pub\s+enum\s+MInst\s*\{(.*?)^\}", mir.read_text())
+    body = re.sub(r"//[^\n]*|\s+", "", body)
+    fields = re.sub(r"\{[^{}]*\}|\(\w+\)", "", body)
+    if not re.fullmatch(r"(?:\w+,)+", fields) or fields.split(",").index("BranchlessFlagPublish") != 79:
+        raise ValueError("unexpected instruction tags in x86 DCE")
+    x86_body = function(dead_code, "eliminate")
+    one(r"ifletSome\(dst\)=removable_definition\(inst\)\{definitions\[dst\.0asusize\]="
+        r"Some\(ValueDefinition::Instruction\{block:block_index,instruction,\}\);\}"
+        r"else\{forsourceininst\.uses\(\)\{mark\(source,&mutlive,&mutwork\);\}\}", x86_body)
     push, value = one(
         r"if(!?)std::mem::replace\(&mutlive\[value\.0asusize\],(true|false)\)\{work\.push\(value\);\}",
         x86_body,
     )
     seed = one(r"if(!?)remove_unused_phis\{mark\(phi\.dst,&mutlive,&mutwork\);\}", x86_body)
     x86_test, filt = one(
-        r"block\.insts\.retain\(\|inst\|inst\.def\(\)\.(\w+)\(\|dst\|live\[dst\.0asusize\]\)\);"
+        r"block\.insts\.retain\(\|inst\|removable_definition\(inst\)\.(\w+)\(\|dst\|live\[dst\.0asusize\]\)\);"
         r"if(!?)remove_unused_phis\{block\.phis\.retain\(\|phi\|live\[phi\.dst\.0asusize\]\);\}",
         x86_body,
     )
@@ -92,7 +112,7 @@ def from_source(function, one, arm, x86, sir):
         function(sir, "remove_unreachable_blocks"),
     )
     return Rules(
-        arm_op == "||", none_case(arm_test), none_case(x86_test),
+        arm_op == "||", none_case(arm_test), none_case(x86_test), not publish,
         mode("dead_code_eliminate"), mode("dead_code_eliminate_preserving_phis"),
         not seed, not filt, boolean(value), not push, boolean(no_def), op == "||", entry == "==", not unreachable,
     )
@@ -166,10 +186,65 @@ def arm_rules(text):
     return is_or, none_case(method["method"])
 
 
+def x86_candidate(text):
+    """Check both edges of the classification and how elimination seeds live uses."""
+    g = graph(text, "dead_code::removable_definition")
+    tag = match(g["bb0"], "$d = discriminant((*_1)); switchInt(move $d) -> [79: @publish, otherwise: @other];")
+    test = match(g[tag["publish"]], "$flag = const true; goto -> @join;")
+    match(g[tag["other"]], "$flag = const false; goto -> @join;", **test)
+    branch = match(g[test["join"]], BRANCH, flag=test["flag"])
+    publish = "::None" in g[branch["yes"]]
+    keep, dst = ("yes", "no") if publish else ("no", "yes")
+    end = match(g[branch[keep]], "_0 = Option::<native::mir::VReg>::None; goto -> @next;")
+    match(g[branch[dst]], "_0 = native::mir::MInst::def(copy _1)" + CALL, **end)
+    match(g[end["next"]], "return;")
+
+    g = graph(text, "eliminate", Mark=0)
+    r = PathReader(g)
+    (r.label,) = (key for key, code in g.items() if "removable_definition(" in code)
+    r.call(
+        "$instruction = copy ((($item as Some).0: (usize, &native::mir::MInst)).0: usize); "
+        "$inst = copy ((($item as Some).0: (usize, &native::mir::MInst)).1: &native::mir::MInst); "
+        "$candidate = dead_code::removable_definition(copy $inst)"
+    )
+    r.option("candidate", "effect")
+    r.call(
+        "$dst = copy (($candidate as Some).0: native::mir::VReg); "
+        "$site = masks::ValueDefinition::Instruction { block: copy $block_index, instruction: copy $instruction }; "
+        "$def = Option::<masks::ValueDefinition>::Some(move $site); $vec = &mut $definitions; "
+        "$reg = copy ($dst.0: u32); $idx = move $reg as usize (IntToInt); "
+        "$slot = <Vec<Option<masks::ValueDefinition>> as IndexMut<usize>>::index_mut(move $vec, move $idx)"
+    )
+    r.block("(*$slot) = move $def; goto -> @outer;")
+    r.at("effect").call("$uses = native::mir::MInst::uses(copy $inst)")
+    r.call("$values = <Uses as IntoIterator>::into_iter(move $uses)")
+    r.block("$iter = move $values; goto -> @loop;")
+    r.at("loop").call(
+        "$it = &mut $iter; $value = <std::iter::Take<std::array::IntoIter<native::mir::VReg, 5>> "
+        "as Iterator>::next(copy $it)"
+    )
+    r.block("$_d = discriminant($value); switchInt(move $_d) -> [0: @done, 1: @_next, otherwise: @bad];")
+    r.call(
+        "$source = copy (($value as Some).0: native::mir::VReg); $mark = &$closure; $bitmap = &mut $live; "
+        "$slice = <Vec<bool> as DerefMut>::deref_mut(copy $bitmap)"
+    )
+    r.call(
+        "$stack = &mut $work; $args = (copy $source, copy $slice, copy $stack); "
+        "$tmp = <Mark as Fn<(native::mir::VReg, &mut [bool], &mut Vec<native::mir::VReg>)>>"
+        "::call(move $mark, move $args)"
+    )
+    r.block("goto -> @loop;")
+    r.at("done").block("drop($iter) -> [return: @outer, unwind: @_cleanup];")
+    r.at("bad").block("unreachable;")
+    names = "instruction inst dst block_index definitions source live work".split()
+    check_inputs(text, "eliminate", **{name: r.bound[name] for name in names})
+    return publish
+
+
 def x86_keep(text):
     name = "eliminate::{closure#1}"
     g = graph(text, name, Closure=0)
-    start = match(g["bb0"], "$d = native::mir::MInst::def(copy _2)" + CALL)
+    start = match(g["bb0"], "$d = dead_code::removable_definition(copy _2)" + CALL)
     call = match(
         g[start["next"]],
         "$set = no_retag copy ((*_1).0: &std::vec::Vec<bool>); $pred = Closure { live: copy $set }; "
@@ -423,7 +498,7 @@ def from_mir(mir):
     sir = mir["celox-sir-opt"]
     sir_control(sir)
     return Rules(
-        *arm_rules(arm), x86_keep(x86),
+        *arm_rules(arm), x86_keep(x86), x86_candidate(x86),
         x86_mode(x86, "dead_code_eliminate"), x86_mode(x86, "dead_code_eliminate_preserving_phis"),
         *x86_phi(x86), *x86_mark(x86), *sir_keep(sir), sir_entry(sir), sir_unreachable(sir),
     )
@@ -445,6 +520,8 @@ namespace Optimizer.Projected
 def armKeep (effects : Bool) (used : Option Bool) :=
   effects {op(rules.arm_or)} used.getD {lit(rules.arm_none)}
 
+def x86Candidate {{α : Type}} (publish : Bool) (dst : Option α) :=
+  if {when(rules.x86_publish, "publish")} then none else dst
 def x86Keep (live : Option Bool) := live.getD {lit(rules.x86_none)}
 def removePhis (allocated : Bool) := if allocated then {lit(rules.after)} else {lit(rules.before)}
 def seedPhi (remove : Bool) := {when(rules.phi_seed, "remove")}
@@ -473,6 +550,10 @@ theorem armKeep_eq (effects : Bool) (used : Option Bool) :
     armKeep effects used = (effects || used.getD false) := by
   cases effects <;> cases used <;> rfl
 
+theorem x86Candidate_eq {{α : Type}} (publish : Bool) (d : Option α) :
+    x86Candidate publish d = if publish then none else d := by
+  cases publish <;> rfl
+
 theorem x86Keep_eq (live : Option Bool) : x86Keep live = live.getD true := by
   cases live <;> rfl
 
@@ -491,6 +572,7 @@ theorem dropBlock_eq (b : Bool) : dropBlock b = !b := by
   cases b <;> rfl
 
 #print axioms armKeep_eq
+#print axioms x86Candidate_eq
 #print axioms x86Keep_eq
 #print axioms phi_policy
 #print axioms mark_policy
