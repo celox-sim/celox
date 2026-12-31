@@ -46,7 +46,8 @@ endmodule"#)
 endmodule"#)
  (top Top) (run_until 0) (assert_eq q 63))
 
-; 15.3.2, 15.3.3: get takes available keys at once and otherwise blocks until
+; 15.3.2, 15.3.3: get serves waiters in strict FIFO arrival order, so a later
+; smaller request blocks behind an earlier unsatisfied larger request until
 ; enough keys are put.
 (case get_waits_until_enough_keys_are_put
  (source "get.sv" #"module Top(output int order, output int at);
@@ -60,6 +61,6 @@ endmodule"#)
   join
  end
 endmodule"#)
- (top Top) (run_until 1) (assert_eq order 2)
- (run_until 2) (assert_eq order 2)
- (run_until 3) (assert_eq order 21) (assert_eq at 3))
+ (top Top) (run_until 1) (assert_eq order 0)
+ (run_until 2) (assert_eq order 0)
+ (run_until 3) (assert_eq order 12) (assert_eq at 3))

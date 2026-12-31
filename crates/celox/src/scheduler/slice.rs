@@ -559,6 +559,155 @@ impl<'a> CombSlicer<'a> {
         self.slice_with_control(reads, true)
     }
 
+    /// Whether any store in `self.units` to storage outside `eager_stores` is
+    /// control-dependent on a surviving branch/switch of `eager` whose
+    /// selector depends on retained storage in `eager_retained`.
+    ///
+    /// Running `eager` mutates `eager_retained`, so a later full settle can
+    /// take a different arm at that branch and overwrite or drop a deferred
+    /// store even when every path writes that deferred home.
+    pub(super) fn mutates_deferred_guard(
+        &self,
+        eager: &[Unit],
+        eager_stores: &HashSet<AbsoluteAddr>,
+        eager_retained: &HashSet<AbsoluteAddr>,
+    ) -> bool {
+        if eager.is_empty() || eager_retained.is_empty() {
+            return false;
+        }
+        debug_assert_eq!(eager.len(), self.units.len());
+        let mut mutated_controllers: Vec<HashSet<BlockId>> =
+            vec![HashSet::default(); self.units.len()];
+        let mut any_controller = false;
+        for (unit_index, eager_unit) in eager.iter().enumerate() {
+            for (&block_id, block) in &eager_unit.blocks {
+                let Some(sel) = selector(&block.terminator) else {
+                    continue;
+                };
+                if self.register_depends_on_storage(unit_index, sel, eager_retained) {
+                    mutated_controllers[unit_index].insert(block_id);
+                    any_controller = true;
+                }
+            }
+        }
+        if !any_controller {
+            return false;
+        }
+        for (&home, locations) in &self.stores {
+            if eager_stores.contains(&home) {
+                continue;
+            }
+            for &(unit_index, block_id, _) in locations {
+                if !mutated_controllers[unit_index].is_empty()
+                    && self.is_control_dependent_on(
+                        unit_index,
+                        block_id,
+                        &mutated_controllers[unit_index],
+                    )
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn register_depends_on_storage(
+        &self,
+        unit_index: usize,
+        register: RegisterId,
+        targets: &HashSet<AbsoluteAddr>,
+    ) -> bool {
+        let mut seen: HashSet<Need> = HashSet::default();
+        let mut work = vec![Need::Register(unit_index, register)];
+        while let Some(need) = work.pop() {
+            if !seen.insert(need) {
+                continue;
+            }
+            match need {
+                Need::Storage(address) => {
+                    if targets.contains(&address) {
+                        return true;
+                    }
+                    for &(u, block, position) in self.stores.get(&address).into_iter().flatten() {
+                        let inst = &self.units[u].blocks[&block].instructions[position];
+                        for read in read_storage(inst) {
+                            let rep = self.representative(read.absolute_addr());
+                            if targets.contains(&rep) {
+                                return true;
+                            }
+                            work.push(Need::Storage(rep));
+                        }
+                        inst.for_each_use(|r| work.push(Need::Register(u, r)));
+                        work.push(Need::Block(u, block));
+                    }
+                }
+                Need::Register(u, reg) => match self.indexed[u].definitions.get(&reg) {
+                    Some(&Definition::Instruction(block, position)) => {
+                        let inst = &self.units[u].blocks[&block].instructions[position];
+                        for read in read_storage(inst) {
+                            let rep = self.representative(read.absolute_addr());
+                            if targets.contains(&rep) {
+                                return true;
+                            }
+                            work.push(Need::Storage(rep));
+                        }
+                        inst.for_each_use(|r| work.push(Need::Register(u, r)));
+                        work.push(Need::Block(u, block));
+                    }
+                    Some(&Definition::Parameter(block, position)) => {
+                        for (predecessor, arguments) in
+                            self.indexed[u].incoming.get(&block).into_iter().flatten()
+                        {
+                            if let Some(&argument) = arguments.get(position) {
+                                work.push(Need::Register(u, argument));
+                            }
+                            work.push(Need::Block(u, *predecessor));
+                        }
+                        work.push(Need::Block(u, block));
+                    }
+                    None => {}
+                },
+                Need::Block(u, block) => {
+                    for &(controller, ctrl_sel) in
+                        self.indexed[u].control.get(&block).into_iter().flatten()
+                    {
+                        work.push(Need::Register(u, ctrl_sel));
+                        work.push(Need::Block(u, controller));
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    fn is_control_dependent_on(
+        &self,
+        unit_index: usize,
+        block: BlockId,
+        controllers: &HashSet<BlockId>,
+    ) -> bool {
+        let mut seen: HashSet<BlockId> = HashSet::default();
+        let mut stack = vec![block];
+        while let Some(current) = stack.pop() {
+            if !seen.insert(current) {
+                continue;
+            }
+            for &(controller, _) in self.indexed[unit_index]
+                .control
+                .get(&current)
+                .into_iter()
+                .flatten()
+            {
+                if controllers.contains(&controller) {
+                    return true;
+                }
+                stack.push(controller);
+            }
+        }
+        false
+    }
+
     fn slice_with_control(
         &self,
         reads: impl IntoIterator<Item = AbsoluteAddr>,
