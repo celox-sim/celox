@@ -273,11 +273,16 @@ fn point_type(
     // The automatic bins of an enumeration are its enumerators (19.5.3).
     let members = match &packed.element {
         semantic_types::PackedElement::Enum { array_dims: 0, .. } => {
-            let domain = builder.session.types.enum_domain(ty).ok_or_else(|| {
-                unsupported(
-                    "covergroup coverpoint of an enumeration whose members have no known values (IEEE 1800-2023 19.5.3)",
-                )
-            })?;
+            let domain = builder
+                .session
+                .types
+                .enum_domain(ty)
+                .filter(|domain| !domain.has_unknown())
+                .ok_or_else(|| {
+                    unsupported(
+                        "covergroup coverpoint of an enumeration whose members have no known values (IEEE 1800-2023 19.5.3)",
+                    )
+                })?;
             domain
                 .members
                 .iter()

@@ -17,6 +17,7 @@ pub(super) fn state_type() -> Type {
             .map(|(name, value)| enums::EnumMember {
                 name: name.into(),
                 value,
+                mask: 0,
             })
             .collect(),
         width: 32,

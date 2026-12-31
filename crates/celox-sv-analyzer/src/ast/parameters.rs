@@ -74,6 +74,7 @@ pub(super) fn binding_keys(name: &str, env: &ConstEnv, packed_count: usize) -> V
         unbounded_parameter_marker(name),
         parameter_width_marker(name),
         parameter_signed_marker(name),
+        dimensions::parameter_two_state_marker(name),
         parameter_rank_marker(name),
         dimensions,
         parameter_signed_element_marker(name),
@@ -1215,6 +1216,7 @@ fn add_parameter_keys(keys: &mut Vec<String>, parameter: &Parameter) {
         local_parameter_marker(name),
         parameter_width_marker(name),
         parameter_signed_marker(name),
+        dimensions::parameter_two_state_marker(name),
         parameter_dimensions_marker(name),
         parameter_rank_marker(name),
         parameter_signed_element_marker(name),
@@ -2431,6 +2433,10 @@ fn bind_parameter_tracking_members(
         if let Some(ty) = parameter.resolved_type(types) {
             types.insert(parameter.name().to_string(), ty);
             insert_parameter_type_markers(env, parameter.name(), ty);
+            env.insert(
+                dimensions::parameter_two_state_marker(parameter.name()),
+                i128::from(parameter.declared_is_2state),
+            );
             let rank = if parameter.floating.is_some() {
                 0
             } else if parameter.packed_ranges.is_empty() {
@@ -2452,6 +2458,10 @@ fn bind_parameter_tracking_members(
     if let Some(ty) = parameter.resolved_type(types) {
         types.insert(parameter.name().to_string(), ty);
         insert_parameter_type_markers(env, parameter.name(), ty);
+        env.insert(
+            dimensions::parameter_two_state_marker(parameter.name()),
+            i128::from(parameter.declared_is_2state),
+        );
         let rank = if parameter.floating.is_some() {
             0
         } else if parameter.packed_ranges.is_empty() {
@@ -2544,7 +2554,12 @@ pub(super) fn parameter_element_literal(
     env: &ConstEnv,
 ) -> Option<String> {
     let (bounds, signed) = parameter_element_shape(name, indices, env)?;
-    packed_select_literal(&bounds, indices, signed, 'x', || env.get(name).copied())
+    let fill = if dimensions::parameter_is_two_state_in_const_env(env, name) {
+        '0'
+    } else {
+        'x'
+    };
+    packed_select_literal(&bounds, indices, signed, fill, || env.get(name).copied())
 }
 
 /// The bounds of the packed dimensions of the packed parameter `name`,
@@ -3028,6 +3043,19 @@ pub(super) fn enum_members_of(
                     member_type.width,
                     member_type.signed,
                 )
+                .or_else(|| {
+                    typecheck::unsized_based_xz_extension(&literal).and_then(|_| {
+                        let resized = typecheck::parse_integral_literal_for_width(
+                            &literal,
+                            Some(member_type.width),
+                        )?;
+                        Some(resize_integral_literal_for_cast(
+                            resized,
+                            member_type.width,
+                            member_type.signed,
+                        ))
+                    })
+                })
                 .unwrap_or(literal),
             ),
             value => value,
@@ -3299,9 +3327,10 @@ fn parameter_value_env_filtered(
                     Expr::Literal(literal) => {
                         let resized = resize_unbased_fill_literal_for_cast(&literal, width, signed)
                             .or_else(|| {
-                                typecheck::parse_integral_literal(&literal).map(|literal| {
-                                    resize_integral_literal_for_cast(literal, width, signed)
-                                })
+                                typecheck::parse_integral_literal_for_width(&literal, Some(width))
+                                    .map(|literal| {
+                                        resize_integral_literal_for_cast(literal, width, signed)
+                                    })
                             });
                         resized.map_or_else(
                             || Expr::Resize {
@@ -3363,7 +3392,18 @@ fn replace_oob_const_selects_with_unknown(
         ConstExpr::Select { expr, bit } => {
             let expr = replace_oob_const_selects_with_unknown(tree, *expr, const_env);
             let bit = replace_oob_const_selects_with_unknown(tree, *bit, const_env);
-            if let ConstExpr::Literal(literal) = &expr
+            let (two_state, literal) = match &expr {
+                ConstExpr::Unary {
+                    op: UnaryOp::ToTwoState,
+                    expr,
+                } => match expr.as_ref() {
+                    ConstExpr::Literal(literal) => (true, Some(literal)),
+                    _ => (false, None),
+                },
+                ConstExpr::Literal(literal) => (false, Some(literal)),
+                _ => (false, None),
+            };
+            if let Some(literal) = literal
                 && let Some(width) =
                     typecheck::parse_integral_literal(literal).map(|literal| literal.width)
                 && match eval_ast_const_expr(functions, &bit, const_env) {
@@ -3373,7 +3413,7 @@ fn replace_oob_const_selects_with_unknown(
                     None => const_expr_contains_unknown_literal(&bit),
                 }
             {
-                ConstExpr::Literal("1'bx".to_string())
+                ConstExpr::Literal(if two_state { "1'b0" } else { "1'bx" }.to_string())
             } else {
                 ConstExpr::Select {
                     expr: Box::new(expr),
@@ -3541,11 +3581,30 @@ pub(super) fn substitute_typed_parameter_literals_with_lookup(
     constants: &ConstEnv,
     parameter_types: &impl Fn(&str) -> Option<ExprType>,
 ) -> ConstExpr {
+    let literal_for = |name: &str| {
+        let (Some(value), Some(ty)) = (constants.get(name), parameter_types(name)) else {
+            return None;
+        };
+        Some(ConstExpr::Literal(format_typed_parameter_literal(
+            *value, ty.width, ty.signed,
+        )))
+    };
     expr.rewrite(&mut |node| match node {
+        ConstExpr::Select { expr, .. } | ConstExpr::SelectRange { expr, .. } => {
+            if let ConstExpr::Ident(name) = expr.as_ref()
+                && dimensions::parameter_is_two_state_in_const_env(constants, name)
+                && let Some(literal) = literal_for(name)
+            {
+                **expr = ConstExpr::Unary {
+                    op: UnaryOp::ToTwoState,
+                    expr: Box::new(literal),
+                };
+            }
+            false
+        }
         ConstExpr::Ident(name) => {
-            if let (Some(value), Some(ty)) = (constants.get(name.as_str()), parameter_types(name)) {
-                *node =
-                    ConstExpr::Literal(format_typed_parameter_literal(*value, ty.width, ty.signed));
+            if let Some(literal) = literal_for(name) {
+                *node = literal;
             }
             true
         }

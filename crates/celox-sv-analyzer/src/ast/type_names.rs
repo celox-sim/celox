@@ -394,6 +394,9 @@ fn operand_type(
             if let Some(r#type) = class_operand(tree, session, &name, context)? {
                 return Ok(r#type);
             }
+            if name == "mailbox" {
+                return Ok(classes::handle(&mut session.types, mailboxes::UNTYPED));
+            }
             Err(unsupported_operand(format!("`{name}`")))
         }
         celox_sv_syntax::ExprKind::Member { .. } => {
@@ -434,7 +437,33 @@ fn operand_type(
             }
             Err(unsupported_operand("this member or hierarchical name"))
         }
-        celox_sv_syntax::ExprKind::Parameterized { .. } => {
+        celox_sv_syntax::ExprKind::Parameterized {
+            expression,
+            arguments,
+        } => {
+            let segment = |name: &celox_sv_syntax::Name, arguments| celox_sv_syntax::TypeSegment {
+                name: name.clone(),
+                arguments,
+            };
+            let path = match &native.expression(*expression).kind {
+                celox_sv_syntax::ExprKind::Name(name) => {
+                    vec![segment(name, Some(arguments.clone()))]
+                }
+                celox_sv_syntax::ExprKind::Member {
+                    expression: scope,
+                    separator,
+                    name,
+                } if separator == "::" => match &native.expression(*scope).kind {
+                    celox_sv_syntax::ExprKind::Name(scope) => {
+                        vec![segment(scope, None), segment(name, Some(arguments.clone()))]
+                    }
+                    _ => Vec::new(),
+                },
+                _ => Vec::new(),
+            };
+            if let Some(r#type) = mailboxes::named_type(&path, tree, session, context)? {
+                return Ok(*r#type);
+            }
             expression_binding::named_class(tree, session, argument, native, context)?
                 .map(|class| classes::handle(&mut session.types, &class))
                 .ok_or_else(|| unsupported_operand("this class"))
@@ -670,12 +699,20 @@ fn enum_name(
     let constants = domain
         .members
         .iter()
-        .map(|member| {
-            let (sign, magnitude) = match domain.value_of(member) {
-                crate::ast::enums::MemberValue::Negative(value) => ("-", value.unsigned_abs()),
-                crate::ast::enums::MemberValue::NonNegative(value) => ("", value),
-            };
-            format!("{}={sign}{width}'{signing}d{magnitude}", member.name)
+        .map(|member| match domain.value_of(member) {
+            crate::ast::enums::MemberValue::Negative(value) => {
+                format!(
+                    "{}=-{width}'{signing}d{}",
+                    member.name,
+                    value.unsigned_abs()
+                )
+            }
+            crate::ast::enums::MemberValue::NonNegative(value) => {
+                format!("{}={width}'{signing}d{value}", member.name)
+            }
+            value @ crate::ast::enums::MemberValue::Unknown { .. } => {
+                format!("{}={}", member.name, value.literal(width, domain.signed))
+            }
         })
         .collect::<Vec<_>>();
     name.push_str(&constants.join(","));
@@ -822,6 +859,15 @@ fn declared_class_name(
             "covergroup type as the operand of `$typename` (IEEE 1800-2023 19.3, 20.6.1)",
         ));
     }
+    if class == processes::CLASS {
+        return Ok("std::process".to_owned());
+    }
+    if class == semaphores::CLASS {
+        return Ok("std::semaphore".to_owned());
+    }
+    if mailboxes::is_class(class) {
+        return Ok("std::mailbox".to_owned());
+    }
     let generic = classes::specializations::lookup(session, class)
         .or_else(|| session.foreign.specialization(class))
         .map_or_else(
@@ -844,6 +890,72 @@ fn declared_class_name(
     }
 }
 
+/// The `$typename` string of built-in `std::mailbox` or `std::mailbox#(T)`
+/// (IEEE 1800-2023 20.6.1, 26.7, Annex G).
+fn mailbox_class_name(
+    class: &str,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    env: &ConstEnv,
+) -> Converted<String> {
+    if class == mailboxes::UNTYPED {
+        return Ok("std::mailbox".to_owned());
+    }
+    let Decl::Class(decl) = session.types.class(class) else {
+        unreachable!("a class declares a class");
+    };
+    let recorded = match session.types.decl(decl).arguments.as_deref() {
+        Some([semantic_types::ClassArgument::Type(id)]) => Some(*id),
+        _ => None,
+    };
+    if let Some(id) = recorded {
+        return Ok(format!(
+            "std::mailbox#({})",
+            name_of(id, tree, session, env)?
+        ));
+    }
+    let Some((spelling, shape)) = class
+        .strip_prefix("$builtin::mailbox#(")
+        .and_then(|rest| rest.rsplit_once(")@"))
+    else {
+        return Err(unsupported_operand(format!("class `{class}`")));
+    };
+    let mut fields = shape.split(',');
+    let kind = fields
+        .nth(3)
+        .filter(|_| fields.next().is_none())
+        .and_then(|field| field.parse::<u32>().ok())
+        .ok_or_else(|| unsupported_operand(format!("class `{class}`")))?;
+    let argument = match kind {
+        1 => "string".to_owned(),
+        2 => class_name(spelling, tree, session, env)?,
+        3 => "std::process".to_owned(),
+        4 => "event".to_owned(),
+        7 => "real".to_owned(),
+        8 => "shortreal".to_owned(),
+        9 => "chandle".to_owned(),
+        10 => spelling.to_owned(),
+        0 => {
+            if spelling.contains(" signed@") {
+                return Err(unsupported_operand("a packed array of a signed type"));
+            }
+            if spelling.contains('@') {
+                return Err(unsupported_operand(format!(
+                    "class `{class}` without its parameters"
+                )));
+            }
+            spelling.to_owned()
+        }
+        5 | 6 => {
+            return Err(unsupported_operand(format!(
+                "class `{class}` without its parameters"
+            )));
+        }
+        _ => return Err(unsupported_operand(format!("class `{class}`"))),
+    };
+    Ok(format!("std::mailbox#({argument})"))
+}
+
 /// Class specialization `class`, prefixed with the scope that declares the
 /// class, followed by the parameter values of a parameterized class (8.25).
 fn class_name(
@@ -854,6 +966,12 @@ fn class_name(
 ) -> Converted<String> {
     if class == processes::CLASS {
         return Ok("std::process".to_owned());
+    }
+    if class == semaphores::CLASS {
+        return Ok("std::semaphore".to_owned());
+    }
+    if mailboxes::is_class(class) {
+        return mailbox_class_name(class, tree, session, env);
     }
     let specialization = classes::specializations::lookup(session, class)
         .or_else(|| session.foreign.specialization(class));

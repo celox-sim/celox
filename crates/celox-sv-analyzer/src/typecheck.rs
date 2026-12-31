@@ -256,6 +256,22 @@ pub(crate) fn eval_const_expr_in_env_budgeted(
     if real::needs_real_evaluation(expr, constants.functions()) {
         return real::evaluate_budgeted(expr, constants, budget).map(real::round_to_i128);
     }
+    if constants.functions().is_some()
+        && !matches!(
+            expr,
+            ConstExpr::Function {
+                callee: Callee::Subroutine(_),
+                ..
+            }
+        )
+        && expr.calls_subroutine()
+    {
+        if requires_unbound_value_in_env(expr, constants) {
+            return None;
+        }
+        let materialized = materialize_subroutine_calls(expr, constants, budget)?;
+        return eval_const_expr_in_env_budgeted(&materialized, constants, budget);
+    }
     match expr {
         ConstExpr::Literal(_) => unreachable!("literal handled before real evaluation"),
         ConstExpr::Ident(name) => constants.get(name).copied(),
@@ -296,17 +312,20 @@ pub(crate) fn eval_const_expr_in_env_budgeted(
             };
             literal_as_i128(&format_typed_constant_literal(value, *width, *signed))
         }
-        ConstExpr::Select { expr, bit } => {
+        ConstExpr::Select { expr: operand, bit } => {
+            if let Some(literal) = integral_literal_from_const_expr(expr) {
+                return integral_literal_as_i128(&literal, false);
+            }
             let bit = eval_const_expr_in_env_budgeted(bit, constants, budget)?;
             let bit = usize::try_from(bit).ok()?;
-            if let ConstExpr::Literal(value) = &**expr {
+            if let ConstExpr::Literal(value) = &**operand {
                 let value = parse_integral_literal(value)?;
                 if bit >= value.width || value.mask.bit(bit as u64) {
                     return None;
                 }
                 return Some(value.value.bit(bit as u64) as i128);
             }
-            let value = eval_const_expr_in_env_budgeted(expr, constants, budget)?;
+            let value = eval_const_expr_in_env_budgeted(operand, constants, budget)?;
             let bit = u32::try_from(bit).ok()?;
             value.checked_shr(bit).map(|value| value & 1)
         }
@@ -463,11 +482,16 @@ pub(crate) fn eval_const_expr_in_env_budgeted(
             condition,
             then_expr,
             else_expr,
-        } => match eval_const_truth(condition, constants, budget)? {
-            Some(true) => eval_const_expr_in_env_budgeted(then_expr, constants, budget),
-            Some(false) => eval_const_expr_in_env_budgeted(else_expr, constants, budget),
-            None => merge_unknown_const_mux_arms(then_expr, else_expr, constants, budget),
-        },
+        } => {
+            if let Some(literal) = integral_literal_from_const_expr(expr) {
+                return integral_literal_as_i128(&literal, literal.signed);
+            }
+            match eval_const_truth(condition, constants, budget)? {
+                Some(true) => eval_const_expr_in_env_budgeted(then_expr, constants, budget),
+                Some(false) => eval_const_expr_in_env_budgeted(else_expr, constants, budget),
+                None => merge_unknown_const_mux_arms(then_expr, else_expr, constants, budget),
+            }
+        }
     }
 }
 
@@ -526,6 +550,409 @@ fn requires_unbound_value(expr: &ConstExpr, constants: &impl Constants) -> bool 
     false
 }
 
+fn requires_unbound_value_in_env(expr: &ConstExpr, constants: &dyn ConstantEnvironment) -> bool {
+    let is_unbound =
+        |name: &str| constants.get(name).is_none() && constants.literal(name).is_none();
+    match expr {
+        ConstExpr::Literal(_) | ConstExpr::Function { .. } => return false,
+        ConstExpr::Ident(name) => return is_unbound(name),
+        _ => {}
+    }
+    let mut pending = vec![expr];
+    while let Some(expr) = pending.pop() {
+        match expr {
+            ConstExpr::Ident(name) if is_unbound(name) => return true,
+            ConstExpr::Unary { expr, .. } | ConstExpr::Resize { expr, .. } => pending.push(expr),
+            ConstExpr::Select { expr, bit } => pending.extend([bit.as_ref(), expr.as_ref()]),
+            ConstExpr::SelectRange { expr, msb, lsb, .. } => {
+                pending.extend([lsb.as_ref(), msb.as_ref(), expr.as_ref()]);
+            }
+            ConstExpr::Binary { left, op, right } => {
+                if !matches!(op, BinaryOp::LogicAnd | BinaryOp::LogicOr) {
+                    pending.push(right);
+                }
+                pending.push(left);
+            }
+            ConstExpr::Mux { condition, .. } => pending.push(condition),
+            ConstExpr::Function { .. } | ConstExpr::Literal(_) | ConstExpr::Ident(_) => {}
+        }
+    }
+    false
+}
+
+/// Replace reachable constant function calls in `expr` with sized literals of
+/// their declared return types so enclosing arithmetic, shifts, comparisons,
+/// and bit-vector system functions apply IEEE 1800-2023 sizing and wrapping.
+/// Short-circuits `&&`, `||`, and `?:` so skipped branches are not invoked.
+fn materialize_subroutine_calls(
+    expr: &ConstExpr,
+    constants: &dyn ConstantEnvironment,
+    budget: &mut Budget,
+) -> Option<ConstExpr> {
+    if !expr.calls_subroutine() {
+        return Some(expr.clone());
+    }
+    if real::is_real_predicate(expr, constants.functions()) {
+        let value = real::evaluate_budgeted(expr, constants, budget)?;
+        return Some(ConstExpr::Literal(
+            if value != 0.0 { "1'b1" } else { "1'b0" }.into(),
+        ));
+    }
+    match expr {
+        ConstExpr::Literal(_) | ConstExpr::Ident(_) => {
+            unreachable!("leaf cannot call a subroutine")
+        }
+        ConstExpr::Function {
+            callee: Callee::Subroutine(name),
+            args,
+            ..
+        } => {
+            if constants
+                .functions()
+                .is_some_and(|functions| functions.returns_real(name))
+            {
+                return None;
+            }
+            let literal = crate::ast::const_functions::eval_call_literal_budgeted(
+                name, args, constants, budget,
+            )?;
+            if literal.width == 0 || literal.width > crate::ast::MAX_CONSTANT_VALUE_BITS {
+                return None;
+            }
+            Some(ConstExpr::Literal(format_integral_literal_binary(&literal)))
+        }
+        ConstExpr::Function {
+            callee:
+                Callee::System(
+                    function @ (SystemFunction::Rtoi
+                    | SystemFunction::Realtobits
+                    | SystemFunction::Shortrealtobits),
+                ),
+            args,
+            ..
+        } => {
+            let (width, signed) = function.result_type()?;
+            let value = eval_system_function(*function, args, constants, budget)?;
+            Some(ConstExpr::Literal(format_typed_constant_literal(
+                value, width, signed,
+            )))
+        }
+        ConstExpr::Function {
+            callee: callee @ (Callee::System(_) | Callee::Stream(_) | Callee::String(_)),
+            args,
+            site,
+        } => Some(ConstExpr::Function {
+            callee: callee.clone(),
+            args: args
+                .iter()
+                .map(|arg| materialize_subroutine_calls(arg, constants, budget))
+                .collect::<Option<Vec<_>>>()?,
+            site: *site,
+        }),
+        ConstExpr::Function {
+            callee: Callee::Checked { width, signed, .. },
+            args,
+            ..
+        } => {
+            let [guard, payload] = args.as_slice() else {
+                return None;
+            };
+            if eval_const_expr_in_env_budgeted(guard, constants, budget)? == 0 {
+                return None;
+            }
+            let payload = materialize_subroutine_calls(payload, constants, budget)?;
+            Some(ConstExpr::Resize {
+                expr: Box::new(payload),
+                width: *width,
+                signed: *signed,
+            })
+        }
+        ConstExpr::Function {
+            callee: Callee::Lookup { width, signed },
+            args,
+            ..
+        } => {
+            let (selector, rest) = args.split_first()?;
+            let (default, pairs) = rest.split_last()?;
+            let selector = eval_const_expr_in_env_budgeted(selector, constants, budget)?;
+            let (pairs, []) = pairs.as_chunks::<2>() else {
+                return None;
+            };
+            let mut value = default;
+            for [key, candidate] in pairs {
+                if eval_const_expr_in_env_budgeted(key, constants, budget)? == selector {
+                    value = candidate;
+                    break;
+                }
+            }
+            let value = materialize_subroutine_calls(value, constants, budget)?;
+            Some(ConstExpr::Resize {
+                expr: Box::new(value),
+                width: *width,
+                signed: *signed,
+            })
+        }
+        ConstExpr::Function {
+            callee: Callee::ElementConditional(_),
+            args,
+            ..
+        } => {
+            let [value] = args.as_slice() else {
+                return None;
+            };
+            materialize_subroutine_calls(value, constants, budget)
+        }
+        ConstExpr::Function {
+            callee: Callee::Object(_),
+            ..
+        } => None,
+        ConstExpr::Resize {
+            expr: operand,
+            width,
+            signed,
+        } => {
+            if real::has_real_type_with(operand, constants.functions()) {
+                let value =
+                    real::round_to_i128(real::evaluate_budgeted(operand, constants, budget)?);
+                return Some(ConstExpr::Literal(format_typed_constant_literal(
+                    value, *width, *signed,
+                )));
+            }
+            Some(ConstExpr::Resize {
+                expr: Box::new(materialize_subroutine_calls(operand, constants, budget)?),
+                width: *width,
+                signed: *signed,
+            })
+        }
+        ConstExpr::Unary { op, expr: operand } => Some(ConstExpr::Unary {
+            op: *op,
+            expr: Box::new(materialize_subroutine_calls(operand, constants, budget)?),
+        }),
+        ConstExpr::Select { expr: operand, bit } => Some(ConstExpr::Select {
+            expr: Box::new(materialize_subroutine_calls(operand, constants, budget)?),
+            bit: Box::new(materialize_subroutine_calls(bit, constants, budget)?),
+        }),
+        ConstExpr::SelectRange {
+            expr: operand,
+            msb,
+            lsb,
+            signed,
+        } => Some(ConstExpr::SelectRange {
+            expr: Box::new(materialize_subroutine_calls(operand, constants, budget)?),
+            msb: Box::new(materialize_subroutine_calls(msb, constants, budget)?),
+            lsb: Box::new(materialize_subroutine_calls(lsb, constants, budget)?),
+            signed: *signed,
+        }),
+        ConstExpr::Binary { left, op, right }
+            if matches!(op, BinaryOp::LogicAnd | BinaryOp::LogicOr) =>
+        {
+            let left = materialize_subroutine_calls(left, constants, budget)?;
+            if let Some(truth) = eval_const_truth(&left, constants, budget)?
+                && ((*op == BinaryOp::LogicAnd && !truth) || (*op == BinaryOp::LogicOr && truth))
+            {
+                return Some(ConstExpr::Literal(
+                    if truth { "1'b1" } else { "1'b0" }.into(),
+                ));
+            }
+            let right = materialize_subroutine_calls(right, constants, budget)?;
+            Some(ConstExpr::Binary {
+                left: Box::new(left),
+                op: *op,
+                right: Box::new(right),
+            })
+        }
+        ConstExpr::Binary { left, op, right } => Some(ConstExpr::Binary {
+            left: Box::new(materialize_subroutine_calls(left, constants, budget)?),
+            op: *op,
+            right: Box::new(materialize_subroutine_calls(right, constants, budget)?),
+        }),
+        ConstExpr::Mux {
+            condition,
+            then_expr,
+            else_expr,
+        } => {
+            let truth = if real::has_real_type_with(condition, constants.functions()) {
+                Some(real::evaluate_budgeted(condition, constants, budget)? != 0.0)
+            } else {
+                let condition = materialize_subroutine_calls(condition, constants, budget)?;
+                eval_const_truth(&condition, constants, budget)?
+            };
+            match truth {
+                Some(true) => {
+                    let then_expr = materialize_subroutine_calls(then_expr, constants, budget)?;
+                    let else_expr = stub_subroutine_calls(else_expr, constants)?;
+                    Some(ConstExpr::Mux {
+                        condition: Box::new(ConstExpr::Literal("1'b1".into())),
+                        then_expr: Box::new(then_expr),
+                        else_expr: Box::new(else_expr),
+                    })
+                }
+                Some(false) => {
+                    let else_expr = materialize_subroutine_calls(else_expr, constants, budget)?;
+                    let then_expr = stub_subroutine_calls(then_expr, constants)?;
+                    Some(ConstExpr::Mux {
+                        condition: Box::new(ConstExpr::Literal("1'b0".into())),
+                        then_expr: Box::new(then_expr),
+                        else_expr: Box::new(else_expr),
+                    })
+                }
+                None => Some(ConstExpr::Mux {
+                    condition: Box::new(ConstExpr::Literal("1'bx".into())),
+                    then_expr: Box::new(materialize_subroutine_calls(
+                        then_expr, constants, budget,
+                    )?),
+                    else_expr: Box::new(materialize_subroutine_calls(
+                        else_expr, constants, budget,
+                    )?),
+                }),
+            }
+        }
+    }
+}
+
+fn format_typed_zero_literal(width: usize, signed: bool) -> String {
+    let signing = if signed { "s" } else { "" };
+    format!("{width}'{signing}d0")
+}
+
+/// Replace subroutine calls in an untaken conditional arm with typed zero
+/// literals of their return type so IEEE 1800-2023 width and signedness rules
+/// still include the skipped arm without executing its calls.
+fn stub_subroutine_calls(
+    expr: &ConstExpr,
+    constants: &dyn ConstantEnvironment,
+) -> Option<ConstExpr> {
+    if !expr.calls_subroutine() {
+        return Some(expr.clone());
+    }
+    if real::is_real_predicate(expr, constants.functions()) {
+        return Some(ConstExpr::Literal("1'b0".into()));
+    }
+    if real::has_real_type_with(expr, constants.functions()) {
+        return None;
+    }
+    match expr {
+        ConstExpr::Literal(_) | ConstExpr::Ident(_) => {
+            unreachable!("leaf cannot call a subroutine")
+        }
+        ConstExpr::Function {
+            callee: Callee::Subroutine(name),
+            ..
+        } => {
+            let (width, signed) = constants.functions()?.return_type_in_env(name, constants)?;
+            if width == 0 || width > crate::ast::MAX_CONSTANT_VALUE_BITS {
+                return None;
+            }
+            Some(ConstExpr::Literal(format_typed_zero_literal(width, signed)))
+        }
+        ConstExpr::Function { callee, args, site } => {
+            if let Some((width, signed)) = callee.result_type() {
+                if width == 0 || width > crate::ast::MAX_CONSTANT_VALUE_BITS {
+                    return None;
+                }
+                return Some(ConstExpr::Literal(format_typed_zero_literal(width, signed)));
+            }
+            match callee {
+                Callee::ElementConditional(_) => {
+                    let [value] = args.as_slice() else {
+                        return None;
+                    };
+                    stub_subroutine_calls(value, constants)
+                }
+                Callee::Object(_) => None,
+                _ => Some(ConstExpr::Function {
+                    callee: callee.clone(),
+                    args: args
+                        .iter()
+                        .map(|arg| stub_subroutine_calls(arg, constants))
+                        .collect::<Option<Vec<_>>>()?,
+                    site: *site,
+                }),
+            }
+        }
+        ConstExpr::Resize { width, signed, .. } => {
+            if *width == 0 || *width > crate::ast::MAX_CONSTANT_VALUE_BITS {
+                return None;
+            }
+            Some(ConstExpr::Literal(format_typed_zero_literal(
+                *width, *signed,
+            )))
+        }
+        ConstExpr::Unary { op, expr: operand } => {
+            if matches!(
+                op,
+                UnaryOp::LogicNot | UnaryOp::RedAnd | UnaryOp::RedOr | UnaryOp::RedXor
+            ) {
+                return Some(ConstExpr::Literal("1'b0".into()));
+            }
+            Some(ConstExpr::Unary {
+                op: *op,
+                expr: Box::new(stub_subroutine_calls(operand, constants)?),
+            })
+        }
+        ConstExpr::Select { .. } => Some(ConstExpr::Literal("1'b0".into())),
+        ConstExpr::SelectRange {
+            expr: operand,
+            msb,
+            lsb,
+            signed,
+        } => {
+            if msb.calls_subroutine() || lsb.calls_subroutine() {
+                return None;
+            }
+            Some(ConstExpr::SelectRange {
+                expr: Box::new(stub_subroutine_calls(operand, constants)?),
+                msb: msb.clone(),
+                lsb: lsb.clone(),
+                signed: *signed,
+            })
+        }
+        ConstExpr::Binary { left, op, right } => {
+            if matches!(
+                op,
+                BinaryOp::LogicAnd
+                    | BinaryOp::LogicOr
+                    | BinaryOp::Eq
+                    | BinaryOp::Ne
+                    | BinaryOp::EqCase
+                    | BinaryOp::NeCase
+                    | BinaryOp::EqWildcard
+                    | BinaryOp::NeWildcard
+                    | BinaryOp::Lt
+                    | BinaryOp::Le
+                    | BinaryOp::Gt
+                    | BinaryOp::Ge
+            ) {
+                return Some(ConstExpr::Literal("1'b0".into()));
+            }
+            let left = stub_subroutine_calls(left, constants)?;
+            let right = if matches!(
+                op,
+                BinaryOp::Shl | BinaryOp::Shr | BinaryOp::Sar | BinaryOp::Pow
+            ) && right.calls_subroutine()
+            {
+                ConstExpr::Literal("1'b0".into())
+            } else {
+                stub_subroutine_calls(right, constants)?
+            };
+            Some(ConstExpr::Binary {
+                left: Box::new(left),
+                op: *op,
+                right: Box::new(right),
+            })
+        }
+        ConstExpr::Mux {
+            then_expr,
+            else_expr,
+            ..
+        } => Some(ConstExpr::Mux {
+            condition: Box::new(ConstExpr::Literal("1'b1".into())),
+            then_expr: Box::new(stub_subroutine_calls(then_expr, constants)?),
+            else_expr: Box::new(stub_subroutine_calls(else_expr, constants)?),
+        }),
+    }
+}
+
 /// Whether `expr` names a constant that has a type, which
 /// [`substitute_typed_constants`] replaces with a sized literal.
 fn has_typed_constant(
@@ -582,7 +1009,21 @@ pub(crate) fn eval_const_integral_literal_in_env(
     constants: &dyn ConstantEnvironment,
     types: &impl Fn(&str) -> Option<(usize, bool)>,
 ) -> Option<IntegralLiteral> {
+    eval_const_integral_literal_in_env_budgeted(expr, constants, types, &mut Budget::default())
+}
+
+pub(crate) fn eval_const_integral_literal_in_env_budgeted(
+    expr: &ConstExpr,
+    constants: &dyn ConstantEnvironment,
+    types: &impl Fn(&str) -> Option<(usize, bool)>,
+    budget: &mut Budget,
+) -> Option<IntegralLiteral> {
     let expr = substitute_typed_constants_with_lookup(expr.clone(), constants, types);
+    let expr = if constants.functions().is_some() && expr.calls_subroutine() {
+        materialize_subroutine_calls(&expr, constants, budget)?
+    } else {
+        expr
+    };
     integral_literal_from_const_expr(&expr)
 }
 
@@ -616,7 +1057,22 @@ pub(crate) fn eval_const_assignment_in_env(
     types: &impl Fn(&str) -> Option<(usize, bool)>,
     width: usize,
 ) -> Option<IntegralLiteral> {
+    eval_const_assignment_in_env_budgeted(expr, constants, types, width, &mut Budget::default())
+}
+
+pub(crate) fn eval_const_assignment_in_env_budgeted(
+    expr: &ConstExpr,
+    constants: &dyn ConstantEnvironment,
+    types: &impl Fn(&str) -> Option<(usize, bool)>,
+    width: usize,
+    budget: &mut Budget,
+) -> Option<IntegralLiteral> {
     let expr = substitute_typed_constants_with_lookup(expr.clone(), constants, types);
+    let expr = if constants.functions().is_some() && expr.calls_subroutine() {
+        materialize_subroutine_calls(&expr, constants, budget)?
+    } else {
+        expr
+    };
     let literal = integral_literal_from_const_expr(&expr)?;
     if literal.width >= width {
         Some(literal)
@@ -676,7 +1132,30 @@ pub(crate) fn eval_case_operand_in_env(
     width: usize,
     signed: bool,
 ) -> Option<IntegralLiteral> {
+    eval_case_operand_in_env_budgeted(
+        expr,
+        constants,
+        types,
+        width,
+        signed,
+        &mut Budget::default(),
+    )
+}
+
+pub(crate) fn eval_case_operand_in_env_budgeted(
+    expr: &ConstExpr,
+    constants: &dyn ConstantEnvironment,
+    types: &impl Fn(&str) -> Option<(usize, bool)>,
+    width: usize,
+    signed: bool,
+    budget: &mut Budget,
+) -> Option<IntegralLiteral> {
     let expr = substitute_typed_constants_with_lookup(expr.clone(), constants, types);
+    let expr = if constants.functions().is_some() && expr.calls_subroutine() {
+        materialize_subroutine_calls(&expr, constants, budget)?
+    } else {
+        expr
+    };
     eval_integral_in_context(&expr, width, signed)
 }
 
@@ -692,6 +1171,12 @@ pub fn eval_integral_in_context(
         let mut literal = integral_fill_literal(fill, width)?;
         literal.signed = signed;
         return Some(literal);
+    }
+    if let ConstExpr::Literal(text) = expr
+        && let Some(extension) = unsized_based_xz_extension(text)
+    {
+        let literal = parse_integral_literal(text)?;
+        return Some(resize_integral_literal(literal, width, signed, extension));
     }
     let literal = match expr {
         ConstExpr::Unary { op, expr }
@@ -1619,23 +2104,17 @@ fn integral_literal_from_const_expr(expr: &ConstExpr) -> Option<IntegralLiteral>
                 && let [arg] = args.as_slice()
                 && let Some(operand) = self_determined_integral_literal(arg)
                 && operand.mask == BigUint::default()
-                && operand.width > 128
             {
-                let value = &operand.value;
-                let result = if *value <= BigUint::from(1u8) {
-                    0
-                } else {
-                    (value - BigUint::from(1u8)).bits()
-                };
+                let result = clog2_biguint(&operand.value);
                 let (width, signed) = function.result_type()?;
-                let signing = if signed { "s" } else { "" };
-                return parse_integral_literal(&format!("{width}'{signing}d{result}"));
+                return parse_integral_literal(&format_typed_constant_literal(
+                    result, width, signed,
+                ));
             }
             let (width, signed) = function.result_type()?;
             let value =
                 eval_system_function(*function, args, &HashMap::default(), &mut Budget::default())?;
-            let signing = if signed { "s" } else { "" };
-            parse_integral_literal(&format!("{width}'{signing}d{value}"))
+            parse_integral_literal(&format_typed_constant_literal(value, width, signed))
         }
         // A constant string value, as `$typename` makes of its type name,
         // is the packed value of its bytes (6.16).
@@ -1666,6 +2145,13 @@ fn integral_literal_from_const_expr(expr: &ConstExpr) -> Option<IntegralLiteral>
             lsb,
             signed,
         } => {
+            let two_state = matches!(
+                expr.as_ref(),
+                ConstExpr::Unary {
+                    op: UnaryOp::ToTwoState,
+                    ..
+                }
+            );
             let operand = integral_literal_from_const_expr(expr)?;
             let msb = integral_literal_from_const_expr(msb)?;
             let lsb = integral_literal_from_const_expr(lsb)?;
@@ -1676,13 +2162,18 @@ fn integral_literal_from_const_expr(expr: &ConstExpr) -> Option<IntegralLiteral>
             if width > crate::ast::MAX_CONSTANT_VALUE_BITS {
                 return None;
             }
+            let oob = if two_state {
+                (false, false)
+            } else {
+                (true, true)
+            };
             let mut value = BigUint::default();
             let mut mask = BigUint::default();
             for offset in 0..width {
                 let index = usize::try_from(low.checked_add(i128::try_from(offset).ok()?)?)
                     .ok()
                     .filter(|index| *index < operand.width);
-                let (v, m) = index.map_or((true, true), |index| {
+                let (v, m) = index.map_or(oob, |index| {
                     (
                         operand.value.bit(index as u64),
                         operand.mask.bit(index as u64),
@@ -1699,18 +2190,32 @@ fn integral_literal_from_const_expr(expr: &ConstExpr) -> Option<IntegralLiteral>
             })
         }
         ConstExpr::Select { expr, bit } => {
+            let two_state = matches!(
+                expr.as_ref(),
+                ConstExpr::Unary {
+                    op: UnaryOp::ToTwoState,
+                    ..
+                }
+            );
             let literal = integral_literal_from_const_expr(expr)?;
             let bit = integral_literal_from_const_expr(bit)?;
+            let oob = || {
+                if two_state {
+                    integral_literal_from_truth(Some(false))
+                } else {
+                    integral_literal_from_truth(None)
+                }
+            };
             if bit.mask != BigUint::default()
                 || (bit.signed && bit.width != 0 && bit.value.bit((bit.width - 1) as u64))
             {
-                return Some(integral_literal_from_truth(None));
+                return Some(oob());
             }
             let Some(index) = usize::try_from(&bit.value)
                 .ok()
                 .filter(|i| *i < literal.width)
             else {
-                return Some(integral_literal_from_truth(None));
+                return Some(oob());
             };
             Some(IntegralLiteral {
                 width: 1,
@@ -1931,37 +2436,39 @@ fn eval_literal_four_state_equality(
     op: BinaryOp,
     right: &ConstExpr,
 ) -> Option<bool> {
-    let ConstExpr::Literal(left) = left else {
+    let ConstExpr::Literal(left_text) = left else {
         return None;
     };
-    let ConstExpr::Literal(right) = right else {
+    let ConstExpr::Literal(right_text) = right else {
         return None;
     };
-    let left_fill = unbased_fill_literal(left);
-    let right_fill = unbased_fill_literal(right);
+    let left_fill = unbased_fill_literal(left_text);
+    let right_fill = unbased_fill_literal(right_text);
     let (mut left, mut right) = match (left_fill, right_fill) {
         (Some(left_fill), Some(right_fill)) => (
             integral_fill_literal(left_fill, 1)?,
             integral_fill_literal(right_fill, 1)?,
         ),
         (Some(fill), None) => {
-            let right = parse_integral_literal(right)?;
+            let right = parse_integral_literal(right_text)?;
             (integral_fill_literal(fill, right.width)?, right)
         }
         (None, Some(fill)) => {
-            let left = parse_integral_literal(left)?;
+            let left = parse_integral_literal(left_text)?;
             let right = integral_fill_literal(fill, left.width)?;
             (left, right)
         }
         (None, None) => (
-            parse_integral_literal(left)?,
-            parse_integral_literal(right)?,
+            parse_integral_literal(left_text)?,
+            parse_integral_literal(right_text)?,
         ),
     };
     let width = left.width.max(right.width);
     let signed = left.signed && right.signed;
-    let left_extension = signed_extension(&left, signed);
-    let right_extension = signed_extension(&right, signed);
+    let left_extension =
+        unsized_based_xz_extension(left_text).unwrap_or_else(|| signed_extension(&left, signed));
+    let right_extension =
+        unsized_based_xz_extension(right_text).unwrap_or_else(|| signed_extension(&right, signed));
     left = resize_integral_literal(left, width, signed, left_extension);
     right = resize_integral_literal(right, width, signed, right_extension);
     integral_literal_truth(&eval_four_state_binary_literal(&left, op, &right, signed)?)
@@ -2081,7 +2588,12 @@ fn eval_system_function(
             let literal = self_determined_integral_literal(arg)?;
             integral_literal_as_i128(&literal, function == SystemFunction::Signed)
         }
-        SystemFunction::Clog2 => clog2(eval_const_expr_in_env_budgeted(arg, constants, budget)?),
+        SystemFunction::Clog2 => {
+            if let Some(operand) = self_determined_integral_literal(arg) {
+                return (operand.mask == BigUint::default()).then(|| clog2_biguint(&operand.value));
+            }
+            clog2(eval_const_expr_in_env_budgeted(arg, constants, budget)?)
+        }
         SystemFunction::Isunknown => {
             if let Some(literal) = self_determined_integral_literal(arg) {
                 Some((literal.mask != BigUint::default()) as i128)
@@ -2121,11 +2633,20 @@ fn const_expr_known_one_bits(
     (value >= 0).then(|| BigUint::from(value as u128))
 }
 
-fn clog2(value: i128) -> Option<i128> {
-    if value < 0 {
-        return None;
+fn clog2_biguint(value: &BigUint) -> i128 {
+    if *value <= BigUint::from(1u8) {
+        0
+    } else {
+        (value - BigUint::from(1u8)).bits() as i128
     }
-    let value = value as u128;
+}
+
+fn clog2(value: i128) -> Option<i128> {
+    let value = if value < 0 {
+        u128::from(i32::try_from(value).ok()? as u32)
+    } else {
+        value as u128
+    };
     if value <= 1 {
         return Some(0);
     }
@@ -2208,6 +2729,57 @@ pub fn integral_literal_type_metadata(value: &str) -> Option<(usize, bool)> {
 
 pub fn parse_integral_literal(value: &str) -> Option<IntegralLiteral> {
     parse_small_literal(value).or_else(|| parse_any_integral_literal(value))
+}
+
+/// For an unsized based literal whose leftmost specified digit is `x`, `z`, or `?`
+/// (such as `'bx`, `'bz`, `'hx3`, `'bz1`), returns the `(value, mask)` fill bit
+/// used when extending it past its default 32-bit width (IEEE 1800-2023 5.7.1).
+pub fn unsized_based_xz_extension(value: &str) -> Option<(bool, bool)> {
+    let value = value.trim();
+    let rest = value.strip_prefix('\'')?;
+    let normalized = literal_without_separators(rest);
+    let mut chars = normalized.chars();
+    let first = chars.next()?.to_ascii_lowercase();
+    let base = if first == 's' {
+        chars.next()?.to_ascii_lowercase()
+    } else {
+        first
+    };
+    if !matches!(base, 'b' | 'o' | 'd' | 'h') {
+        return None;
+    }
+    let leading = chars
+        .as_str()
+        .trim_start()
+        .chars()
+        .next()?
+        .to_ascii_lowercase();
+    match leading {
+        'x' => Some((true, true)),
+        'z' | '?' => Some((false, true)),
+        _ => None,
+    }
+}
+
+/// Parses an integral literal for an optional target `context_width`, extending
+/// unsized based literals with leading `x`/`z` (such as `'bx`, `'bz`, `'hx3`)
+/// with `x`/`z` rather than `0` when widened beyond their default width
+/// (IEEE 1800-2023 5.7.1).
+pub fn parse_integral_literal_for_width(
+    value: &str,
+    context_width: Option<usize>,
+) -> Option<IntegralLiteral> {
+    let literal = parse_integral_literal(value)?;
+    let Some(width) = context_width else {
+        return Some(literal);
+    };
+    if width > literal.width
+        && let Some(extension) = unsized_based_xz_extension(value)
+    {
+        let signed = literal.signed;
+        return Some(resize_integral_literal(literal, width, signed, extension));
+    }
+    Some(literal)
 }
 
 /// Parses a literal of plain digits whose value fits in 128 bits, the form
@@ -2442,59 +3014,75 @@ pub fn unescape_string_literal(text: &str) -> Option<Vec<u8>> {
 // IEEE 1800-2023 5.9 and 5.9.1: in integral expressions a string
 // literal is an unsigned packed sequence of bytes, including decoded escapes.
 fn parse_string_literal(text: &str) -> Option<IntegralLiteral> {
-    let body = text.strip_prefix('"')?.strip_suffix('"')?;
+    let (triple, body) = if let Some(rest) = text.strip_prefix("\"\"\"") {
+        (true, rest.strip_suffix("\"\"\"")?)
+    } else {
+        (false, text.strip_prefix('"')?.strip_suffix('"')?)
+    };
     let mut input = body.bytes().peekable();
     let mut bytes = Vec::new();
+    let mut consecutive_quotes = 0u8;
     while let Some(byte) = input.next() {
         let byte = match byte {
-            b'\\' => match input.next()? {
-                b'\n' => continue,
-                b'\r' if input.peek() == Some(&b'\n') => {
-                    input.next();
-                    continue;
-                }
-                b'n' => b'\n',
-                b't' => b'\t',
-                b'v' => 11,
-                b'f' => 12,
-                b'a' => 7,
-                first @ b'0'..=b'7' => {
-                    let mut value = u16::from(first - b'0');
-                    for _ in 0..2 {
-                        let Some(next @ b'0'..=b'7') = input.peek().copied() else {
-                            break;
-                        };
+            b'\\' => {
+                consecutive_quotes = 0;
+                match input.next()? {
+                    b'\n' => continue,
+                    b'\r' if input.peek() == Some(&b'\n') => {
                         input.next();
-                        value = value * 8 + u16::from(next - b'0');
+                        continue;
                     }
-                    value as u8
+                    b'n' => b'\n',
+                    b't' => b'\t',
+                    b'v' => 11,
+                    b'f' => 12,
+                    b'a' => 7,
+                    first @ b'0'..=b'7' => {
+                        let mut value = u16::from(first - b'0');
+                        for _ in 0..2 {
+                            let Some(next @ b'0'..=b'7') = input.peek().copied() else {
+                                break;
+                            };
+                            input.next();
+                            value = value * 8 + u16::from(next - b'0');
+                        }
+                        value as u8
+                    }
+                    b'x' => {
+                        let mut value = 0;
+                        let mut count = 0;
+                        for _ in 0..2 {
+                            let Some(next) = input
+                                .peek()
+                                .copied()
+                                .and_then(|b| char::from(b).to_digit(16))
+                            else {
+                                break;
+                            };
+                            input.next();
+                            value = value * 16 + next as u8;
+                            count += 1;
+                        }
+                        if count == 0 {
+                            return None;
+                        }
+                        value
+                    }
+                    escaped => escaped,
                 }
-                b'x' => {
-                    let mut value = 0;
-                    let mut count = 0;
-                    for _ in 0..2 {
-                        let Some(next) = input
-                            .peek()
-                            .copied()
-                            .and_then(|b| char::from(b).to_digit(16))
-                        else {
-                            break;
-                        };
-                        input.next();
-                        value = value * 16 + next as u8;
-                        count += 1;
-                    }
-                    if count == 0 {
-                        return None;
-                    }
-                    value
+            }
+            b'"' | b'\n' | b'\r' if !triple => return None,
+            b'"' => {
+                consecutive_quotes += 1;
+                if consecutive_quotes == 3 {
+                    return None;
                 }
-                escaped if escaped.is_ascii() => escaped,
-                _ => return None,
-            },
-            b'"' | b'\n' | b'\r' => return None,
-            byte if byte.is_ascii() => byte,
-            _ => return None,
+                b'"'
+            }
+            byte => {
+                consecutive_quotes = 0;
+                byte
+            }
         };
         bytes.push(byte);
     }
@@ -2507,7 +3095,7 @@ fn parse_string_literal(text: &str) -> Option<IntegralLiteral> {
 }
 
 fn parse_unbased_unsized_literal(value: &str) -> Option<IntegralLiteral> {
-    integral_fill_literal(single_fill_character(value)?, 32)
+    integral_fill_literal(single_fill_character(value)?, 1)
 }
 
 /// The width of an unsized signed number whose magnitude has `bits` bits:
@@ -2756,10 +3344,7 @@ mod literal_tests {
             ("'?", '?'),
         ] {
             assert_eq!(unbased_fill_literal(text), Some(fill));
-            assert_eq!(
-                parse_integral_literal(text),
-                integral_fill_literal(fill, 32)
-            );
+            assert_eq!(parse_integral_literal(text), integral_fill_literal(fill, 1));
         }
         for text in ["", "'", "'XX", "'h1", "0", "1'z", "1'X", "1_0"] {
             assert_eq!(unbased_fill_literal(text), None);
@@ -4275,5 +4860,155 @@ mod literal_tests {
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    fn clog2_treats_signed_and_128bit_operands_as_unsigned() {
+        let clog2_call = |arg: ConstExpr| ConstExpr::Function {
+            callee: Callee::System(SystemFunction::Clog2),
+            args: vec![arg],
+            site: None,
+        };
+        let env = ConstEnv::default();
+        for (arg, expected) in [
+            (ConstExpr::Literal("0".into()), 0),
+            (ConstExpr::Literal("1".into()), 0),
+            (ConstExpr::Literal("8'shFF".into()), 8),
+            (ConstExpr::Literal("4'sb1000".into()), 3),
+            (
+                ConstExpr::Unary {
+                    op: UnaryOp::Minus,
+                    expr: Box::new(ConstExpr::Literal("1".into())),
+                },
+                32,
+            ),
+            (ConstExpr::Literal("32'sh80000000".into()), 31),
+            (
+                ConstExpr::Literal("128'h80000000000000000000000000000000".into()),
+                127,
+            ),
+            (
+                ConstExpr::Literal("128'h80000000000000000000000000000001".into()),
+                128,
+            ),
+            (
+                ConstExpr::Literal("128'hffffffffffffffffffffffffffffffff".into()),
+                128,
+            ),
+        ] {
+            let expr = clog2_call(arg);
+            assert_eq!(eval_const_expr(&expr, &env), Some(expected), "{expr:?}");
+            let lit = integral_literal_from_const_expr(&expr).unwrap();
+            assert_eq!(integral_literal_as_i128(&lit, true), Some(expected));
+        }
+    }
+
+    #[test]
+    fn unsized_based_xz_literals_extend_xz_past_32_bits() {
+        for (text, expected) in [
+            ("'bx", format!("64'b{}", "x".repeat(64))),
+            ("'bz", format!("64'b{}", "z".repeat(64))),
+            ("'hx3", format!("64'b{}0011", "x".repeat(60))),
+            ("'bz1", format!("64'b{}1", "z".repeat(63))),
+            ("32'bx", format!("64'b{}{}", "0".repeat(32), "x".repeat(32))),
+            ("8'hx3", format!("64'b{}xxxx0011", "0".repeat(56))),
+        ] {
+            let resized = parse_integral_literal_for_width(text, Some(64)).unwrap();
+            let resized = resize_const_integral_literal(resized, 64, false);
+            assert_eq!(format_integral_literal_binary(&resized), expected, "{text}");
+            let in_ctx =
+                eval_integral_in_context(&ConstExpr::Literal(text.into()), 64, false).unwrap();
+            assert_eq!(format_integral_literal_binary(&in_ctx), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn triple_quoted_string_literals_parse_in_constant_expressions() {
+        for (text, width, value) in [
+            ("\"\"\"AB\"\"\"", 16, 0x4142u64),
+            ("\"\"\"\"\"\"", 8, 0u64),
+            ("\"\"\"A\"B\nC\"\"\"", 40, 0x0041_2242_0a43u64),
+            ("\"\"\"A\r\nB\"\"\"", 32, 0x410d_0a42u64),
+            ("\"\"\"ab\\\ncd\"\"\"", 32, 0x6162_6364u64),
+            ("\"\"\"ab\\\r\ncd\"\"\"", 32, 0x6162_6364u64),
+        ] {
+            let lit = parse_integral_literal(text).unwrap_or_else(|| panic!("{text}"));
+            assert_eq!(lit.width, width, "{text}");
+            assert!(!lit.signed, "{text}");
+            assert_eq!(lit.value, BigUint::from(value), "{text}");
+            assert_eq!(integral_literal_type_metadata(text), Some((width, false)));
+        }
+        for invalid in ["\"\"\"", "\"\"\"\"", "\"\"\"\"\"", "\"\"\"a\"\"\"b\"\"\""] {
+            assert_eq!(parse_integral_literal(invalid), None, "{invalid}");
+        }
+    }
+
+    #[test]
+    fn two_state_oob_selects_return_zero_while_four_state_return_x() {
+        let four_state = ConstExpr::Literal("4'b1111".into());
+        let two_state = ConstExpr::Unary {
+            op: UnaryOp::ToTwoState,
+            expr: Box::new(four_state.clone()),
+        };
+        let part_2s = ConstExpr::SelectRange {
+            expr: Box::new(two_state.clone()),
+            msb: Box::new(ConstExpr::Literal("5".into())),
+            lsb: Box::new(ConstExpr::Literal("2".into())),
+            signed: false,
+        };
+        let part_4s = ConstExpr::SelectRange {
+            expr: Box::new(four_state.clone()),
+            msb: Box::new(ConstExpr::Literal("5".into())),
+            lsb: Box::new(ConstExpr::Literal("2".into())),
+            signed: false,
+        };
+        assert_eq!(
+            format_integral_literal_binary(&integral_literal_from_const_expr(&part_2s).unwrap()),
+            "4'b0011"
+        );
+        assert_eq!(
+            format_integral_literal_binary(&integral_literal_from_const_expr(&part_4s).unwrap()),
+            "4'bxx11"
+        );
+        let bit_2s = ConstExpr::Select {
+            expr: Box::new(two_state),
+            bit: Box::new(ConstExpr::Literal("5".into())),
+        };
+        let bit_4s = ConstExpr::Select {
+            expr: Box::new(four_state),
+            bit: Box::new(ConstExpr::Literal("5".into())),
+        };
+        assert_eq!(
+            format_integral_literal_binary(&integral_literal_from_const_expr(&bit_2s).unwrap()),
+            "1'b0"
+        );
+        assert_eq!(
+            format_integral_literal_binary(&integral_literal_from_const_expr(&bit_4s).unwrap()),
+            "1'bx"
+        );
+        assert_eq!(eval_const_expr(&bit_2s, &ConstEnv::default()), Some(0));
+        assert_eq!(eval_const_expr(&bit_4s, &ConstEnv::default()), None);
+    }
+
+    #[test]
+    fn unbased_unsized_literals_are_one_bit_self_determined_and_fill_context() {
+        let pow = ConstExpr::Binary {
+            left: Box::new(ConstExpr::Literal("8'd2".into())),
+            op: BinaryOp::Pow,
+            right: Box::new(ConstExpr::Literal("'1".into())),
+        };
+        assert_eq!(eval_const_expr(&pow, &ConstEnv::default()), Some(2));
+        let inv = ConstExpr::Unary {
+            op: UnaryOp::BitNot,
+            expr: Box::new(ConstExpr::Literal("'0".into())),
+        };
+        assert_eq!(
+            format_integral_literal_binary(&integral_literal_from_const_expr(&inv).unwrap()),
+            "1'b1"
+        );
+        assert_eq!(
+            format_integral_literal_binary(&eval_integral_in_context(&inv, 8, false).unwrap()),
+            "8'b11111111"
+        );
     }
 }

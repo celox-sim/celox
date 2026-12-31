@@ -217,20 +217,29 @@ fn tagged_union_layout_includes_minimal_tag_and_maximum_payload() {
             union tagged packed { void Empty; bit [129:0] Full; } wide;
             union tagged packed { void A; void B; } flags;
             union tagged packed { logic [7:0] Only; } one;
+            union tagged packed { bit [7:0] A; bit [7:0] B; } two_state;
+            union tagged { bit [7:0] A; bit [7:0] B; } unpacked_tagged;
         endmodule
     "#,
         Path::new("tagged_layout.sv"),
     )
     .unwrap();
-    for (name, width) in [("three", 10), ("wide", 131), ("flags", 1), ("one", 8)] {
+    for (name, width, kind) in [
+        ("three", 10, ir::TypeKind::Logic),
+        ("wide", 131, ir::TypeKind::Bit),
+        ("flags", 1, ir::TypeKind::Bit),
+        ("one", 8, ir::TypeKind::Logic),
+        ("two_state", 9, ir::TypeKind::Bit),
+        ("unpacked_tagged", 9, ir::TypeKind::Logic),
+    ] {
         let ty = ir.modules()[0]
             .signals()
             .iter()
             .find(|s| s.name() == name)
             .unwrap()
             .r#type();
-        assert_eq!(ty.resolved_width(), Some(width));
-        assert_eq!(ty.kind(), ir::TypeKind::Logic);
+        assert_eq!(ty.resolved_width(), Some(width), "{name}");
+        assert_eq!(ty.kind(), kind, "{name}");
     }
 }
 

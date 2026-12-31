@@ -1522,20 +1522,25 @@ fn preserves_unknown_out_of_range_constant_parameter_elements() {
 
 #[test]
 fn preserves_overhanging_constant_parameter_part_selects() {
-    for (declaration, selection, expected) in [
-        ("logic [7:0] W = 8'hab", "W[8:5]", "4'bx101"),
-        ("logic [7:0] W = 8'hab", "W[2:-1]", "4'b011x"),
-        ("logic [7:0] W = 8'hab", "W[6 +: 4]", "4'bxx10"),
-        ("logic [7:0] W = 8'hab", "W[1 -: 4]", "4'b11xx"),
-        ("logic [7:0] W = 8'hab", "W[12:9]", "4'bxxxx"),
-        ("bit [7:0] W = 8'hab", "W[8:5]", "4'bx101"),
-        ("bit [7:0] W = 8'hab", "W[6 +: 4]", "4'bxx10"),
-        ("logic [11:4] W = 8'hab", "W[12:9]", "4'bx101"),
-        ("logic [4:11] W = 8'hab", "W[3:6]", "4'bx101"),
-        ("logic [1:0][7:4] W = 8'hab", "W[0][8:5]", "4'bx101"),
-        ("logic [1:0][7:4] W = 8'hab", "W[0][6 +: 4]", "4'bxx10"),
-        ("logic [1:0][7:4] W = 8'hab", "W[2][7:4]", "4'bxxxx"),
-        ("logic [1:0][7:4] W = 8'hab", "W[2:1]", "8'bxxxx1010"),
+    for (declaration, selection, expected, resolved) in [
+        ("logic [7:0] W = 8'hab", "W[8:5]", "4'bx101", None),
+        ("logic [7:0] W = 8'hab", "W[2:-1]", "4'b011x", None),
+        ("logic [7:0] W = 8'hab", "W[6 +: 4]", "4'bxx10", None),
+        ("logic [7:0] W = 8'hab", "W[1 -: 4]", "4'b11xx", None),
+        ("logic [7:0] W = 8'hab", "W[12:9]", "4'bxxxx", None),
+        ("bit [7:0] W = 8'hab", "W[8:5]", "4'b0101", Some(5)),
+        ("bit [7:0] W = 8'hab", "W[6 +: 4]", "4'b0010", Some(2)),
+        ("logic [11:4] W = 8'hab", "W[12:9]", "4'bx101", None),
+        ("logic [4:11] W = 8'hab", "W[3:6]", "4'bx101", None),
+        ("logic [1:0][7:4] W = 8'hab", "W[0][8:5]", "4'bx101", None),
+        (
+            "logic [1:0][7:4] W = 8'hab",
+            "W[0][6 +: 4]",
+            "4'bxx10",
+            None,
+        ),
+        ("logic [1:0][7:4] W = 8'hab", "W[2][7:4]", "4'bxxxx", None),
+        ("logic [1:0][7:4] W = 8'hab", "W[2:1]", "8'bxxxx1010", None),
     ] {
         let source = format!(
             "module Top; parameter {declaration}; localparam N = {selection}; \
@@ -1544,7 +1549,7 @@ fn preserves_overhanging_constant_parameter_part_selects() {
         let ir = analyze_source(&source, Path::new("overhanging_parameter_select.sv"))
             .unwrap_or_else(|error| panic!("{selection}: {error}"));
         let parameters = ir.modules()[0].parameters();
-        assert_eq!(parameters[1].resolved_value(), None, "{selection}");
+        assert_eq!(parameters[1].resolved_value(), resolved, "{selection}");
         let expected_width = expected
             .split('\'')
             .next()
@@ -11104,6 +11109,60 @@ endmodule
     };
     assert_eq!(left_bound("a"), crate::ir::ConstExpr::Literal("1".into()));
     assert_eq!(left_bound("b"), crate::ir::ConstExpr::Literal("51".into()));
+}
+
+#[test]
+fn preserves_conditional_type_when_skipping_constant_function_arm() {
+    let source = r#"
+module Top;
+    function automatic logic [31:0] wide();
+        return wide();
+    endfunction
+    function automatic int wide_signed();
+        return wide_signed();
+    endfunction
+    localparam int A = (1'b1 ? 8'hff : wide()) + 8'd1;
+    localparam int B = (1'b0 ? wide() : 8'hff) + 8'd1;
+    localparam int C = 1'b1 ? 8'shff : wide();
+    localparam int D = 1'b0 ? wide() : 8'shff;
+    localparam int E = 1'b1 ? 8'shff : wide_signed();
+endmodule
+"#;
+    let ir = analyze_source(source, Path::new("conditional_skip_fn_arm_type.sv")).unwrap();
+    let params: HashMap<_, _> = ir.modules()[0]
+        .parameters()
+        .iter()
+        .map(|p| (p.name(), p.resolved_value()))
+        .collect();
+    assert_eq!(params["A"], Some(256));
+    assert_eq!(params["B"], Some(256));
+    assert_eq!(params["C"], Some(255));
+    assert_eq!(params["D"], Some(255));
+    assert_eq!(params["E"], Some(-1));
+}
+
+#[test]
+fn let_pattern_typedef_lookup_respects_lexical_scope() {
+    let source = r#"
+module Top;
+    typedef int T[2];
+    function automatic int unrelated();
+        typedef struct packed { int k; } T;
+        let g(k) = T'{k: k};
+        T s = g(7);
+        return s.k;
+    endfunction
+    let f(k) = T'{k: 42, default: 0};
+    int arr[2];
+    int v;
+    initial begin
+        arr = f(1);
+        v = unrelated();
+    end
+endmodule
+"#;
+    analyze_source(source, Path::new("let_pattern_typedef_scope.sv"))
+        .expect("unrelated function typedef must not shadow module typedef in let pattern");
 }
 
 mod constant_expressions;

@@ -167,7 +167,11 @@ impl ConstantFunctions {
 
     /// The integral width and signedness of constant function `name`'s return
     /// type, when it returns a packed integral value.
-    pub(super) fn return_type(&self, name: &str, const_env: &ConstEnv) -> Option<ExprType> {
+    pub(crate) fn return_type_in_env(
+        &self,
+        name: &str,
+        constants: &dyn ConstantEnvironment,
+    ) -> Option<(usize, bool)> {
         let (_, result) = self.functions.get(name)?.return_var.as_ref()?;
         if !result.unpacked_ranges().is_empty()
             || result.is_chandle()
@@ -185,15 +189,19 @@ impl ConstantFunctions {
         }
         let width = result.resolved_width().or_else(|| {
             let env = Environment {
-                constants: const_env,
+                constants,
                 functions: self,
             };
             typecheck::resolve_packed_width_in_env(result.packed_ranges(), &env)
         })?;
-        Some(ExprType {
-            width,
-            signed: result.is_signed(),
-        })
+        Some((width, result.is_signed()))
+    }
+
+    /// The integral width and signedness of constant function `name`'s return
+    /// type, when it returns a packed integral value.
+    pub(super) fn return_type(&self, name: &str, const_env: &ConstEnv) -> Option<ExprType> {
+        let (width, signed) = self.return_type_in_env(name, const_env)?;
+        Some(ExprType { width, signed })
     }
 
     /// Check a real-valued call before retaining it as a symbolic initializer.
@@ -2350,6 +2358,17 @@ pub(crate) fn eval_call_budgeted(
         .copied()
 }
 
+/// The sized four-state value of a call of a constant function inside an
+/// evaluation that spends `budget`.
+pub(crate) fn eval_call_literal_budgeted(
+    name: &str,
+    args: &[crate::ir::ConstExpr],
+    constants: &dyn ConstantEnvironment,
+    budget: &mut Budget,
+) -> Option<typecheck::IntegralLiteral> {
+    eval_ir_call(name, args, constants, budget).map(Value::into_literal)
+}
+
 fn eval_ir_call(
     name: &str,
     args: &[crate::ir::ConstExpr],
@@ -2751,11 +2770,13 @@ impl<'a> Frame<'a> {
     }
 
     fn integral_value(&mut self, lowered: &crate::ir::ConstExpr) -> Option<Value> {
-        if let Some(literal) =
-            typecheck::eval_const_integral_literal_in_env(lowered, &self.scope, &|name| {
-                self.type_of(name)
-            })
-        {
+        let scope = &self.scope;
+        if let Some(literal) = typecheck::eval_const_integral_literal_in_env_budgeted(
+            lowered,
+            scope,
+            &|name| scope.type_of(name),
+            self.budget,
+        ) {
             return Some(Value::from_literal(literal));
         }
         self.eval_lowered(lowered).map(Value::integer)
@@ -2803,11 +2824,13 @@ impl<'a> Frame<'a> {
                 .map(typecheck::round_real_to_i128)
                 .map(Value::integer);
         }
-        if let Some(literal) = typecheck::eval_const_assignment_in_env(
+        let scope = &self.scope;
+        if let Some(literal) = typecheck::eval_const_assignment_in_env_budgeted(
             &lowered,
-            &self.scope,
-            &|name| self.type_of(name),
+            scope,
+            &|name| scope.type_of(name),
             width,
+            self.budget,
         ) {
             return Some(Value::from_literal(literal));
         }
@@ -2819,12 +2842,14 @@ impl<'a> Frame<'a> {
             return None;
         }
         let lowered = self.lower(expr)?;
-        typecheck::eval_case_operand_in_env(
+        let scope = &self.scope;
+        typecheck::eval_case_operand_in_env_budgeted(
             &lowered,
-            &self.scope,
-            &|name| self.type_of(name),
+            scope,
+            &|name| scope.type_of(name),
             context.width,
             context.signed,
+            self.budget,
         )
         .map(Value::from_literal)
     }
@@ -3083,10 +3108,13 @@ impl<'a> Frame<'a> {
         // result when every intermediate is known; otherwise runtime lowering
         // supplies the state-mode semantics (including out-of-range selects).
         if self.budget.two_state == Some(true) {
-            let literal =
-                typecheck::eval_const_integral_literal_in_env(&lowered, &self.scope, &|name| {
-                    self.type_of(name)
-                })?;
+            let scope = &self.scope;
+            let literal = typecheck::eval_const_integral_literal_in_env_budgeted(
+                &lowered,
+                scope,
+                &|name| scope.type_of(name),
+                self.budget,
+            )?;
             if literal.mask != BigUint::default() {
                 return None;
             }
@@ -3181,10 +3209,13 @@ impl<'a> Frame<'a> {
                     constant_folding::inside_range(&selector, bound(low)?, bound(high)?)
                 }
             };
-            let comparison =
-                typecheck::eval_const_integral_literal_in_env(&comparison, &self.scope, &|name| {
-                    self.type_of(name)
-                })?;
+            let scope = &self.scope;
+            let comparison = typecheck::eval_const_integral_literal_in_env_budgeted(
+                &comparison,
+                scope,
+                &|name| scope.type_of(name),
+                self.budget,
+            )?;
             result = match (result, typecheck::integral_literal_truth(&comparison)) {
                 (Some(true), _) | (_, Some(true)) => Some(true),
                 (Some(false), Some(false)) => Some(false),
@@ -3213,10 +3244,12 @@ impl<'a> Frame<'a> {
             }
             _ => {
                 let lowered: crate::ir::ConstExpr = self.lower(expr)?;
-                return crate::typecheck::eval_const_integral_literal_in_env(
+                let scope = &self.scope;
+                return crate::typecheck::eval_const_integral_literal_in_env_budgeted(
                     &lowered,
-                    &self.scope,
-                    &|name| self.type_of(name),
+                    scope,
+                    &|name| scope.type_of(name),
+                    self.budget,
                 );
             }
         };
