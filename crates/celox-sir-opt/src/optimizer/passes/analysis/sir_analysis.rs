@@ -561,7 +561,10 @@ pub(in crate::optimizer) fn can_forward_planes(
     four_state || load_width > 64 || known.is_none_or(|set| set.contains(&source))
 }
 
-fn known_load(addr: &RegionedAbsoluteAddr, objects: &HashSet<AbsoluteAddr>) -> bool {
+pub(in crate::optimizer) fn known_load(
+    addr: &RegionedAbsoluteAddr,
+    objects: &HashSet<AbsoluteAddr>,
+) -> bool {
     matches!(
         addr.region,
         STABLE_REGION | WORKING_REGION | SPARSE_WORKING_REGION
