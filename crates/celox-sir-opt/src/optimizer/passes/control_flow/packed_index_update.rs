@@ -7,7 +7,7 @@
 //! directly, retaining all other bits and shared literal definitions.
 //! The native caller excludes four-state mode before invoking this rewrite.
 use super::shared::{def_reg, next_register_id, sir_value_to_u64};
-use super::sir_analysis::instruction_uses;
+use super::sir_analysis::{instruction_uses, proven_clear_registers};
 use crate::ir::*;
 use crate::{HashMap, HashSet};
 
@@ -53,11 +53,21 @@ pub(super) fn run(eu: &mut ExecutionUnit<RegionedAbsoluteAddr>) -> usize {
                 .or_insert(Some(block.id));
         });
     }
+    let clear = proven_clear_registers(eu, &crate::PassOptions::default());
     let mut count = 0;
     for id in ids {
         let Some(plan) = plan(eu, id, &constants, &users) else {
             continue;
         };
+        // An exact-width selector visits one lane only when every bit is
+        // known. A masked comparison can reject every lane, while shifting
+        // the replacement mask by X would contaminate the whole word.
+        if clear
+            .as_ref()
+            .is_some_and(|known| !known.contains(&plan.selector))
+        {
+            continue;
+        }
         let mut next = eu.register_map.keys().map(|id| id.0).max().unwrap_or(0);
         let mut fresh = |ty: RegisterType| {
             let reg = next_register_id(&eu.register_map, &mut next);
