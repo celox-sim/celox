@@ -4,8 +4,8 @@
 //! scope, which a continuous assignment of the instance's delay drives its
 //! output with (see `comb_process`), and the previous value of each input
 //! in another, so that a change of an input is an edge of that input. A
-//! process, each time an input changed (and once at its start, when the
-//! inputs leave x), takes each input that changed, in the order of the
+//! process snapshots the normalized initial values of its inputs and, each
+//! time an input changes, takes each input that changed, in the order of the
 //! inputs, and sets the state to the next state of
 //! the first level-sensitive table entry that matches, else of the first
 //! edge-sensitive entry whose edge is that change, else to x (29.6.3,
@@ -318,13 +318,19 @@ pub(super) fn process(
             else_body: Vec::new(),
         });
     }
-    // The inputs start as x: the values they take before the process first
-    // waits are changes it sees then.
+    // Snapshot the normalized initial input values before entering the loop so
+    // constant and declaration-initialized inputs do not synthesize fake
+    // transitions at time 0 (IEEE 1800-2023 29.5, 29.6.3, 6.8). Keep `wait`
+    // at the end of the loop body so module-path driver analysis can inspect
+    // the UDP's input event list; on the initial iteration every `input !==
+    // previous` guard is false and control suspends directly at `wait`.
     body.push(wait);
     let mut stmts = vec![assign(state_name(base), initial)];
     stmts.extend(
-        (0..inputs.len())
-            .map(|input| assign(previous_name(base, input), Expr::Literal("1'bx".into()))),
+        inputs
+            .iter()
+            .enumerate()
+            .map(|(index, input)| assign(previous_name(base, index), input.clone())),
     );
     stmts.push(Stmt::Loop {
         kind: LoopKind::Forever,

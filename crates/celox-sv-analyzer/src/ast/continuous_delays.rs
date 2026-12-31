@@ -673,6 +673,7 @@ impl DelayedDriver<'_> {
                 repeats: false,
                 assertion_clock_uses: AssertionClockUses::default(),
                 assertion_actions: false,
+                arms_before_initial: false,
                 deadline: None,
             });
         }
@@ -771,6 +772,7 @@ impl DelayedDriver<'_> {
             repeats: true,
             assertion_clock_uses: AssertionClockUses::default(),
             assertion_actions: false,
+            arms_before_initial: false,
             deadline: Some(due),
         });
         Expr::Ident(output.map_or(driven, |(target, _)| target))

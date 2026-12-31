@@ -226,6 +226,7 @@ pub struct Process {
     pub kind: ProcessKind,
     pub actions: Vec<Action>,
     pub repeats: bool,
+    pub arms_before_initial: bool,
     pub waits: Vec<Vec<(usize, celox_design::CounterKind)>>,
 }
 

@@ -45,10 +45,68 @@ pub(super) fn validate_body(
     }
     Ok(())
 }
+/// Decision qualifier on an `if` or `case`/`casex`/`casez` statement
+/// (IEEE 1800-2023 12.4.2, 12.5.3).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DecisionQualifier {
+    Unique,
+    Unique0,
+    Priority,
+}
+
+impl DecisionQualifier {
+    fn from_statement(statement: &celox_sv_syntax::Statement) -> Option<Self> {
+        match statement.qualifier.as_deref()? {
+            "unique" => Some(Self::Unique),
+            "unique0" => Some(Self::Unique0),
+            "priority" => Some(Self::Priority),
+            _ => None,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Unique => "unique",
+            Self::Unique0 => "unique0",
+            Self::Priority => "priority",
+        }
+    }
+
+    fn checks_overlap(self) -> bool {
+        matches!(self, Self::Unique | Self::Unique0)
+    }
+
+    fn checks_no_match(self) -> bool {
+        matches!(self, Self::Unique | Self::Priority)
+    }
+}
+
+/// Common comparison shape across the selector and all labels of a
+/// `unique`/`unique0` case statement, so per-item overlap checks preserve
+/// IEEE 1800-2023 12.5 comparison sizing, signedness, and real conversion.
+#[derive(Clone, Copy)]
+enum CaseOverlapType {
+    Integral {
+        width: usize,
+        signed: bool,
+        four_state: bool,
+        selector_matches: bool,
+    },
+    Real,
+    Shortreal,
+}
+
+struct IfBranch {
+    effects: Vec<Stmt>,
+    condition: Expr,
+    body: Vec<Stmt>,
+}
+
 struct IfState {
     id: StatementId,
     index: usize,
-    branches: Vec<(Expr, Vec<Stmt>)>,
+    qualifier: Option<DecisionQualifier>,
+    branches: Vec<IfBranch>,
 }
 struct ContainerCase {
     selector: array_reductions::SetOperand,
@@ -59,12 +117,16 @@ struct CaseState {
     id: StatementId,
     index: usize,
     kind: CaseKind,
+    qualifier: Option<DecisionQualifier>,
+    selector_expr: celox_sv_syntax::ExprId,
     selector: Expr,
     /// Whether the statement compares chandles (6.14).
     chandles: bool,
     /// Whether it compares strings (see [`BodyState::case_header`]).
     strings: bool,
     fill_width: Option<usize>,
+    inside_context: Option<ExprType>,
+    overlap_type: Option<CaseOverlapType>,
     containers: Option<Box<ContainerCase>>,
     items: Vec<CaseItemBase<Expr, LValue>>,
     default: Option<Vec<Stmt>>,
@@ -135,16 +197,16 @@ enum Job {
         index: usize,
         join: celox_design::ForkJoin,
         branches: Vec<Vec<Stmt>>,
-        /// Per item, the process-handle and armed variables of a named
-        /// branch block a sibling `disable` can kill (9.6.2).
-        handles: Vec<Option<(String, String)>>,
+        /// Per item, whether it registered a named branch block in
+        /// `self.fork_blocks` that a sibling `disable` can kill (9.6.2).
+        handles: Vec<bool>,
     },
     ForkBranch {
         items: Vec<StatementId>,
         index: usize,
         join: celox_design::ForkJoin,
         branches: Vec<Vec<Stmt>>,
-        handles: Vec<Option<(String, String)>>,
+        handles: Vec<bool>,
         start: usize,
         sensitivity: usize,
         parent_body: system_functions::Body,
@@ -156,11 +218,19 @@ enum Job {
     IfNext(IfState),
     IfBranch {
         state: IfState,
+        effects: Vec<Stmt>,
         condition: Expr,
         start: usize,
     },
     IfFinish {
         branches: Vec<(Expr, Vec<Stmt>)>,
+        start: usize,
+    },
+    UniqueIfFinish {
+        id: StatementId,
+        qualifier: DecisionQualifier,
+        has_otherwise: bool,
+        branches: Vec<IfBranch>,
         start: usize,
     },
     CaseNext(CaseState),
@@ -241,9 +311,643 @@ struct ExpectAttempt {
 }
 
 impl BodyBuilder<'_, '_, '_> {
+    /// The queue type holding active process handles for a named fork branch
+    /// that a sibling `disable` can kill (IEEE 1800-2023 9.6.2).
+    pub(super) fn fork_handle_queue_type(&mut self) -> Converted<Type> {
+        let handle = classes::handle(&mut self.session.types, processes::CLASS);
+        containers::queue_of(handle, &self.tree, self.session, &self.dims)
+    }
+
+    fn decision_violation(&self, id: StatementId, message: String) -> Stmt {
+        let statement = self.syntax().declarations().statement(id);
+        Stmt::SystemTask {
+            task: SystemTask::Severity(system_functions::Severity::Warning),
+            args: vec![SystemTaskArg::Str(message)],
+            site: super::source_span(statement.tokens, &self.tree),
+            assertion: None,
+            home: None,
+        }
+    }
+
+    fn integral_type(width: usize, signed: bool, four_state: bool) -> Type {
+        let mut ty = Type::new(if four_state {
+            TypeKind::Logic
+        } else {
+            TypeKind::Bit
+        });
+        ty.is_signed = signed;
+        if width > 1 {
+            ty.packed_ranges = vec![PackedRange::new(
+                ConstExpr::Literal((width - 1).to_string()),
+                ConstExpr::Literal("0".into()),
+            )];
+        }
+        ty
+    }
+
+    fn case_label_impure(label: &CaseLabel<Expr>) -> bool {
+        match label {
+            CaseLabel::Value(expr) => inlining::effectful(expr) || inlining::calls_subroutine(expr),
+            CaseLabel::Range { low, high } => {
+                inlining::effectful(low)
+                    || inlining::calls_subroutine(low)
+                    || inlining::effectful(high)
+                    || inlining::calls_subroutine(high)
+            }
+        }
+    }
+
+    /// Lower a `unique if` or `unique0 if` with at least two branches
+    /// (IEEE 1800-2023 12.4.2): evaluate all remaining conditions before
+    /// executing the first matching body, warning on overlap and (for
+    /// `unique` without `else`) on no match.
+    fn finish_unique_if(
+        &mut self,
+        id: StatementId,
+        qualifier: DecisionQualifier,
+        has_otherwise: bool,
+        branches: Vec<IfBranch>,
+        otherwise: Vec<Stmt>,
+    ) -> Vec<Stmt> {
+        enum BranchEval {
+            AlwaysTrue(Vec<Stmt>),
+            Dynamic(IfBranch),
+        }
+        let mut active = Vec::with_capacity(branches.len());
+        let mut static_trues = 0usize;
+        for branch in branches {
+            let constant =
+                if !branch.effects.is_empty() || inlining::calls_subroutine(&branch.condition) {
+                    None
+                } else {
+                    expr_to_const(self.session, branch.condition.clone()).and_then(|condition| {
+                        eval_ast_const_expr(&self.tree.functions, &condition, &self.dims.const_env)
+                    })
+                };
+            match constant {
+                Some(0) => {
+                    self.sensitivity_body.push(Stmt::Eval(branch.condition));
+                    self.sensitivity_body.extend(branch.body);
+                }
+                Some(_) => {
+                    self.sensitivity_body.push(Stmt::Eval(branch.condition));
+                    static_trues += 1;
+                    active.push(BranchEval::AlwaysTrue(branch.body));
+                }
+                None => active.push(BranchEval::Dynamic(branch)),
+            }
+        }
+
+        if active.is_empty() {
+            return if has_otherwise {
+                otherwise
+            } else if qualifier.checks_no_match() {
+                vec![self.decision_violation(
+                    id,
+                    format!("{} if violation: no condition matched", qualifier.as_str()),
+                )]
+            } else {
+                Vec::new()
+            };
+        }
+
+        let mut stmts = Vec::new();
+        if static_trues >= 1 {
+            self.sensitivity_body.extend(otherwise);
+            let mut first_true_body: Option<Vec<Stmt>> = None;
+            let mut before_first_true: Vec<IfBranch> = Vec::new();
+            let mut after_first_true: Vec<IfBranch> = Vec::new();
+            for entry in active {
+                match entry {
+                    BranchEval::AlwaysTrue(body) => {
+                        if first_true_body.is_none() {
+                            first_true_body = Some(body);
+                        } else {
+                            self.sensitivity_body.extend(body);
+                        }
+                    }
+                    BranchEval::Dynamic(branch) => {
+                        if first_true_body.is_none() {
+                            before_first_true.push(branch);
+                        } else {
+                            self.sensitivity_body.extend(branch.body);
+                            after_first_true.push(IfBranch {
+                                effects: branch.effects,
+                                condition: branch.condition,
+                                body: Vec::new(),
+                            });
+                        }
+                    }
+                }
+            }
+            let first_true_body = first_true_body.unwrap_or_default();
+            let overlap_violation = self.decision_violation(
+                id,
+                format!(
+                    "{} if violation: multiple conditions matched",
+                    qualifier.as_str()
+                ),
+            );
+            if before_first_true.is_empty() && after_first_true.is_empty() {
+                if static_trues >= 2 {
+                    stmts.push(overlap_violation);
+                }
+                stmts.extend(first_true_body);
+                return stmts;
+            }
+            let overlap = (static_trues < 2).then(|| {
+                let name = self.hidden(Type::new(TypeKind::Bit)).1;
+                stmts.push(Stmt::Local {
+                    name: name.clone(),
+                    init: Some(Expr::Literal("1'b0".into())),
+                });
+                name
+            });
+            let mut flags = Vec::with_capacity(before_first_true.len());
+            let mut bodies = Vec::with_capacity(before_first_true.len());
+            for branch in before_first_true {
+                let flag = self.hidden(Type::new(TypeKind::Bit)).1;
+                stmts.push(Stmt::Local {
+                    name: flag.clone(),
+                    init: Some(Expr::Literal("1'b0".into())),
+                });
+                stmts.extend(branch.effects);
+                let mut then_body = vec![Stmt::Assign {
+                    lhs: LValue::Ident(flag.clone()),
+                    rhs: Expr::Literal("1'b1".into()),
+                    nonblocking: false,
+                }];
+                if let Some(overlap) = &overlap {
+                    then_body.push(Stmt::Assign {
+                        lhs: LValue::Ident(overlap.clone()),
+                        rhs: Expr::Literal("1'b1".into()),
+                        nonblocking: false,
+                    });
+                }
+                stmts.push(Stmt::If {
+                    condition: branch.condition,
+                    then_body,
+                    else_body: Vec::new(),
+                });
+                flags.push(Expr::Ident(flag));
+                bodies.push(branch.body);
+            }
+            for branch in after_first_true {
+                stmts.extend(branch.effects);
+                if let Some(overlap) = &overlap {
+                    stmts.push(Stmt::If {
+                        condition: branch.condition,
+                        then_body: vec![Stmt::Assign {
+                            lhs: LValue::Ident(overlap.clone()),
+                            rhs: Expr::Literal("1'b1".into()),
+                            nonblocking: false,
+                        }],
+                        else_body: Vec::new(),
+                    });
+                } else if inlining::effectful(&branch.condition)
+                    || inlining::calls_subroutine(&branch.condition)
+                {
+                    stmts.push(Stmt::Eval(branch.condition));
+                } else {
+                    self.sensitivity_body.push(Stmt::Eval(branch.condition));
+                }
+            }
+            match overlap {
+                Some(overlap) => stmts.push(Stmt::If {
+                    condition: Expr::Ident(overlap),
+                    then_body: vec![overlap_violation],
+                    else_body: Vec::new(),
+                }),
+                None => stmts.push(overlap_violation),
+            }
+            let dispatch: Vec<(Expr, Vec<Stmt>)> = flags.into_iter().zip(bodies).collect();
+            stmts.extend(self.fold_conditional(dispatch, first_true_body));
+            return stmts;
+        }
+
+        let dynamic: Vec<IfBranch> = active
+            .into_iter()
+            .map(|entry| match entry {
+                BranchEval::Dynamic(branch) => branch,
+                BranchEval::AlwaysTrue(_) => unreachable!(),
+            })
+            .collect();
+        let else_body = if has_otherwise {
+            otherwise
+        } else if qualifier.checks_no_match() {
+            vec![self.decision_violation(
+                id,
+                format!("{} if violation: no condition matched", qualifier.as_str()),
+            )]
+        } else {
+            Vec::new()
+        };
+        if dynamic.len() == 1 {
+            let branch = dynamic.into_iter().next().unwrap();
+            stmts.extend(branch.effects);
+            stmts.extend(self.fold_conditional(vec![(branch.condition, branch.body)], else_body));
+            return stmts;
+        }
+
+        let matched = self.hidden(Type::new(TypeKind::Bit)).1;
+        let overlap = self.hidden(Type::new(TypeKind::Bit)).1;
+        stmts.push(Stmt::Local {
+            name: matched.clone(),
+            init: Some(Expr::Literal("1'b0".into())),
+        });
+        stmts.push(Stmt::Local {
+            name: overlap.clone(),
+            init: Some(Expr::Literal("1'b0".into())),
+        });
+        let mut flags = Vec::with_capacity(dynamic.len());
+        let mut bodies = Vec::with_capacity(dynamic.len());
+        for branch in dynamic {
+            let flag = self.hidden(Type::new(TypeKind::Bit)).1;
+            stmts.push(Stmt::Local {
+                name: flag.clone(),
+                init: Some(Expr::Literal("1'b0".into())),
+            });
+            stmts.extend(branch.effects);
+            stmts.push(Stmt::If {
+                condition: branch.condition,
+                then_body: vec![
+                    Stmt::Assign {
+                        lhs: LValue::Ident(flag.clone()),
+                        rhs: Expr::Literal("1'b1".into()),
+                        nonblocking: false,
+                    },
+                    Stmt::If {
+                        condition: Expr::Ident(matched.clone()),
+                        then_body: vec![Stmt::Assign {
+                            lhs: LValue::Ident(overlap.clone()),
+                            rhs: Expr::Literal("1'b1".into()),
+                            nonblocking: false,
+                        }],
+                        else_body: vec![Stmt::Assign {
+                            lhs: LValue::Ident(matched.clone()),
+                            rhs: Expr::Literal("1'b1".into()),
+                            nonblocking: false,
+                        }],
+                    },
+                ],
+                else_body: Vec::new(),
+            });
+            flags.push(Expr::Ident(flag));
+            bodies.push(branch.body);
+        }
+        stmts.push(Stmt::If {
+            condition: Expr::Ident(overlap),
+            then_body: vec![self.decision_violation(
+                id,
+                format!(
+                    "{} if violation: multiple conditions matched",
+                    qualifier.as_str()
+                ),
+            )],
+            else_body: Vec::new(),
+        });
+        let dispatch: Vec<(Expr, Vec<Stmt>)> = flags.into_iter().zip(bodies).collect();
+        stmts.extend(self.fold_conditional(dispatch, else_body));
+        stmts
+    }
+
+    /// Lower a completed `case`/`casex`/`casez` statement, emitting runtime
+    /// overlap and no-match warnings for `unique`/`unique0`/`priority`
+    /// qualifiers (IEEE 1800-2023 12.5.3).
+    fn finish_case(&mut self, state: CaseState, keyword: &str) -> Converted<Vec<Stmt>> {
+        let kind = if state.containers.is_some() {
+            CaseKind::Exact
+        } else {
+            state.kind
+        };
+        let Some(qualifier) = state.qualifier else {
+            return Ok(vec![Stmt::Case {
+                kind,
+                selector: state.selector,
+                items: state.items,
+                default: state.default,
+            }]);
+        };
+        let id = state.id;
+        let no_match_default = |builder: &Self, default: Option<Vec<Stmt>>| match default {
+            Some(body) => Some(body),
+            None if qualifier.checks_no_match() => Some(vec![builder.decision_violation(
+                id,
+                format!(
+                    "{} {keyword} violation: no item matched",
+                    qualifier.as_str()
+                ),
+            )]),
+            None => None,
+        };
+        if !qualifier.checks_overlap() || state.items.len() <= 1 {
+            return Ok(vec![Stmt::Case {
+                kind,
+                selector: state.selector,
+                items: state.items,
+                default: no_match_default(self, state.default),
+            }]);
+        }
+
+        let labels_impure = state
+            .items
+            .iter()
+            .any(|item| item.labels.iter().any(Self::case_label_impure));
+        let selector_impure =
+            inlining::effectful(&state.selector) || inlining::calls_subroutine(&state.selector);
+        let force_real_cast = matches!(
+            state.overlap_type,
+            Some(CaseOverlapType::Real | CaseOverlapType::Shortreal)
+        );
+        let need_save = state.containers.is_none()
+            && (force_real_cast
+                || ((selector_impure || labels_impure)
+                    && !matches!(state.selector, Expr::Literal(_))));
+
+        let mut stmts = Vec::new();
+        let (check_selector, dispatch_selector) = if need_save {
+            let (saved, init_expr) = if state.chandles {
+                let ty = type_binding::builtin_type("chandle", None).expect("a builtin type");
+                (self.hidden(ty).1, state.selector)
+            } else if state.strings {
+                let ty = type_binding::builtin_type("string", None).expect("a builtin type");
+                (self.hidden(ty).1, state.selector)
+            } else if let Some(overlap_type) = state.overlap_type {
+                match overlap_type {
+                    CaseOverlapType::Real => {
+                        let ty = type_binding::builtin_type("real", None).expect("a builtin type");
+                        (self.hidden(ty).1, state.selector)
+                    }
+                    CaseOverlapType::Shortreal => {
+                        let ty =
+                            type_binding::builtin_type("shortreal", None).expect("a builtin type");
+                        (self.hidden(ty).1, state.selector)
+                    }
+                    CaseOverlapType::Integral {
+                        width,
+                        signed,
+                        four_state,
+                        selector_matches,
+                    } => {
+                        let mut sel = state.selector;
+                        if !selector_matches {
+                            expression_binding::size_inside_fill(&mut sel, width);
+                            sel = expression_binding::inside_selector(
+                                sel,
+                                Some(ExprType { width, signed }),
+                            );
+                        }
+                        let ty = Self::integral_type(width, signed, four_state);
+                        (self.hidden(ty).1, sel)
+                    }
+                }
+            } else if let Some(ctx) = state.inside_context {
+                let ty = Self::integral_type(ctx.width, ctx.signed, true);
+                (self.hidden(ty).1, state.selector)
+            } else {
+                (self.hidden_of(state.selector_expr)?.1, state.selector)
+            };
+            stmts.push(Stmt::Local {
+                name: saved.clone(),
+                init: None,
+            });
+            stmts.push(Stmt::Assign {
+                lhs: LValue::Ident(saved.clone()),
+                rhs: init_expr,
+                nonblocking: false,
+            });
+            let ident = Expr::Ident(saved);
+            (ident.clone(), ident)
+        } else {
+            let mut check = state.selector.clone();
+            if let Some(CaseOverlapType::Integral {
+                width,
+                signed,
+                selector_matches: false,
+                ..
+            }) = state.overlap_type
+            {
+                expression_binding::size_inside_fill(&mut check, width);
+                check =
+                    expression_binding::inside_selector(check, Some(ExprType { width, signed }));
+            }
+            (check, state.selector)
+        };
+
+        let matched = self.hidden(Type::new(TypeKind::Bit)).1;
+        let overlap = self.hidden(Type::new(TypeKind::Bit)).1;
+        stmts.push(Stmt::Local {
+            name: matched.clone(),
+            init: Some(Expr::Literal("1'b0".into())),
+        });
+        stmts.push(Stmt::Local {
+            name: overlap.clone(),
+            init: Some(Expr::Literal("1'b0".into())),
+        });
+
+        let overlap_stmt = Stmt::If {
+            condition: Expr::Ident(matched.clone()),
+            then_body: vec![Stmt::Assign {
+                lhs: LValue::Ident(overlap.clone()),
+                rhs: Expr::Literal("1'b1".into()),
+                nonblocking: false,
+            }],
+            else_body: vec![Stmt::Assign {
+                lhs: LValue::Ident(matched),
+                rhs: Expr::Literal("1'b1".into()),
+                nonblocking: false,
+            }],
+        };
+
+        if labels_impure {
+            let mut flags = Vec::with_capacity(state.items.len());
+            let mut bodies = Vec::with_capacity(state.items.len());
+            for item in state.items {
+                let flag = self.hidden(Type::new(TypeKind::Bit)).1;
+                stmts.push(Stmt::Local {
+                    name: flag.clone(),
+                    init: Some(Expr::Literal("1'b0".into())),
+                });
+                stmts.push(Stmt::Case {
+                    kind,
+                    selector: check_selector.clone(),
+                    items: vec![CaseItemBase {
+                        labels: item.labels,
+                        body: vec![
+                            Stmt::Assign {
+                                lhs: LValue::Ident(flag.clone()),
+                                rhs: Expr::Literal("1'b1".into()),
+                                nonblocking: false,
+                            },
+                            overlap_stmt.clone(),
+                        ],
+                    }],
+                    default: None,
+                });
+                flags.push(Expr::Ident(flag));
+                bodies.push(item.body);
+            }
+            stmts.push(Stmt::If {
+                condition: Expr::Ident(overlap),
+                then_body: vec![self.decision_violation(
+                    id,
+                    format!(
+                        "{} {keyword} violation: multiple items matched",
+                        qualifier.as_str()
+                    ),
+                )],
+                else_body: Vec::new(),
+            });
+            let else_body = no_match_default(self, state.default).unwrap_or_default();
+            let branches: Vec<(Expr, Vec<Stmt>)> = flags.into_iter().zip(bodies).collect();
+            stmts.extend(self.fold_conditional(branches, else_body));
+        } else {
+            for item in &state.items {
+                stmts.push(Stmt::Case {
+                    kind,
+                    selector: check_selector.clone(),
+                    items: vec![CaseItemBase {
+                        labels: item.labels.clone(),
+                        body: vec![overlap_stmt.clone()],
+                    }],
+                    default: None,
+                });
+            }
+            stmts.push(Stmt::If {
+                condition: Expr::Ident(overlap),
+                then_body: vec![self.decision_violation(
+                    id,
+                    format!(
+                        "{} {keyword} violation: multiple items matched",
+                        qualifier.as_str()
+                    ),
+                )],
+                else_body: Vec::new(),
+            });
+            stmts.push(Stmt::Case {
+                kind,
+                selector: dispatch_selector,
+                items: state.items,
+                default: no_match_default(self, state.default),
+            });
+        }
+        Ok(stmts)
+    }
+
     /// Fold arms around a single continuation. A filtered arm stores
     /// whether both the pattern and filter succeeded before branching.
-    fn fold_pattern_arms(&mut self, arms: Vec<PatternArm>, mut rest: Vec<Stmt>) -> Vec<Stmt> {
+    fn fold_pattern_arms(
+        &mut self,
+        id: StatementId,
+        qualifier: Option<DecisionQualifier>,
+        construct: &str,
+        has_default: bool,
+        arms: Vec<PatternArm>,
+        default: Vec<Stmt>,
+    ) -> Vec<Stmt> {
+        let item_word = if construct == "if" {
+            "condition"
+        } else {
+            "item"
+        };
+        let mut rest = if has_default {
+            default
+        } else if let Some(qualifier) = qualifier
+            && qualifier.checks_no_match()
+        {
+            vec![self.decision_violation(
+                id,
+                format!(
+                    "{} {construct} violation: no {item_word} matched",
+                    qualifier.as_str()
+                ),
+            )]
+        } else {
+            default
+        };
+        if let Some(qualifier) = qualifier
+            && qualifier.checks_overlap()
+            && arms.len() >= 2
+        {
+            let matched = self.hidden(Type::new(TypeKind::Bit)).1;
+            let overlap = self.hidden(Type::new(TypeKind::Bit)).1;
+            let mut stmts = vec![
+                Stmt::Local {
+                    name: matched.clone(),
+                    init: Some(Expr::Literal("1'b0".into())),
+                },
+                Stmt::Local {
+                    name: overlap.clone(),
+                    init: Some(Expr::Literal("1'b0".into())),
+                },
+            ];
+            let mut flags = Vec::with_capacity(arms.len());
+            let mut bodies = Vec::with_capacity(arms.len());
+            for arm in arms {
+                let flag = self.hidden(Type::new(TypeKind::Bit)).1;
+                stmts.push(Stmt::Local {
+                    name: flag.clone(),
+                    init: Some(Expr::Literal("1'b0".into())),
+                });
+                stmts.extend(arm.setup);
+                let mark_match = vec![
+                    Stmt::Assign {
+                        lhs: LValue::Ident(flag.clone()),
+                        rhs: Expr::Literal("1'b1".into()),
+                        nonblocking: false,
+                    },
+                    Stmt::If {
+                        condition: Expr::Ident(matched.clone()),
+                        then_body: vec![Stmt::Assign {
+                            lhs: LValue::Ident(overlap.clone()),
+                            rhs: Expr::Literal("1'b1".into()),
+                            nonblocking: false,
+                        }],
+                        else_body: vec![Stmt::Assign {
+                            lhs: LValue::Ident(matched.clone()),
+                            rhs: Expr::Literal("1'b1".into()),
+                            nonblocking: false,
+                        }],
+                    },
+                ];
+                let mut inner = arm.bindings;
+                inner.extend(arm.filter_setup);
+                if let Some(filter) = arm.filter {
+                    inner.push(Stmt::If {
+                        condition: filter,
+                        then_body: mark_match,
+                        else_body: Vec::new(),
+                    });
+                } else {
+                    inner.extend(mark_match);
+                }
+                if let Some(condition) = arm.condition {
+                    stmts.push(Stmt::If {
+                        condition,
+                        then_body: inner,
+                        else_body: Vec::new(),
+                    });
+                } else {
+                    stmts.extend(inner);
+                }
+                flags.push(Expr::Ident(flag));
+                bodies.push(arm.body);
+            }
+            stmts.push(Stmt::If {
+                condition: Expr::Ident(overlap),
+                then_body: vec![self.decision_violation(
+                    id,
+                    format!(
+                        "{} {construct} violation: multiple {item_word}s matched",
+                        qualifier.as_str()
+                    ),
+                )],
+                else_body: Vec::new(),
+            });
+            let dispatch: Vec<(Expr, Vec<Stmt>)> = flags.into_iter().zip(bodies).collect();
+            stmts.extend(self.fold_conditional(dispatch, rest));
+            return stmts;
+        }
         let mut enabled = None;
         for arm in arms.into_iter().rev() {
             let mut setup = arm.setup;
@@ -386,7 +1090,7 @@ impl BodyBuilder<'_, '_, '_> {
                         }
                     } else {
                         // The branches' names leave scope with the fork.
-                        let registered = handles.iter().flatten().count();
+                        let registered = handles.iter().filter(|&&has_block| has_block).count();
                         let named = self
                             .fork_blocks
                             .split_off(self.fork_blocks.len() - registered);
@@ -396,40 +1100,99 @@ impl BodyBuilder<'_, '_, '_> {
                         // its record for as long as the simulation runs.
                         let mut branch = 0;
                         let mut named = named.into_iter();
-                        for (item, handle) in items.iter().zip(&handles) {
+                        for (item, &has_block) in items.iter().zip(&handles) {
                             if matches!(native.statement(*item).kind, StatementKind::Declaration(_))
                             {
                                 continue;
                             }
-                            if handle.is_some()
-                                && let Some((_, handle, armed, true)) = named.next()
-                            {
-                                let assign = |name: String, rhs: Expr| Stmt::Assign {
-                                    lhs: LValue::Ident(name),
-                                    rhs,
-                                    nonblocking: false,
-                                };
+                            if has_block && let Some((_, handles_var, _, true)) = named.next() {
+                                let queue_ty = self.fork_handle_queue_type()?;
+                                let layout = queue_ty
+                                    .container()
+                                    .expect("a queue of process handles")
+                                    .layout
+                                    .clone();
+                                let process_ty =
+                                    classes::handle(&mut self.session.types, processes::CLASS);
+                                let self_handle = self.hidden(process_ty).1;
+                                let index = self.hidden(int_type()).1;
                                 branches[branch].splice(
                                     0..0,
                                     [
-                                        assign(
-                                            handle.clone(),
-                                            events::call(
+                                        Stmt::Local {
+                                            name: self_handle.clone(),
+                                            init: Some(events::call(
                                                 celox_design::ProcessOp::SelfHandleInternal,
                                                 Vec::new(),
-                                            ),
-                                        ),
-                                        assign(armed.clone(), Expr::Literal("1'b1".into())),
+                                            )),
+                                        },
+                                        Stmt::Eval(containers::call(
+                                            ContainerOp::PushBack,
+                                            layout.clone(),
+                                            vec![
+                                                Expr::Ident(handles_var.clone()),
+                                                Expr::Ident(self_handle.clone()),
+                                            ],
+                                        )),
                                     ],
                                 );
-                                // A branch that runs to its end disarms
-                                // itself, as a killed one is disarmed by
-                                // the `disable` that killed it: a later
-                                // `disable` of its name must not meet the
-                                // stale handle of a completed activation.
-                                branches[branch].push(assign(armed, Expr::Literal("1'b0".into())));
-                                branches[branch]
-                                    .push(assign(handle, Expr::Literal("32'b0".into())));
+                                // A branch that runs to its end removes its
+                                // own handle from the active queue so a later
+                                // `disable` does not see it and GC can reclaim
+                                // the completed activation.
+                                branches[branch].push(Stmt::Loop {
+                                    kind: LoopKind::For,
+                                    init: vec![Stmt::Local {
+                                        name: index.clone(),
+                                        init: Some(Expr::Literal("0".into())),
+                                    }],
+                                    condition: Some(Expr::Binary {
+                                        left: Box::new(Expr::Ident(index.clone())),
+                                        op: BinaryOp::Lt,
+                                        right: Box::new(containers::call(
+                                            ContainerOp::Size,
+                                            layout.clone(),
+                                            vec![Expr::Ident(handles_var.clone())],
+                                        )),
+                                    }),
+                                    step: vec![Stmt::Assign {
+                                        lhs: LValue::Ident(index.clone()),
+                                        rhs: Expr::Binary {
+                                            left: Box::new(Expr::Ident(index.clone())),
+                                            op: BinaryOp::Add,
+                                            right: Box::new(Expr::Literal("1".into())),
+                                        },
+                                        nonblocking: false,
+                                    }],
+                                    body: vec![Stmt::If {
+                                        condition: Expr::Binary {
+                                            left: Box::new(containers::call(
+                                                ContainerOp::Get,
+                                                layout.clone(),
+                                                vec![
+                                                    Expr::Ident(handles_var.clone()),
+                                                    Expr::Ident(index.clone()),
+                                                ],
+                                            )),
+                                            op: BinaryOp::Eq,
+                                            right: Box::new(Expr::Ident(self_handle.clone())),
+                                        },
+                                        then_body: vec![
+                                            Stmt::Eval(containers::call(
+                                                ContainerOp::Delete,
+                                                layout,
+                                                vec![Expr::Ident(handles_var), Expr::Ident(index)],
+                                            )),
+                                            Stmt::Break,
+                                        ],
+                                        else_body: Vec::new(),
+                                    }],
+                                });
+                                branches[branch].push(Stmt::Assign {
+                                    lhs: LValue::Ident(self_handle),
+                                    rhs: Expr::Literal("32'b0".into()),
+                                    nonblocking: false,
+                                });
                             }
                             branch += 1;
                         }
@@ -510,8 +1273,9 @@ impl BodyBuilder<'_, '_, '_> {
                                 _ => return Err(disagreement()),
                             };
                             // A branch that is a named block can be disabled
-                            // by name from a sibling branch (9.6.2): register
-                            // a process handle for each such branch.
+                            // by name from a sibling branch (9.6.2): record
+                            // each such branch so a sibling `disable` can
+                            // allocate a shared active-handle queue for it.
                             let mut handles = Vec::new();
                             for item in items.iter() {
                                 let stmt = native.statement(*item);
@@ -522,19 +1286,15 @@ impl BodyBuilder<'_, '_, '_> {
                                 } else {
                                     None
                                 };
-                                handles.push(named.map(|label| {
-                                    let handle =
-                                        classes::handle(&mut self.session.types, processes::CLASS);
-                                    let handle = self.hidden(handle).1;
-                                    let armed = self.hidden(unsigned_type(1)).1;
+                                handles.push(named.is_some());
+                                if let Some(label) = named {
                                     self.fork_blocks.push((
                                         label,
-                                        handle.clone(),
-                                        armed.clone(),
+                                        String::new(),
+                                        String::new(),
                                         false,
                                     ));
-                                    (handle, armed)
-                                }));
+                                }
                             }
                             jobs.push(Job::ForkNext {
                                 items: items.clone(),
@@ -581,6 +1341,9 @@ impl BodyBuilder<'_, '_, '_> {
                                 jobs.push(Job::IfNext(IfState {
                                     id,
                                     index: 0,
+                                    qualifier: DecisionQualifier::from_statement(
+                                        native.statement(id),
+                                    ),
                                     branches: Vec::new(),
                                 }));
                             }
@@ -734,7 +1497,32 @@ impl BodyBuilder<'_, '_, '_> {
                             && expression_binding::type_references::reference(*value, native)
                                 .is_some() =>
                         {
-                            let selected = self.type_case_arm(*value, arms)?;
+                            let qualifier = DecisionQualifier::from_statement(native.statement(id));
+                            let (selected, overlap, handled) = self.type_case_arm(
+                                *value,
+                                arms,
+                                qualifier.is_some_and(DecisionQualifier::checks_overlap),
+                            )?;
+                            if let Some(qualifier) = qualifier {
+                                if qualifier.checks_overlap() && overlap {
+                                    output.push(self.decision_violation(
+                                        id,
+                                        format!(
+                                            "{} {keyword} violation: multiple items matched",
+                                            qualifier.as_str()
+                                        ),
+                                    ));
+                                }
+                                if qualifier.checks_no_match() && !handled {
+                                    output.push(self.decision_violation(
+                                        id,
+                                        format!(
+                                            "{} {keyword} violation: no item matched",
+                                            qualifier.as_str()
+                                        ),
+                                    ));
+                                }
+                            }
                             if let Some(body) = selected {
                                 jobs.push(Job::Enter(body));
                             }
@@ -772,6 +1560,7 @@ impl BodyBuilder<'_, '_, '_> {
                             arms,
                             ..
                         } if keyword != "randcase" => {
+                            let qualifier = DecisionQualifier::from_statement(native.statement(id));
                             let labels = arms
                                 .iter()
                                 .flat_map(|arm| &arm.matches)
@@ -817,6 +1606,67 @@ impl BodyBuilder<'_, '_, '_> {
                                     ids.iter()
                                         .map(|id| id.map(|ty| self.session.types.data(ty))),
                                 )
+                            } else {
+                                None
+                            };
+                            let overlap_type = if qualifier
+                                .is_some_and(DecisionQualifier::checks_overlap)
+                                && kind != CaseKind::Inside
+                                && !chandles
+                                && !strings
+                            {
+                                let mut has_real = false;
+                                let mut has_shortreal = false;
+                                let mut ty_ids = Vec::with_capacity(1 + labels.len());
+                                for &expr_id in std::iter::once(value).chain(&labels) {
+                                    let ty = expression_types::type_of(
+                                        &self.tree,
+                                        self.session,
+                                        expr_id,
+                                        native,
+                                        &self.dims,
+                                    )
+                                    .ok();
+                                    if let Some(ty_id) = ty {
+                                        match self.session.types.data(ty_id) {
+                                            semantic_types::TyData::Real => has_real = true,
+                                            semantic_types::TyData::Shortreal => {
+                                                has_shortreal = true
+                                            }
+                                            _ => {}
+                                        }
+                                    }
+                                    ty_ids.push(ty);
+                                }
+                                if has_real {
+                                    Some(CaseOverlapType::Real)
+                                } else if has_shortreal {
+                                    Some(CaseOverlapType::Shortreal)
+                                } else {
+                                    let case_context = expression_binding::inside_context(
+                                        ty_ids
+                                            .iter()
+                                            .map(|id| id.map(|ty| self.session.types.data(ty))),
+                                    );
+                                    case_context.map(|ctx| {
+                                        let (four_state, selector_matches) =
+                                            match ty_ids[0].map(|ty| self.session.types.data(ty)) {
+                                                Some(semantic_types::TyData::Packed(packed)) => (
+                                                    packed.four_state,
+                                                    usize::try_from(packed.bits()).ok()
+                                                        == Some(ctx.width)
+                                                        && packed.signed == ctx.signed,
+                                                ),
+                                                _ => (true, false),
+                                            };
+                                        CaseOverlapType::Integral {
+                                            width: ctx.width,
+                                            signed: ctx.signed,
+                                            four_state,
+                                            selector_matches,
+                                        }
+                                    })
+                                }
                             } else {
                                 None
                             };
@@ -875,10 +1725,14 @@ impl BodyBuilder<'_, '_, '_> {
                                 id,
                                 index: 0,
                                 kind,
+                                qualifier,
+                                selector_expr: *value,
                                 selector,
                                 chandles,
                                 strings,
                                 fill_width,
+                                inside_context: context,
+                                overlap_type,
                                 containers,
                                 items: Vec::new(),
                                 default: None,
@@ -972,7 +1826,10 @@ impl BodyBuilder<'_, '_, '_> {
                                     let mut reads_triggered = events::reads_triggered(&condition);
                                     for stmt in &setup {
                                         stmt.walk(&mut |stmt| match stmt {
-                                            Stmt::Assign { rhs, .. } => {
+                                            Stmt::Assign { rhs, .. }
+                                            | Stmt::Local {
+                                                init: Some(rhs), ..
+                                            } => {
                                                 reads_triggered |= events::reads_triggered(rhs);
                                             }
                                             Stmt::If { condition, .. } => {
@@ -1833,13 +2690,46 @@ impl BodyBuilder<'_, '_, '_> {
                     else {
                         return Err(disagreement());
                     };
+                    let check_overlap = state
+                        .qualifier
+                        .is_some_and(DecisionQualifier::checks_overlap)
+                        && branches.len() >= 2;
                     if state.index == branches.len() {
-                        jobs.push(Job::IfFinish {
-                            branches: state.branches,
-                            start: output.len(),
-                        });
-                        if let Some(id) = otherwise {
-                            jobs.push(Job::Enter(*id));
+                        if check_overlap {
+                            jobs.push(Job::UniqueIfFinish {
+                                id: state.id,
+                                qualifier: state.qualifier.unwrap(),
+                                has_otherwise: otherwise.is_some(),
+                                branches: state.branches,
+                                start: output.len(),
+                            });
+                            if let Some(id) = otherwise {
+                                jobs.push(Job::Enter(*id));
+                            }
+                        } else {
+                            let plain_branches = state
+                                .branches
+                                .into_iter()
+                                .map(|branch| (branch.condition, branch.body))
+                                .collect();
+                            let start = output.len();
+                            jobs.push(Job::IfFinish {
+                                branches: plain_branches,
+                                start,
+                            });
+                            if let Some(id) = otherwise {
+                                jobs.push(Job::Enter(*id));
+                            } else if let Some(qualifier) = state.qualifier
+                                && qualifier.checks_no_match()
+                            {
+                                output.push(self.decision_violation(
+                                    state.id,
+                                    format!(
+                                        "{} if violation: no condition matched",
+                                        qualifier.as_str()
+                                    ),
+                                ));
+                            }
                         }
                     } else {
                         let branch = &branches[state.index];
@@ -1849,37 +2739,58 @@ impl BodyBuilder<'_, '_, '_> {
                         };
                         let condition = self.cond_predicate(&branch.predicate)?;
                         effects.append(&mut self.pattern_prelude);
-                        // The condition of an `else if` is evaluated only
-                        // when the previous ones fail: the rest of the chain
-                        // becomes the else branch.
-                        let state = if effects.is_empty() || state.index == 0 {
-                            state
-                        } else {
-                            jobs.push(Job::IfFinish {
-                                branches: state.branches,
+                        if check_overlap {
+                            jobs.push(Job::IfBranch {
+                                state,
+                                effects,
+                                condition,
                                 start: output.len(),
                             });
-                            IfState {
-                                id: state.id,
-                                index: state.index,
-                                branches: Vec::new(),
-                            }
-                        };
-                        output.extend(effects);
-                        jobs.push(Job::IfBranch {
-                            state,
-                            condition,
-                            start: output.len(),
-                        });
+                        } else {
+                            // The condition of an `else if` is evaluated only
+                            // when the previous ones fail: the rest of the chain
+                            // becomes the else branch.
+                            let state = if effects.is_empty() || state.index == 0 {
+                                state
+                            } else {
+                                let plain_branches = state
+                                    .branches
+                                    .into_iter()
+                                    .map(|branch| (branch.condition, branch.body))
+                                    .collect();
+                                jobs.push(Job::IfFinish {
+                                    branches: plain_branches,
+                                    start: output.len(),
+                                });
+                                IfState {
+                                    id: state.id,
+                                    index: state.index,
+                                    qualifier: state.qualifier,
+                                    branches: Vec::new(),
+                                }
+                            };
+                            output.extend(effects);
+                            jobs.push(Job::IfBranch {
+                                state,
+                                effects: Vec::new(),
+                                condition,
+                                start: output.len(),
+                            });
+                        }
                         jobs.push(Job::Enter(branch.body));
                     }
                 }
                 Job::IfBranch {
                     mut state,
+                    effects,
                     condition,
                     start,
                 } => {
-                    state.branches.push((condition, output.split_off(start)));
+                    state.branches.push(IfBranch {
+                        effects,
+                        condition,
+                        body: output.split_off(start),
+                    });
                     state.index += 1;
                     jobs.push(Job::IfNext(state));
                 }
@@ -1887,21 +2798,30 @@ impl BodyBuilder<'_, '_, '_> {
                     let otherwise = output.split_off(start);
                     output.extend(self.fold_conditional(branches, otherwise));
                 }
+                Job::UniqueIfFinish {
+                    id,
+                    qualifier,
+                    has_otherwise,
+                    branches,
+                    start,
+                } => {
+                    let otherwise = output.split_off(start);
+                    output.extend(self.finish_unique_if(
+                        id,
+                        qualifier,
+                        has_otherwise,
+                        branches,
+                        otherwise,
+                    ));
+                }
                 Job::CaseNext(state) => {
-                    let StatementKind::Case { arms, .. } = &native.statement(state.id).kind else {
+                    let StatementKind::Case { keyword, arms, .. } =
+                        &native.statement(state.id).kind
+                    else {
                         return Err(disagreement());
                     };
                     if state.index == arms.len() {
-                        output.push(Stmt::Case {
-                            kind: if state.containers.is_some() {
-                                CaseKind::Exact
-                            } else {
-                                state.kind
-                            },
-                            selector: state.selector,
-                            items: state.items,
-                            default: state.default,
-                        });
+                        output.extend(self.finish_case(state, keyword.as_str())?);
                     } else {
                         let arm = &arms[state.index];
                         let labels = if arm.default {
@@ -1960,17 +2880,21 @@ impl BodyBuilder<'_, '_, '_> {
                 Job::PatternNext(state) => {
                     if let Some((saved, layout)) = &state.scrutinee {
                         let (saved, layout) = (saved.clone(), layout.clone());
-                        let StatementKind::Case { arms, .. } = &native.statement(state.id).kind
-                        else {
+                        let statement = native.statement(state.id);
+                        let StatementKind::Case { keyword, arms, .. } = &statement.kind else {
                             return Err(disagreement());
                         };
                         if state.index == arms.len() {
-                            output.extend(
-                                self.fold_pattern_arms(
-                                    state.arms,
-                                    state.default.unwrap_or_default(),
-                                ),
-                            );
+                            let qualifier = DecisionQualifier::from_statement(statement);
+                            let has_default = state.default.is_some();
+                            output.extend(self.fold_pattern_arms(
+                                state.id,
+                                qualifier,
+                                keyword.as_str(),
+                                has_default,
+                                state.arms,
+                                state.default.unwrap_or_default(),
+                            ));
                         } else {
                             let arm = &arms[state.index];
                             if arm.default {
@@ -2068,10 +2992,11 @@ impl BodyBuilder<'_, '_, '_> {
                             }
                         }
                     } else {
+                        let statement = native.statement(state.id);
                         let StatementKind::Conditional {
                             branches,
                             otherwise,
-                        } = &native.statement(state.id).kind
+                        } = &statement.kind
                         else {
                             return Err(disagreement());
                         };
@@ -2087,7 +3012,13 @@ impl BodyBuilder<'_, '_, '_> {
                                 });
                                 jobs.push(Job::Enter(*otherwise));
                             } else {
+                                let qualifier = DecisionQualifier::from_statement(statement);
+                                let has_default = otherwise.is_some();
                                 output.extend(self.fold_pattern_arms(
+                                    state.id,
+                                    qualifier,
+                                    "if",
+                                    has_default,
                                     state.arms,
                                     state.default.unwrap_or_default(),
                                 ));
@@ -2795,15 +3726,23 @@ impl BodyBuilder<'_, '_, '_> {
     }
 
     /// The body of the arm that a case statement on type reference `value`
-    /// selects: the first whose type matches, else the default one (IEEE
-    /// 1800-2023 6.23).
+    /// selects: the first whose type matches, else the default one, along with
+    /// whether multiple non-default arms matched and whether any arm (or
+    /// default) handled the type (IEEE 1800-2023 6.23, 12.5.3).
     fn type_case_arm(
         &mut self,
         value: celox_sv_syntax::ExprId,
         arms: &[celox_sv_syntax::CaseArm],
-    ) -> Converted<Option<StatementId>> {
+        check_overlap: bool,
+    ) -> Converted<(Option<StatementId>, bool, bool)> {
         let native = self.syntax().declarations();
+        let mut first = None;
+        let mut overlap = false;
         for arm in arms {
+            if arm.default {
+                continue;
+            }
+            let mut arm_matched = false;
             for case_match in &arm.matches {
                 let celox_sv_syntax::CaseMatch::Expression(label) = case_match else {
                     return Err(unsupported("range item of a case on a type"));
@@ -2816,11 +3755,25 @@ impl BodyBuilder<'_, '_, '_> {
                     native,
                     &self.dims,
                 )? {
-                    return Ok(Some(arm.body));
+                    arm_matched = true;
+                    break;
+                }
+            }
+            if arm_matched {
+                if first.is_none() {
+                    first = Some(arm.body);
+                    if !check_overlap {
+                        break;
+                    }
+                } else {
+                    overlap = true;
+                    break;
                 }
             }
         }
-        Ok(arms.iter().find(|arm| arm.default).map(|arm| arm.body))
+        let default = arms.iter().find(|arm| arm.default).map(|arm| arm.body);
+        let handled = first.is_some() || default.is_some();
+        Ok((first.or(default), overlap, handled))
     }
 
     /// The steps of `sequence` as each tick of the assertion clock decides

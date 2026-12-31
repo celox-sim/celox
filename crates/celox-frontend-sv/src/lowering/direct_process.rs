@@ -221,6 +221,7 @@ pub(super) fn lower<'a>(
             kind: source.kind(),
             actions: Vec::with_capacity(body.len()),
             repeats: source.repeats(),
+            arms_before_initial: source.arms_before_initial(),
             waits: Vec::new(),
         };
         // A sequential UDP initializes its state and previous inputs

@@ -171,11 +171,17 @@ impl<B: SimBackend> SimulationState<B> {
             Vec::new()
         };
         let mut ready = self.take_ready_processes(current_time);
-        if current_time == 0 {
-            // Converted always_ff kernels have a leading event control rather
-            // than an initial body. Arm it before scheduled inputs change, as
-            // for ordinary FF domains; leave initial processes in their usual
-            // process phase and declaration order (IEEE 1800-2023 4.5, 9.2.2.4).
+        if current_time == 0
+            && ready
+                .iter()
+                .any(|&process| self.model.processes[process].starts_with_event_wait)
+        {
+            // Propagate declaration-initialized values across combinational
+            // port connections before arming converted always_ff kernels and
+            // synthetic time-zero monitors (specify timing checks, sequential
+            // UDPs). Leave ordinary initial processes in their usual process
+            // phase and declaration order (IEEE 1800-2023 4.5, 6.8, 9.2.2.4).
+            executor.eval_comb()?;
             let mut returns = 0;
             for &process in &ready {
                 if self.model.processes[process].starts_with_event_wait

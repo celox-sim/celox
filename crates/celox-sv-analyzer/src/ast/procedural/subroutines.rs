@@ -1190,6 +1190,14 @@ pub(in crate::ast) fn lower_subroutine(
         .chain(defaults)
         .collect::<Vec<_>>();
     let mut aggregate_formals = Vec::new();
+    // Isolate constructor formals and constructor-local declarations in an
+    // inner scope so class property declaration initializers bind in class
+    // scope + `this` without being shadowed by `new()`'s formals or locals
+    // (IEEE 1800-2023 8.7, 8.17, 23.9).
+    let constructor_formal_scope = constructor && class.is_some();
+    if constructor_formal_scope {
+        builder.push_scope();
+    }
     for ((source, direction, r#type, _), default) in this.into_iter().chain(params).zip(defaults) {
         let name = match this_name.take() {
             Some(name) => name,
@@ -1403,33 +1411,7 @@ pub(in crate::ast) fn lower_subroutine(
         .map(|ty| ty.is_chandle() && ty.unpacked_ranges.is_empty());
     let parameter_locals_end = builder.state.locals.len();
     let mut items = native.items.clone();
-    let mut prologue = Vec::new();
-    if let (Some(class), Some(result), Some(this)) = (class, &return_var, lowered_params.first())
-        && constructor
-    {
-        // An explicit `super.new` call is made before the property
-        // initializers, with the base call the prologue makes.
-        let arguments = match (
-            super_new(tree.declarations(), &items),
-            classes::base_arguments(tree, builder.session, &class.name),
-        ) {
-            (Some(_), Some(_)) => {
-                return Err(unsupported(
-                    "`super.new` in a class whose `extends` passes constructor arguments",
-                ));
-            }
-            (Some(_), None) if class.base.is_none() => {
-                return Err(unsupported("`super.new` in a class without a base"));
-            }
-            (Some((index, arguments)), None) => {
-                items.remove(index);
-                arguments
-            }
-            (None, arguments) => arguments.unwrap_or_default(),
-        };
-        prologue = builder.constructor_prologue(class, &this.name, result, arguments)?;
-    }
-    let mut body = prologue;
+    let mut body = Vec::new();
     match dispatch {
         Some(targets) => body.push(dispatch_body(
             tree,
@@ -1439,27 +1421,88 @@ pub(in crate::ast) fn lower_subroutine(
             return_var.as_deref(),
         )),
         None => {
-            body.extend(aggregate_prologue);
-            // Disabling a task ends all its active invocations (9.6.2).
-            // Like a named block inside a task it needs a shared generation
-            // and a separate snapshot for each suspended call.
-            if builder.task_timing && class.is_none() {
-                let id = builder.block_id(native.tokens.start);
-                builder.named_blocks.push((name.clone(), id, false));
-            }
-            let mut statements = builder.native_body(&items, &native.authored_statements)?;
-            if let Some((_, id, true)) = builder.named_blocks.pop() {
-                external_disables::timing_controls(
-                    id,
-                    &mut statements,
-                    &mut builder.state.disables.epochs,
-                );
-                body.push(Stmt::Block {
-                    id,
-                    body: statements,
-                });
-            } else {
+            if let (Some(class), Some(result), Some(this)) =
+                (class, &return_var, lowered_params.first())
+                && constructor
+            {
+                // IEEE 1800-2023 8.17 & Annex A.1.9 order:
+                // 1) Result handle setup, program registration, hidden module handle.
+                // 2) Unpack aggregate formals before leading declarations and `super.new`.
+                // 3) Leading `block_item_declaration`s before an explicit `super.new`.
+                // 4) `super.new(...)` (or `extends Base(...)` / implicit `super.new()`).
+                // 5) Own class property declaration initializers, bound in class
+                //    scope + `this` without constructor formals or locals in scope.
+                // 6) Remaining statements of the `new()` body.
+                let (leading_items, arguments) = match (
+                    super_new(tree.declarations(), &items),
+                    classes::base_arguments(tree, builder.session, &class.name),
+                ) {
+                    (Some(_), Some(_)) => {
+                        return Err(unsupported(
+                            "`super.new` in a class whose `extends` passes constructor arguments",
+                        ));
+                    }
+                    (Some(_), None) if class.base.is_none() => {
+                        return Err(unsupported("`super.new` in a class without a base"));
+                    }
+                    (Some((index, arguments)), None) => {
+                        let leading = items.drain(..=index).take(index).collect::<Vec<_>>();
+                        (leading, arguments)
+                    }
+                    (None, arguments) => (Vec::new(), arguments.unwrap_or_default()),
+                };
+                body.extend(builder.constructor_setup(class, &this.name, result));
+                body.extend(aggregate_prologue);
+                let leading_stmts = if leading_items.is_empty() {
+                    Vec::new()
+                } else {
+                    control::validate_body(
+                        tree.declarations(),
+                        &leading_items,
+                        &native.authored_statements,
+                    )?;
+                    let stmts = builder.native_body_machine(&leading_items)?;
+                    reject_escaped_places(&stmts)?;
+                    stmts
+                };
+                let super_stmts = builder.constructor_super_new(class, &this.name, arguments)?;
+                let property_inits =
+                    builder.constructor_property_initializers_in_class_scope(class, &this.name)?;
+                let statements = builder.native_body(&items, &native.authored_statements)?;
+                check_constructor_const_assignments(
+                    class,
+                    &this.name,
+                    &builder.dims.const_env,
+                    &builder.tree.functions,
+                    &[&leading_stmts, &super_stmts, &statements],
+                )?;
+                body.extend(leading_stmts);
+                body.extend(super_stmts);
+                body.extend(property_inits);
                 body.extend(statements);
+            } else {
+                body.extend(aggregate_prologue);
+                // Disabling a task ends all its active invocations (9.6.2).
+                // Like a named block inside a task it needs a shared generation
+                // and a separate snapshot for each suspended call.
+                if builder.task_timing && class.is_none() {
+                    let id = builder.block_id(native.tokens.start);
+                    builder.named_blocks.push((name.clone(), id, false));
+                }
+                let mut statements = builder.native_body(&items, &native.authored_statements)?;
+                if let Some((_, id, true)) = builder.named_blocks.pop() {
+                    external_disables::timing_controls(
+                        id,
+                        &mut statements,
+                        &mut builder.state.disables.epochs,
+                    );
+                    body.push(Stmt::Block {
+                        id,
+                        body: statements,
+                    });
+                } else {
+                    body.extend(statements);
+                }
             }
         }
     }
@@ -1478,6 +1521,9 @@ pub(in crate::ast) fn lower_subroutine(
         result_members = leaves;
     }
     body.extend(aggregate_epilogue);
+    if constructor_formal_scope {
+        builder.pop_scope();
+    }
     builder.pop_scope();
     // What follows reads the constants of the scope that declares the
     // subroutine: ending the class's scope restores them, and a body

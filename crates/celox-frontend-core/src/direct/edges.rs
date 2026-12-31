@@ -556,6 +556,7 @@ mod tests {
             origin: Default::default(),
             kind: ProcessKind::Initializer,
             repeats: false,
+            arms_before_initial: false,
             actions: vec![Action::Assign(1, read(2))],
             waits: vec![],
         });
@@ -662,6 +663,7 @@ mod tests {
             origin: Default::default(),
             kind: Default::default(),
             repeats: true,
+            arms_before_initial: false,
             actions: vec![
                 Action::Sample(3, select(2)),
                 Action::Sample(5, select(4)),
@@ -706,6 +708,7 @@ mod tests {
                 origin: Default::default(),
                 kind: Default::default(),
                 repeats: true,
+                arms_before_initial: false,
                 waits: vec![vec![(slot, Rises), (1, Falls)]],
                 actions: vec![
                     Action::Sample(slot, selected),
@@ -1690,6 +1693,7 @@ mod tests {
                 kind: Default::default(),
                 actions: vec![Action::Finish],
                 repeats: false,
+                arms_before_initial: false,
                 waits: vec![],
             }));
             plan.forward_private_wires();
@@ -1726,6 +1730,7 @@ mod tests {
                 kind: Default::default(),
                 actions: vec![Action::Wait(0)],
                 repeats: true,
+                arms_before_initial: false,
                 waits: vec![vec![(signal, CounterKind::Rises)]],
             });
         }
