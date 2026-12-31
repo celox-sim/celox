@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798676765396,
+  "lastUpdate": 1798677161471,
   "repoUrl": "https://github.com/celox-sim/celox",
   "entries": {
     "Rust Benchmarks": [
@@ -508242,6 +508242,37 @@ window.BENCHMARK_DATA = {
             "name": "heliodor-veryl-cc-aarch64/heliodor_suite_smp_linux_boot_2hart_execution",
             "unit": "ms",
             "value": 220097.292002
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "mergify[bot]",
+            "email": "37929162+mergify[bot]@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "email": "noreply@github.com"
+          },
+          "id": "693ed9d718d9e2ed5b32255d19da10aa2cbb173c",
+          "message": "fix(sv): resolve sibling calls from the enclosing generate block (#7423)",
+          "timestamp": "2026-12-29T09:07:33Z",
+          "url": "https://github.com/celox-sim/celox/commit/693ed9d718d9e2ed5b32255d19da10aa2cbb173c"
+        },
+        "date": 1798677161471,
+        "cpu": "Neoverse-V3",
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "heliodor-native-aarch64/heliodor_suite_smp_linux_boot_2hart_compilation",
+            "unit": "ms",
+            "value": 58186.022597
+          },
+          {
+            "name": "heliodor-native-aarch64/heliodor_suite_smp_linux_boot_2hart_execution",
+            "unit": "ms",
+            "value": 271753.900981
           }
         ]
       }
