@@ -175,7 +175,10 @@ impl<'a> PlanBuilder<'a, '_> {
             },
         );
         let retained = retained_storage(&sir.updates.observe, &storage, &retained_candidates);
+        let conditional_comb =
+            conditionally_written_storage(&sir.updates.observe, &storage, &written_homes);
         let mut eager_candidate_instructions = None;
+        let mut eager_mutates_deferred_guard = false;
         // A host watching every update sees each settle as it happens.
         let update_points = schema
             .scheduler
@@ -203,7 +206,8 @@ impl<'a> PlanBuilder<'a, '_> {
             .and_then(|_| {
                 let stateful = sir.updates.retained.as_ref();
                 let eager = stateful.and_then(|stateful| {
-                    if stateful.is_empty() && watched_comb.is_empty() {
+                    if stateful.is_empty() && watched_comb.is_empty() && conditional_comb.is_empty()
+                    {
                         return Some(Vec::new());
                     }
                     let slicer = comb_slicer.get();
@@ -211,13 +215,25 @@ impl<'a> PlanBuilder<'a, '_> {
                         .iter()
                         .map(|target| target.absolute_addr())
                         .filter(|&target| retained.contains(&storage(target)))
+                        .chain(conditional_comb.iter().copied())
                         .chain(watched_comb.iter().copied());
                     // Stateful metadata predates SIR optimization. A target
                     // with no remaining writer (including its shared-storage
                     // aliases) cannot retain a new comb value between settles.
                     // Keep every surviving writer; obsolete targets need no
                     // eager work and must not disable the whole optimization.
+                    // Conditionally or partially written comb outputs retain
+                    // their prior value on non-writing paths (such as guarded
+                    // `always @*` bodies), so they must also stay eager.
                     let eager = slicer.eager_slice(targets.filter(|&target| slicer.stores(target)));
+                    let eager_writes: HashSet<AbsoluteAddr> =
+                        eager.iter().flat_map(stores).collect();
+                    let eager_retained =
+                        retained_storage(&sir.updates.observe, &storage, &eager_writes);
+                    if slicer.mutates_deferred_guard(&eager, &eager_writes, &eager_retained) {
+                        eager_mutates_deferred_guard = true;
+                        return None;
+                    }
                     // Large eager cones can repeat more work than they save.
                     // Keep at least half of the comb work deferred.
                     let size = |units: &[Unit]| units.iter().flat_map(instructions).count();
@@ -225,13 +241,17 @@ impl<'a> PlanBuilder<'a, '_> {
                     (size(&eager) * 2 < size(&sir.updates.observe)).then_some(eager)
                 });
                 eager.or_else(|| {
-                    (watched_comb.is_empty()
+                    (!eager_mutates_deferred_guard
+                        && watched_comb.is_empty()
+                        && conditional_comb.is_empty()
                         && !retains_state(&sir.updates.observe, &storage, &comb_stores))
                     .then(Vec::new)
                 })
             });
         if eager.is_none() && lazy_disabled_reason.is_none() {
-            lazy_disabled_reason = if eager_candidate_instructions.is_some() {
+            lazy_disabled_reason = if eager_mutates_deferred_guard {
+                Some("eager_mutates_deferred_guard")
+            } else if eager_candidate_instructions.is_some() {
                 Some("eager_slice_too_large")
             } else if !watched_comb.is_empty() {
                 Some("watched_comb_without_retained_metadata")

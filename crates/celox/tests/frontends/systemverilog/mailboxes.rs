@@ -425,14 +425,14 @@ endmodule
 
     /// Waiting processes are served in arrival order whatever order they run
     /// in: consecutive puts go to the gets in the order they began to wait,
-    /// a waiting peek sees the message that a waiting get takes, and room
-    /// goes to the puts in the order they began to wait (15.4.3, 15.4.5,
-    /// 15.4.7).
+    /// a peek queued before a get sees the message that the get takes while a
+    /// peek queued after the get waits for the next message, and room goes to
+    /// the puts in the order they began to wait (15.4.3, 15.4.5, 15.4.7).
     fn mailboxes_serve_waiting_processes_in_arrival_order(sim) {
         @setup {
             let source = r#"`timescale 1ns/1ns
 module Top(output int late, output int early, output int peeked, output int got,
-           output int order);
+           output int after_get, output int order);
     mailbox #(int) m = new, n = new, b = new(1);
     initial begin
         fork
@@ -441,9 +441,10 @@ module Top(output int late, output int early, output int peeked, output int got,
             begin #2 m.put(1); m.put(2); end
         join
         fork
-            begin n.get(got); end
             begin n.peek(peeked); end
-            begin #1 n.put(5); end
+            begin #1 n.get(got); end
+            begin #2 n.peek(after_get); end
+            begin #3 n.put(5); #1 n.put(6); end
         join
         b.put(0);
         fork
@@ -459,11 +460,12 @@ endmodule
 "#;
         }
         @build simulation(source).four_state(true);
-        sim.run_until(6).unwrap();
+        sim.run_until(8).unwrap();
         assert_eq!(sim.get(sim.signal("early")), BigUint::from(1u8));
         assert_eq!(sim.get(sim.signal("late")), BigUint::from(2u8));
         assert_eq!(sim.get(sim.signal("peeked")), BigUint::from(5u8));
         assert_eq!(sim.get(sim.signal("got")), BigUint::from(5u8));
+        assert_eq!(sim.get(sim.signal("after_get")), BigUint::from(6u8));
         assert_eq!(sim.get(sim.signal("order")), BigUint::from(12u8));
     }
 

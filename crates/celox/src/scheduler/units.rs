@@ -47,67 +47,89 @@ pub(super) fn retains_state(
     !retained_storage(units, storage, stores).is_empty()
 }
 
+/// The bits of each home a settle has stored so far, as sorted, disjoint
+/// `[start, end)` ranges. A persistent map: the paths of a settle share what
+/// they stored before they split, so passing it on to a block copies nothing.
+type Covered = imbl::OrdMap<(u32, AbsoluteAddr), Vec<(usize, usize)>>;
+
+fn add_covered(covered: &mut Covered, key: (u32, AbsoluteAddr), start: usize, end: usize) {
+    if start >= end {
+        return;
+    }
+    let mut ranges = covered.get(&key).cloned().unwrap_or_default();
+    ranges.push((start, end));
+    ranges.sort_unstable();
+    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
+    for &(start, end) in &ranges {
+        match merged.last_mut() {
+            Some(last) if start <= last.1 => last.1 = last.1.max(end),
+            _ => merged.push((start, end)),
+        }
+    }
+    covered.insert(key, merged);
+}
+
+/// What both `known` and `other` cover; `known` itself when that is all of
+/// it, so that an unchanged block need not run again.
+fn meet_covered(known: &Covered, other: &Covered) -> Covered {
+    use imbl::ordmap::DiffItem;
+    // Forks frequently inherit thousands of stores and change just one
+    // home. Diff skips shared subtrees. Start with the known facts so
+    // additions on the incoming path require no work at all.
+    let mut met = known.clone();
+    for change in known.diff(other) {
+        match change {
+            DiffItem::Add(..) => {}
+            DiffItem::Remove(key, _) => {
+                met.remove(key);
+            }
+            DiffItem::Update {
+                old: (key, left),
+                new: (_, right),
+            } => {
+                let both: Vec<_> = left
+                    .iter()
+                    .flat_map(|&(ls, le)| {
+                        right.iter().filter_map(move |&(rs, re)| {
+                            let range = (ls.max(rs), le.min(re));
+                            (range.0 < range.1).then_some(range)
+                        })
+                    })
+                    .collect();
+                if both.is_empty() {
+                    met.remove(key);
+                } else if &both != left {
+                    met.insert(*key, both);
+                }
+            }
+        }
+    }
+    met
+}
+
+fn block_successors(terminator: &SIRTerminator) -> Vec<celox_sir::BlockId> {
+    match terminator {
+        SIRTerminator::Jump(target, _) => vec![*target],
+        SIRTerminator::Branch {
+            true_block,
+            false_block,
+            ..
+        } => vec![true_block.0, false_block.0],
+        SIRTerminator::Switch { cases, default, .. } => cases
+            .iter()
+            .map(|case| case.target)
+            .chain([*default])
+            .collect(),
+        SIRTerminator::Return | SIRTerminator::Error(_) => Vec::new(),
+    }
+}
+
 pub(super) fn retained_storage(
     units: &[Unit],
     storage: &impl Fn(AbsoluteAddr) -> AbsoluteAddr,
     stores: &HashSet<AbsoluteAddr>,
 ) -> HashSet<AbsoluteAddr> {
-    /// The bits of each home a settle has stored so far, as sorted,
-    /// disjoint `[start, end)` ranges. A persistent map: the paths of a
-    /// settle share what they stored before they split, so passing it on to
-    /// a block copies nothing.
-    type Covered = imbl::OrdMap<(u32, AbsoluteAddr), Vec<(usize, usize)>>;
     let mut retained = HashSet::default();
-    fn add(covered: &mut Covered, key: (u32, AbsoluteAddr), start: usize, end: usize) {
-        let mut ranges = covered.get(&key).cloned().unwrap_or_default();
-        ranges.push((start, end));
-        ranges.sort_unstable();
-        let mut merged: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
-        for &(start, end) in ranges.iter() {
-            match merged.last_mut() {
-                Some(last) if start <= last.1 => last.1 = last.1.max(end),
-                _ => merged.push((start, end)),
-            }
-        }
-        covered.insert(key, merged);
-    }
-    /// What both `known` and `other` cover; `known` itself when that is
-    /// all of it, so that an unchanged block need not run again.
-    fn meet(known: &Covered, other: &Covered) -> Covered {
-        use imbl::ordmap::DiffItem;
-        // Forks frequently inherit thousands of stores and change just one
-        // home. Diff skips shared subtrees. Start with the known facts so
-        // additions on the incoming path require no work at all.
-        let mut met = known.clone();
-        for change in known.diff(other) {
-            match change {
-                DiffItem::Add(..) => {}
-                DiffItem::Remove(key, _) => {
-                    met.remove(key);
-                }
-                DiffItem::Update {
-                    old: (key, left),
-                    new: (_, right),
-                } => {
-                    let both: Vec<_> = left
-                        .iter()
-                        .flat_map(|&(ls, le)| {
-                            right.iter().filter_map(move |&(rs, re)| {
-                                let range = (ls.max(rs), le.min(re));
-                                (range.0 < range.1).then_some(range)
-                            })
-                        })
-                        .collect();
-                    if both.is_empty() {
-                        met.remove(key);
-                    } else if &both != left {
-                        met.insert(*key, both);
-                    }
-                }
-            }
-        }
-        met
-    }
     // Record every storage whose entry value can reach a read before a
     // covering write. Keep scanning so independent homes are analyzed once.
     let mut step = |block: &celox_sir::BasicBlock<RegionedAbsoluteAddr>, covered: &mut Covered| {
@@ -149,7 +171,7 @@ pub(super) fn retained_storage(
                     if stores.contains(&home)
                         && let Some(start) = offset.constant_bit_offset()
                     {
-                        add(covered, (target.region, home), start, start + width);
+                        add_covered(covered, (target.region, home), start, start + width);
                     }
                 }
                 _ => {}
@@ -177,24 +199,10 @@ pub(super) fn retained_storage(
             {
                 continue;
             }
-            let successors: Vec<_> = match &block.terminator {
-                SIRTerminator::Jump(target, _) => vec![*target],
-                SIRTerminator::Branch {
-                    true_block,
-                    false_block,
-                    ..
-                } => vec![true_block.0, false_block.0],
-                SIRTerminator::Switch { cases, default, .. } => cases
-                    .iter()
-                    .map(|case| case.target)
-                    .chain([*default])
-                    .collect(),
-                SIRTerminator::Return | SIRTerminator::Error(_) => Vec::new(),
-            };
-            for successor in successors {
+            for successor in block_successors(&block.terminator) {
                 let next = match before.get(&successor) {
                     Some(known) => {
-                        let next = meet(known, &covered);
+                        let next = meet_covered(known, &covered);
                         if next.ptr_eq(known) {
                             continue;
                         }
@@ -214,7 +222,7 @@ pub(super) fn retained_storage(
             .filter(|(_, block)| matches!(block.terminator, SIRTerminator::Return))
             .filter_map(|(id, _)| after.get(id));
         entry = match returns.next() {
-            Some(first) => returns.fold(first.clone(), |met, next| meet(&met, next)),
+            Some(first) => returns.fold(first.clone(), |met, next| meet_covered(&met, next)),
             None => Covered::default(),
         };
     }
@@ -225,6 +233,137 @@ pub(super) fn retained_storage(
         "the worklist finds what the full passes find"
     );
     retained
+}
+
+/// Storage homes among `stores` that `units` may write without overwriting
+/// those written bits on every normal return path (conditional stores,
+/// dynamic-offset stores, or writes through calls).
+///
+/// A home with such writes retains its previous value on paths that skip the
+/// write even when no unit in `units` loads it, so a deferred settle cannot
+/// omit it from its eager slice.
+pub(super) fn conditionally_written_storage(
+    units: &[Unit],
+    storage: &impl Fn(AbsoluteAddr) -> AbsoluteAddr,
+    stores: &HashSet<AbsoluteAddr>,
+) -> HashSet<AbsoluteAddr> {
+    if units.is_empty() || stores.is_empty() {
+        return HashSet::default();
+    }
+    let mut conditional = HashSet::default();
+    let mut static_writes: HashSet<(u32, AbsoluteAddr, usize, usize)> = HashSet::default();
+    let mut entry = Covered::default();
+    for unit in units {
+        let mut before: HashMap<celox_sir::BlockId, Covered> = HashMap::default();
+        before.insert(unit.entry_block_id, entry.clone());
+        let mut after: HashMap<celox_sir::BlockId, Covered> = HashMap::default();
+        let mut pending: BTreeSet<celox_sir::BlockId> = BTreeSet::from([unit.entry_block_id]);
+        while let Some(id) = pending.pop_first() {
+            let Some(block) = unit.blocks.get(&id) else {
+                continue;
+            };
+            let mut covered = before[&id].clone();
+            for inst in &block.instructions {
+                match inst {
+                    SIRInstruction::Store(target, offset, width, ..)
+                    | SIRInstruction::Commit(_, target, offset, width, _) => {
+                        let home = storage(target.absolute_addr());
+                        if stores.contains(&home)
+                            && let Some(start) = offset.constant_bit_offset()
+                        {
+                            add_covered(&mut covered, (target.region, home), start, start + width);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if after
+                .get(&id)
+                .is_some_and(|known| known.ptr_eq(&covered) || *known == covered)
+            {
+                continue;
+            }
+            for successor in block_successors(&block.terminator) {
+                let next = match before.get(&successor) {
+                    Some(known) => {
+                        let next = meet_covered(known, &covered);
+                        if next.ptr_eq(known) {
+                            continue;
+                        }
+                        next
+                    }
+                    None => covered.clone(),
+                };
+                before.insert(successor, next);
+                pending.insert(successor);
+            }
+            after.insert(id, covered);
+        }
+        // Inspect only blocks reachable from this unit's entry.
+        for id in after.keys() {
+            for inst in &unit.blocks[id].instructions {
+                match inst {
+                    SIRInstruction::Store(target, offset, width, ..)
+                    | SIRInstruction::Commit(_, target, offset, width, _) => {
+                        let home = storage(target.absolute_addr());
+                        if stores.contains(&home) {
+                            if let Some(start) = offset.constant_bit_offset() {
+                                if *width > 0 {
+                                    static_writes.insert((
+                                        target.region,
+                                        home,
+                                        start,
+                                        start + *width,
+                                    ));
+                                }
+                            } else {
+                                conditional.insert(home);
+                            }
+                        }
+                    }
+                    _ => match inst.state_writes() {
+                        StateAccess::Everything => return stores.clone(),
+                        StateAccess::Access(access) => {
+                            let home = storage(access.addr.absolute_addr());
+                            if stores.contains(&home) {
+                                conditional.insert(home);
+                            }
+                        }
+                        StateAccess::Objects(targets) => {
+                            for target in targets {
+                                let home = storage(target.absolute_addr());
+                                if stores.contains(&home) {
+                                    conditional.insert(home);
+                                }
+                            }
+                        }
+                        StateAccess::None => {}
+                    },
+                }
+            }
+        }
+        let mut returns = unit
+            .blocks
+            .iter()
+            .filter(|(_, block)| matches!(block.terminator, SIRTerminator::Return))
+            .filter_map(|(id, _)| after.get(id));
+        entry = match returns.next() {
+            Some(first) => returns.fold(first.clone(), |met, next| meet_covered(&met, next)),
+            None => Covered::default(),
+        };
+    }
+    for (region, home, start, end) in static_writes {
+        if conditional.contains(&home) {
+            continue;
+        }
+        let covered = entry
+            .get(&(region, home))
+            .is_some_and(|ranges| ranges.iter().any(|&(s, e)| s <= start && end <= e));
+        if !covered {
+            conditional.insert(home);
+        }
+    }
+    conditional
 }
 
 /// [`retained_storage`] by full passes over every block with copied maps,

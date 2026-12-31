@@ -117,13 +117,17 @@ impl<B: SimBackend> SimulationState<B> {
             for child in branches {
                 cancelled[child] = true;
             }
-            let mut program_ended = false;
+            let mut ended_programs = Vec::new();
             for child in self.cancel_activations(&cancelled) {
-                program_ended |= self.model.processes[child].program.is_some();
+                if let Some(program) = self.model.processes[child].program
+                    && !ended_programs.contains(&program)
+                {
+                    ended_programs.push(program);
+                }
                 executor.disable_process(child, now)?;
             }
-            if program_ended && self.finalizing.is_none() {
-                self.program_kernel_ended(executor.backend())?;
+            if !ended_programs.is_empty() && self.finalizing.is_none() {
+                self.finish_programs_if_ended(executor, now, &ended_programs)?;
             }
         }
         if peers.is_empty() {
@@ -496,10 +500,18 @@ impl<B: SimBackend> SimulationState<B> {
                 // Killing an ancestor retires the caller too. Capture the live
                 // backend frame before descendant cancellation can release it.
                 self.save_activation(executor.backend(), current);
-                let mut program_ended = self.model.processes[target].program.is_some()
-                    && self.process_state.activations[target].live;
+                let mut ended_programs = Vec::new();
+                if self.process_state.activations[target].live
+                    && let Some(program) = self.model.processes[target].program
+                {
+                    ended_programs.push(program);
+                }
                 for id in self.disable_children(target) {
-                    program_ended |= self.model.processes[id].program.is_some();
+                    if let Some(program) = self.model.processes[id].program
+                        && !ended_programs.contains(&program)
+                    {
+                        ended_programs.push(program);
+                    }
                     executor.disable_process(id, now)?;
                 }
                 if self.process_state.activations[target].live {
@@ -516,8 +528,8 @@ impl<B: SimBackend> SimulationState<B> {
                         self.retire_activation(target);
                     }
                 }
-                if program_ended && self.finalizing.is_none() {
-                    self.program_kernel_ended(executor.backend())?;
+                if !ended_programs.is_empty() && self.finalizing.is_none() {
+                    self.finish_programs_if_ended(executor, now, &ended_programs)?;
                 }
             }
             ProcessOp::Await => {
@@ -1038,16 +1050,24 @@ impl<B: SimBackend> SimulationState<B> {
                     }
                 }
                 ProcessOp::SemaphoreGet => {
-                    // Available keys are taken at once; otherwise the process
-                    // waits in arrival order (15.3.3).
-                    let semaphore = self.process_state.semaphores.get_mut(&handle).unwrap();
-                    if semaphore.keys >= i64::from(keys) {
+                    // IEEE 1800-2023 15.3.3: the semaphore waiting queue is
+                    // strict FIFO. Take available keys immediately only when
+                    // no live waiter is ahead in the queue; otherwise queue
+                    // behind existing waiters.
+                    let state = &mut self.process_state;
+                    let activations = &state.activations;
+                    let semaphore = state.semaphores.get_mut(&handle).unwrap();
+                    semaphore.queue.retain(|&(process, _)| {
+                        process != current
+                            && activations.get(process).is_some_and(|activation| {
+                                activation.live && activation.control.semaphore == Some(handle)
+                            })
+                    });
+                    if semaphore.queue.is_empty() && semaphore.keys >= i64::from(keys) {
                         semaphore.keys -= i64::from(keys);
                     } else {
-                        // An entry of an earlier process with this ID is stale.
-                        semaphore.queue.retain(|&(process, _)| process != current);
                         semaphore.queue.push_back((current, keys));
-                        self.process_state.activations[current].control.semaphore = Some(handle);
+                        state.activations[current].control.semaphore = Some(handle);
                         blocked = true;
                     }
                 }
@@ -1362,9 +1382,11 @@ impl<B: SimBackend> SimulationState<B> {
                     }
                 } else if matches!(op, ProcessOp::MailboxGet | ProcessOp::MailboxPeek) {
                     mailbox.forget(current);
-                    if get {
-                        mailbox.getters.push_back(current);
-                    } else {
+                    // Record both `get` and `peek` waiters in `getters` in
+                    // FIFO arrival order (IEEE 1800-2023 15.4.5, 15.4.7), and
+                    // tag `peek` waiters in `peekers`.
+                    mailbox.getters.push_back(current);
+                    if !get {
                         mailbox.peekers.push(current);
                     }
                     blocked = true;
@@ -1418,9 +1440,12 @@ impl<B: SimBackend> SimulationState<B> {
 
     /// Serve the processes waiting for mailbox `queues.handle`, in arrival
     /// order, while it has room and messages: the first process in `put`
-    /// moves its message in (15.4.3), every process in `peek` gets a copy of
-    /// the first message (15.4.7), and the first process in `get` takes it
-    /// (15.4.5). Each served process is woken to collect the result.
+    /// moves its message in (15.4.3), and waiting `get`/`peek` processes are
+    /// served strictly in FIFO arrival order (15.4.5, 15.4.7): consecutive
+    /// `peek` waiters at the front copy the first message without removing it,
+    /// while a `get` waiter pops the first message and stops subsequent
+    /// waiters until another message is available. Each served process is
+    /// woken to collect the result.
     fn serve_mailbox(&mut self, queues: &mut MailboxQueues<'_>) {
         let handle = queues.handle;
         loop {
@@ -1440,35 +1465,46 @@ impl<B: SimBackend> SimulationState<B> {
             if queues.len(MailboxQueue::Messages) == 0 {
                 return;
             }
-            let mailbox = self.process_state.mailboxes.get_mut(&handle).unwrap();
-            let peekers = std::mem::take(&mut mailbox.peekers);
-            if !peekers.is_empty() {
-                let first = queues.read(MailboxQueue::Messages, 0);
-                for peeker in peekers {
-                    if self.mailbox_waiter(handle, peeker) {
-                        queues.push(MailboxQueue::Handed, first);
-                        let mailbox = self.process_state.mailboxes.get_mut(&handle).unwrap();
-                        mailbox.handed.push(peeker);
-                        self.wake_controlled(peeker);
+            let next = loop {
+                let entry = {
+                    let mailbox = self.process_state.mailboxes.get_mut(&handle).unwrap();
+                    if let Some(waiter) = mailbox.getters.pop_front() {
+                        let is_peek =
+                            if let Some(pos) = mailbox.peekers.iter().position(|&p| p == waiter) {
+                                mailbox.peekers.swap_remove(pos);
+                                true
+                            } else {
+                                false
+                            };
+                        Some((waiter, is_peek))
+                    } else if !mailbox.peekers.is_empty() {
+                        // Legacy checkpoint compatibility: an older snapshot may
+                        // hold peekers that were not mirrored in `getters`.
+                        Some((mailbox.peekers.remove(0), true))
+                    } else {
+                        None
                     }
-                }
-            }
-            let getter = loop {
-                let mailbox = self.process_state.mailboxes.get_mut(&handle).unwrap();
-                match mailbox.getters.pop_front() {
-                    Some(getter) if self.mailbox_waiter(handle, getter) => break Some(getter),
+                };
+                match entry {
+                    Some((waiter, is_peek)) if self.mailbox_waiter(handle, waiter) => {
+                        break Some((waiter, is_peek));
+                    }
                     Some(_) => {}
                     None => break None,
                 }
             };
-            let Some(getter) = getter else {
+            let Some((waiter, is_peek)) = next else {
                 return;
             };
-            let message = queues.take(MailboxQueue::Messages, 0);
+            let message = if is_peek {
+                queues.read(MailboxQueue::Messages, 0)
+            } else {
+                queues.take(MailboxQueue::Messages, 0)
+            };
             queues.push(MailboxQueue::Handed, message);
             let mailbox = self.process_state.mailboxes.get_mut(&handle).unwrap();
-            mailbox.handed.push(getter);
-            self.wake_controlled(getter);
+            mailbox.handed.push(waiter);
+            self.wake_controlled(waiter);
         }
     }
 
