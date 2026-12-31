@@ -1,0 +1,1 @@
+Gate serde derives behind an optional serde feature on celox-backend-x86 so default MIR output keeps Option unqualified for optimizer proofs
