@@ -56,12 +56,16 @@ pub(super) fn fold_reconstructed_bit_partitions(func: &mut MFunction) {
                 _ => continue,
             };
             let mut terms = Vec::new();
+            // A binary tree with N leaves has N - 1 splits. Charge the
+            // split even if both children later turn out to be zero.
+            let mut splits_left = MAX_RECONSTRUCTION_TERMS - 1;
             if !collect_reconstructed_terms(
                 dst,
                 u64::MAX,
                 &block.insts,
                 &definitions,
                 &mut terms,
+                &mut splits_left,
                 0,
             ) || terms.len() < 2
             {
@@ -801,9 +805,10 @@ fn collect_reconstructed_terms(
     instructions: &[MInst],
     definitions: &HashMap<VReg, usize>,
     terms: &mut Vec<LinearBitCopy>,
+    splits_left: &mut usize,
     depth: usize,
 ) -> bool {
-    if depth >= MAX_RECONSTRUCTION_DEPTH || terms.len() >= MAX_RECONSTRUCTION_TERMS {
+    if depth >= MAX_RECONSTRUCTION_DEPTH {
         return false;
     }
     let Some(&definition) = definitions.get(&value) else {
@@ -816,14 +821,25 @@ fn collect_reconstructed_terms(
         return true;
     };
 
-    match &instructions[definition] {
-        MInst::Or { lhs, rhs, .. } => {
+    let instruction = &instructions[definition];
+    match instruction {
+        MInst::Or { lhs, rhs, .. } | MInst::Or32 { lhs, rhs, .. } => {
+            if *splits_left == 0 {
+                return false;
+            }
+            *splits_left -= 1;
+            let output_mask = if matches!(instruction, MInst::Or32 { .. }) {
+                output_mask & u64::from(u32::MAX)
+            } else {
+                output_mask
+            };
             collect_reconstructed_terms(
                 *lhs,
                 output_mask,
                 instructions,
                 definitions,
                 terms,
+                splits_left,
                 depth + 1,
             ) && collect_reconstructed_terms(
                 *rhs,
@@ -831,24 +847,7 @@ fn collect_reconstructed_terms(
                 instructions,
                 definitions,
                 terms,
-                depth + 1,
-            )
-        }
-        MInst::Or32 { lhs, rhs, .. } => {
-            let output_mask = output_mask & u64::from(u32::MAX);
-            collect_reconstructed_terms(
-                *lhs,
-                output_mask,
-                instructions,
-                definitions,
-                terms,
-                depth + 1,
-            ) && collect_reconstructed_terms(
-                *rhs,
-                output_mask,
-                instructions,
-                definitions,
-                terms,
+                splits_left,
                 depth + 1,
             )
         }

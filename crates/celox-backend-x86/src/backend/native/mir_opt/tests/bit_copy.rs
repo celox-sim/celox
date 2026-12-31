@@ -1,6 +1,83 @@
 use super::*;
 
 #[test]
+fn reconstruction_charges_discarded_terms_in_shared_or_dags() {
+    // Each repeated edge doubles the number of paths to a zero term.
+    // A depth bound alone still permits a 2^60 traversal.
+    for depth in [5, 6, 60] {
+        for masked in [false, true] {
+            let mut insts = vec![
+                MInst::Load {
+                    dst: VReg(0),
+                    base: BaseReg::SimState,
+                    offset: 0,
+                    size: OpSize::S64,
+                },
+                if masked {
+                    MInst::AndImm32 {
+                        dst: VReg(1),
+                        src: VReg(0),
+                        imm: 0,
+                    }
+                } else {
+                    MInst::LoadImm {
+                        dst: VReg(1),
+                        value: 0,
+                    }
+                },
+            ];
+            for i in 1..=depth {
+                insts.push(MInst::Or {
+                    dst: VReg(i + 1),
+                    lhs: VReg(i),
+                    rhs: VReg(i),
+                });
+            }
+            let zero = depth + 1;
+            insts.extend([
+                MInst::AndImm32 {
+                    dst: VReg(zero + 1),
+                    src: VReg(0),
+                    imm: 1,
+                },
+                MInst::AndImm32 {
+                    dst: VReg(zero + 2),
+                    src: VReg(0),
+                    imm: 2,
+                },
+                MInst::Or32 {
+                    dst: VReg(zero + 3),
+                    lhs: VReg(zero),
+                    rhs: VReg(zero + 1),
+                },
+                MInst::Or {
+                    dst: VReg(zero + 4),
+                    lhs: VReg(zero + 3),
+                    rhs: VReg(zero + 2),
+                },
+                MInst::Return,
+            ]);
+            let mut func = make_func(insts.clone(), zero + 5);
+            assert_eq!(func.verify_result(), Ok(()));
+            fold_reconstructed_bit_partitions(&mut func);
+            if depth == 5 {
+                assert!(matches!(
+                    func.blocks[0].insts[insts.len() - 2],
+                    MInst::AndImm32 {
+                        src: VReg(0),
+                        imm: 3,
+                        ..
+                    }
+                ));
+            } else {
+                assert_eq!(func.blocks[0].insts, insts);
+            }
+            assert_eq!(func.verify_result(), Ok(()));
+        }
+    }
+}
+
+#[test]
 fn folds_complete_bit_partition_reconstruction_to_original_word() {
     let mut func = make_func(
         vec![
