@@ -99,6 +99,19 @@ fn append_ladder(
     capture_sites: Vec<u32>,
     extra_concat_use: bool,
 ) -> RegisterId {
+    let clean_base = builder.bit(PACKED_WIDTH);
+    let clean_selector = builder.bit(5);
+    let clean_gate = builder.bit(1);
+    for (dst, src) in [
+        (clean_base, base),
+        (clean_selector, selector),
+        (clean_gate, gate),
+    ] {
+        builder
+            .instructions
+            .push(SIRInstruction::Unary(dst, UnaryOp::ToTwoState, src));
+    }
+    let (base, selector, gate) = (clean_base, clean_selector, clean_gate);
     let mut lanes_lsb = Vec::new();
     for (lane, &key_value) in keys.iter().enumerate() {
         let inner_base = builder.base_lane(base, (lane + 1) * LANE_WIDTH);
@@ -223,148 +236,24 @@ fn execute(
 fn execute_memories(
     eu: &ExecutionUnit<RegionedAbsoluteAddr>,
     inputs: &HashMap<RegisterId, BigUint>,
-    mut memories: HashMap<RegionedAbsoluteAddr, BigUint>,
+    memories: HashMap<RegionedAbsoluteAddr, BigUint>,
 ) -> HashMap<RegionedAbsoluteAddr, BigUint> {
-    let mut registers = inputs.clone();
-    for memory in memories.values_mut() {
-        *memory = truncate(memory.clone(), PACKED_WIDTH);
-    }
-    let mut block = eu.entry_block_id;
-    let mut steps = 0usize;
-    loop {
-        steps += 1;
-        assert!(steps <= eu.blocks.len() + 1, "test SIR did not terminate");
-        let current = &eu.blocks[&block];
-        for instruction in &current.instructions {
-            match instruction {
-                SIRInstruction::Imm(destination, value) => {
-                    assert!(value.mask.is_zero());
-                    let width = eu.register_map[destination].width();
-                    registers.insert(*destination, truncate(value.payload.clone(), width));
-                }
-                SIRInstruction::Binary(destination, lhs, op, rhs) => {
-                    let lhs = registers[lhs].clone();
-                    let rhs = registers[rhs].clone();
-                    let width = eu.register_map[destination].width();
-                    let result = match op {
-                        BinaryOp::Add => lhs + rhs,
-                        BinaryOp::Sub => {
-                            let modulus = BigUint::one() << width;
-                            (lhs + &modulus - rhs) % modulus
-                        }
-                        BinaryOp::Mul => lhs * rhs,
-                        BinaryOp::And => lhs & rhs,
-                        BinaryOp::Or => lhs | rhs,
-                        BinaryOp::Xor => lhs ^ rhs,
-                        BinaryOp::Shl => lhs << rhs.to_usize().unwrap(),
-                        BinaryOp::Shr => lhs >> rhs.to_usize().unwrap(),
-                        BinaryOp::Eq => BigUint::from((lhs == rhs) as u8),
-                        BinaryOp::Ne => BigUint::from((lhs != rhs) as u8),
-                        BinaryOp::LeU => BigUint::from((lhs <= rhs) as u8),
-                        BinaryOp::GeU => BigUint::from((lhs >= rhs) as u8),
-                        BinaryOp::LogicAnd => {
-                            BigUint::from(((!lhs.is_zero()) && (!rhs.is_zero())) as u8)
-                        }
-                        other => panic!("unsupported test binary operation {other:?}"),
-                    };
-                    registers.insert(*destination, truncate(result, width));
-                }
-                SIRInstruction::Unary(destination, op, source) => {
-                    let source = registers[source].clone();
-                    let width = eu.register_map[destination].width();
-                    let result = match op {
-                        UnaryOp::Ident | UnaryOp::ToTwoState => source,
-                        UnaryOp::Or => BigUint::from((!source.is_zero()) as u8),
-                        other => panic!("unsupported test unary operation {other:?}"),
-                    };
-                    registers.insert(*destination, truncate(result, width));
-                }
-                SIRInstruction::Slice(destination, source, offset, width) => {
-                    registers.insert(
-                        *destination,
-                        truncate(registers[source].clone() >> offset, *width),
-                    );
-                }
-                SIRInstruction::Concat(destination, parts) => {
-                    let mut result = BigUint::zero();
-                    for part in parts {
-                        let width = eu.register_map[part].width();
-                        result = (result << width) | registers[part].clone();
-                    }
-                    registers.insert(*destination, result);
-                }
-                SIRInstruction::Mux(destination, condition, then_value, else_value) => {
-                    let selected = if registers[condition].is_zero() {
-                        registers[else_value].clone()
-                    } else {
-                        registers[then_value].clone()
-                    };
-                    registers.insert(*destination, selected);
-                }
-                SIRInstruction::Store(address, offset, width, source, triggers, captures) => {
-                    assert!(triggers.is_empty() && captures.is_empty());
-                    let offset = match offset {
-                        SIROffset::Static(offset)
-                        | SIROffset::PackedElements {
-                            bit_offset: offset, ..
-                        } => *offset,
-                        SIROffset::Dynamic(offset) => registers[offset].to_usize().unwrap(),
-                        SIROffset::ElementRun {
-                            index,
-                            element_width,
-                        } => registers[index].to_usize().unwrap() * element_width,
-                        SIROffset::Element {
-                            index,
-                            element_width,
-                            bit_offset,
-                            dynamic_bit_offset,
-                        } => {
-                            registers[index].to_usize().unwrap() * element_width
-                                + bit_offset
-                                + dynamic_bit_offset
-                                    .map(|register| registers[&register].to_usize().unwrap())
-                                    .unwrap_or(0)
-                        }
-                    };
-                    let memory = memories.entry(*address).or_insert_with(BigUint::zero);
-                    let field_mask = low_mask(*width) << offset;
-                    let preserved = low_mask(PACKED_WIDTH) ^ &field_mask;
-                    *memory = (&*memory & preserved)
-                        | ((registers[source].clone() & low_mask(*width)) << offset);
-                }
-                other => panic!("unsupported test instruction {other:?}"),
-            }
-        }
-        match &current.terminator {
-            SIRTerminator::Return => {
-                for memory in memories.values_mut() {
-                    *memory = truncate(memory.clone(), PACKED_WIDTH);
-                }
-                return memories;
-            }
-            SIRTerminator::Jump(next, args) => {
-                assert!(args.is_empty());
-                block = *next;
-            }
-            SIRTerminator::Branch {
-                cond,
-                true_block,
-                false_block,
-            } => {
-                let target = if registers[cond].is_zero() {
-                    false_block
-                } else {
-                    true_block
-                };
-                assert!(target.1.is_empty());
-                block = target.0;
-            }
-            SIRTerminator::Switch { .. } => {
-                panic!("unexpected Switch in packed-scatter test")
-            }
-            SIRTerminator::Error(code) => panic!("unexpected Error({code})"),
-        }
-    }
+    let args = eu.blocks[&eu.entry_block_id]
+        .params
+        .iter()
+        .map(|r| SIRValue::new(inputs[r].clone()))
+        .collect::<Vec<_>>();
+    let memory = memories
+        .into_iter()
+        .map(|(addr, v)| (addr, SIRValue::new(truncate(v, PACKED_WIDTH))))
+        .collect();
+    crate::optimizer::passes::differential_tests::run_with_memory(eu, &args, memory)
+        .into_iter()
+        .map(|(addr, v)| {
+            assert!(v.mask.is_zero());
+            (addr, v.payload)
+        })
+        .collect()
 }
 
 fn packed_pattern(seed: u64) -> BigUint {
@@ -394,6 +283,11 @@ fn rewrites_32x6_ladder_and_preserves_every_selector_and_enable() {
         .blocks
         .values()
         .flat_map(|block| &block.instructions)
+        // The three conversions at the caller boundary stay live.
+        .filter(|row| {
+            !matches!(row, SIRInstruction::Unary(_, UnaryOp::ToTwoState, arg)
+            if original.blocks[&original.entry_block_id].params.contains(arg))
+        })
         .filter_map(def_reg)
         .collect::<HashSet<_>>();
     let mut optimized = fixture.eu;
@@ -900,4 +794,44 @@ fn slice_proof_rejects_a_mask_that_clears_bits_before_a_later_shift() {
     eu.verify();
     let defs = definition_sites(&eu);
     assert_eq!(resolve_low_slice(&eu, &defs, lane, LANE_WIDTH), None);
+}
+
+#[test]
+fn raw_masked_inputs_keep_the_mux_and_mask_operations() {
+    for input in 0..3 {
+        let mut f = fixture(&canonical_keys(), Vec::new(), false);
+        let row = &mut f.eu.blocks.get_mut(&BlockId(0)).unwrap().instructions[input];
+        let SIRInstruction::Unary(_, op, _) = row else {
+            unreachable!()
+        };
+        assert_eq!(*op, UnaryOp::ToTwoState);
+        *op = UnaryOp::Ident;
+        f.eu.verify();
+        let original = f.eu.clone();
+        PackedScatterStorePass::default().run(&mut f.eu, &PassOptions::default());
+        let mut args = [
+            SIRValue::new(0u8),
+            SIRValue::new(2u8),
+            SIRValue::new(63u8),
+            SIRValue::new(1u8),
+        ];
+        match input {
+            0 => args[0] = SIRValue::new_four_state(0u8, 1u64 << LANE_WIDTH),
+            1 => args[1] = SIRValue::new_four_state(3u8, 1u8),
+            _ => args[3] = SIRValue::new_four_state(1u8, 1u8),
+        }
+        let execute = |eu: &_| {
+            crate::optimizer::passes::differential_tests::run_with_memory(
+                eu,
+                &args,
+                HashMap::default(),
+            )
+        };
+        assert_eq!(
+            execute(&f.eu),
+            execute(&original),
+            "unchecked input {input}"
+        );
+        assert_eq!(f.eu, original, "unchecked input {input}");
+    }
 }

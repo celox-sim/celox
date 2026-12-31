@@ -133,7 +133,7 @@ impl ExecutionUnitPass for PackedScatterStorePass {
         // budget.
         let mut pending_dce = false;
         loop {
-            if let Some(plan) = find_best_plan(eu, &self.unpacked_element_widths) {
+            if let Some(plan) = find_best_plan(eu, &self.unpacked_element_widths, options) {
                 apply_plan(eu, plan);
                 pending_dce = true;
                 continue;
@@ -151,7 +151,9 @@ impl ExecutionUnitPass for PackedScatterStorePass {
 fn find_best_plan(
     eu: &ExecutionUnit<RegionedAbsoluteAddr>,
     unpacked_element_widths: &HashMap<AbsoluteAddr, usize>,
+    options: &PassOptions,
 ) -> Option<ScatterPlan> {
+    let clear = super::sir_analysis::proven_clear_registers(eu, options);
     let defs = definition_sites(eu);
     let uses = use_counts(eu);
     let mut blocks = eu.blocks.keys().copied().collect::<Vec<_>>();
@@ -168,6 +170,7 @@ fn find_best_plan(
                 &defs,
                 &uses,
                 unpacked_element_widths,
+                clear.as_ref(),
             ) else {
                 continue;
             };
@@ -192,6 +195,7 @@ fn plan_store(
     defs: &HashMap<RegisterId, DefSite>,
     uses: &HashMap<RegisterId, usize>,
     unpacked_element_widths: &HashMap<AbsoluteAddr, usize>,
+    clear: Option<&HashSet<RegisterId>>,
 ) -> Option<ScatterPlan> {
     let SIRInstruction::Store(
         _,
@@ -264,6 +268,16 @@ fn plan_store(
         matches.push(match_lane(eu, defs, lane, lane_width)?);
     }
     let first = *matches.first()?;
+    // Replacing a Mux with a branch loses X merging. The raw base copy
+    // also bypasses the low-mask AND which normalizes Z to X. A two-state
+    // unit can still receive all three inputs with nonzero mask planes.
+    if clear.is_some_and(|known| {
+        !known.contains(&first.selector)
+            || !known.contains(&first.base.root)
+            || first.gate.is_some_and(|gate| !known.contains(&gate))
+    }) {
+        return None;
+    }
     let selector_type = eu.register_map.get(&first.selector)?;
     let selector_width = selector_type.width();
     if selector_width == 0 || selector_width > 64 || selector_type.is_signed() {
@@ -709,7 +723,7 @@ fn resolve_low_slice(
                 offset = offset.checked_add(*slice_offset)?;
                 cursor = *source;
             }
-            SIRInstruction::Unary(_, UnaryOp::Ident | UnaryOp::ToTwoState, source) => {
+            SIRInstruction::Unary(_, UnaryOp::Ident, source) => {
                 cursor = *source;
             }
             SIRInstruction::Binary(_, source, BinaryOp::Shr, amount) => {
