@@ -203,3 +203,38 @@ fn a_full_bank_needs_no_range_branch() {
     assert_eq!(f.blocks.len(), 3);
     assert!(matches!(f.blocks[0].terminator(), Some(MInst::Jump { .. })));
 }
+
+#[test]
+fn offset_table_exhaustion_preserves_the_whole_dispatch() {
+    for (stride, needed) in [(2, 2), (3, 4), (100, 5), (10_000, 5)] {
+        let offsets = std::array::from_fn(|i| 32 + i as i32 * stride);
+        let mut original = bank(&offsets);
+        // Eight distinct offsets and a single contiguous load interval.
+        let Some(MInst::JumpTable { targets, .. }) = original.blocks[0].insts.last_mut() else {
+            unreachable!();
+        };
+        targets[10] = BlockId(10);
+        original.verify_result().unwrap();
+
+        let mut optimized = original.clone();
+        run(&mut optimized);
+        optimized.verify_result().unwrap();
+        assert_eq!(optimized.vregs.count() - original.vregs.count(), needed);
+        assert_eq!(
+            optimized.spill_descs.len(),
+            optimized.vregs.count() as usize
+        );
+        assert_eq!(optimized.constant_tables().len(), usize::from(stride != 2));
+
+        for free in 0..needed {
+            let mut f = original.clone();
+            f.vregs.set_next_for_test(u32::MAX - free);
+            run(&mut f);
+
+            assert_eq!(f.vregs.count(), u32::MAX - free);
+            assert_eq!(f.spill_descs.len(), original.spill_descs.len());
+            assert!(f.constant_tables().is_empty());
+            assert_eq!(f.to_string(), original.to_string());
+        }
+    }
+}
