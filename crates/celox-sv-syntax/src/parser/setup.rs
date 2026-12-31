@@ -2,8 +2,9 @@
 use super::*;
 
 impl Parser<'_> {
-    pub(super) fn single_limit_check(&mut self) -> Result<SetupCheck> {
+    pub(super) fn timing_check(&mut self, checks: &mut Vec<SetupCheck>) -> Result<()> {
         let start = self.at;
+        let combined = matches!(self.peek(), "$setuphold" | "$recrem");
         // Only $setup takes the data event first (31.3).
         let data_first = self.peek() == "$setup";
         self.at += 1;
@@ -18,20 +19,46 @@ impl Parser<'_> {
         };
         self.expect(",")?;
         let limit = self.constant_parameter_expression()?;
-        let notifier = if self.eat(",") && self.peek() != ")" {
+        let second_limit = if combined {
+            self.expect(",")?;
+            Some(self.constant_parameter_expression()?)
+        } else {
+            None
+        };
+        let notifier = if self.eat(",") && !matches!(self.peek(), ")" | ",") {
             Some(self.name()?)
         } else {
             None
         };
+        if combined {
+            // Empty optional arguments have no effect (31.3.3, 31.3.6).
+            // Keep the entire item unsupported if an argument supplies a
+            // timestamp or timecheck condition, or a delayed terminal.
+            for _ in 0..4 {
+                if !self.eat(",") {
+                    break;
+                }
+                if !matches!(self.peek(), ")" | ",") {
+                    return Err(self.unsupported("specify block with an extended timing check"));
+                }
+            }
+        }
         self.expect(")")?;
         self.expect(";")?;
-        Ok(SetupCheck {
+        let first = SetupCheck {
             data,
             reference,
             limit,
             notifier,
             tokens: self.range(start),
-        })
+        };
+        if let Some(limit) = second_limit {
+            checks.push(first.clone());
+            checks.push(SetupCheck { limit, ..first });
+        } else {
+            checks.push(first);
+        }
+        Ok(())
     }
 
     fn timing_check_event(&mut self) -> Result<TimingCheckEvent> {
@@ -124,20 +151,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn single_limit_checks_keep_their_event_roles() {
+    fn timing_checks_keep_their_event_roles_and_limit_order() {
         let code = "module M(input d,clk); specify
                         $setup(d, posedge clk, 2);
                         $hold(posedge clk, d, 2,);
                         $recovery(posedge clk, d, 2);
                         $removal(posedge clk, d, 2);
+                        $setuphold(posedge clk, d, 3, 4,,,,,);
+                        $recrem(posedge clk, d, 5, 6);
                     endspecify endmodule";
         let syntax = Declarations::parse(code, Path::new("checks.sv")).unwrap();
         let BodyItemKind::Specify(block) = &syntax.body_item(syntax.units[0].items[0]).kind else {
             panic!("expected a specify block");
         };
-        let names = ["$setup", "$hold", "$recovery", "$removal"];
+        let names = [
+            "$setup",
+            "$hold",
+            "$recovery",
+            "$removal",
+            "$setuphold",
+            "$setuphold",
+            "$recrem",
+            "$recrem",
+        ];
         assert_eq!(block.setup_checks.len(), names.len());
-        for (check, name) in block.setup_checks.iter().zip(names) {
+        assert_eq!(block.setup_checks[4].tokens, block.setup_checks[5].tokens);
+        assert_eq!(block.setup_checks[6].tokens, block.setup_checks[7].tokens);
+        for ((check, name), limit) in block
+            .setup_checks
+            .iter()
+            .zip(names)
+            .zip(["2", "2", "2", "2", "3", "4", "5", "6"])
+        {
+            assert_eq!(
+                syntax.token_text(syntax.expression(check.limit).tokens),
+                limit
+            );
             assert_eq!(check.name(&syntax), name);
             assert_eq!(
                 syntax.token_text(syntax.expression(check.data.terminal).tokens),
