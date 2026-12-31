@@ -9,6 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use super::function_unit::FrameWindow;
 use super::memory_effect;
 use super::mir::*;
 use super::regalloc::assignment::{AssignmentMap, PhysReg, clobbers};
@@ -538,6 +539,20 @@ pub(crate) fn fold_direct_immediate_stores(func: &mut MFunction) -> usize {
     folded + folded_constants
 }
 
+// Emission picks the frame register from the static displacement,
+// before applying the dynamic index. Equal offset sums alone do not
+// justify changing the base register of a function-unit access.
+fn uses_frame(window: Option<FrameWindow>, base: BaseReg, offset: i32) -> bool {
+    let Some(window) = window else {
+        return false;
+    };
+    base == BaseReg::SimState && window.frame_offset(offset).is_some()
+}
+
+fn same_address_base(window: Option<FrameWindow>, base: BaseReg, old: i32, new: i32) -> bool {
+    uses_frame(window, base, old) == uses_frame(window, base, new)
+}
+
 /// Fold single-use byte displacements and power-of-two indexes into x86
 /// memory operands. The offset must remain an encodable signed displacement;
 /// scaling preserves the original modulo-64-bit address arithmetic. The alias
@@ -572,6 +587,7 @@ fn fold_indexed_load_addresses(func: &mut MFunction) {
                 continue;
             }
             let MInst::LoadIndexed {
+                base,
                 offset,
                 index,
                 scale,
@@ -584,6 +600,7 @@ fn fold_indexed_load_addresses(func: &mut MFunction) {
                 && let Some(&(source, displacement)) = displacements.get(index)
                 && let Some(displacement) = displacement.checked_mul(i32::from(*scale))
                 && let Some(adjusted) = offset.checked_add(displacement)
+                && same_address_base(func.frame_window, *base, *offset, adjusted)
             {
                 *index = source;
                 *offset = adjusted;
