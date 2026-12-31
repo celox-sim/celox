@@ -6,7 +6,7 @@
 //! slots retain their stores. A whole-program entry point additionally promotes
 //! non-escaping, definitely-defined combinational slots and removes their stores.
 
-use super::shared::{batch_replace_in_inst, batch_replace_in_terminator};
+use super::shared::{batch_replace_in_inst, batch_replace_in_terminator, next_register_id};
 use super::state_ssa::{StateFragment, StateSsa, StateSsaSlot};
 use crate::ir::cfg::SirCfg;
 use crate::ir::*;
@@ -26,11 +26,7 @@ fn alloc_register(
     next_register: &mut usize,
     ty: &RegisterType,
 ) -> RegisterId {
-    while register_map.contains_key(&RegisterId(*next_register)) {
-        *next_register += 1;
-    }
-    let register = RegisterId(*next_register);
-    *next_register += 1;
+    let register = next_register_id(register_map, next_register);
     register_map.insert(register, ty.clone());
     register
 }
@@ -77,8 +73,8 @@ fn append_edge_arguments(
                     continue;
                 };
                 trampolines.entry(target).or_insert_with(|| {
-                    let trampoline = BlockId(*next_block);
                     *next_block += 1;
+                    let trampoline = BlockId(*next_block);
                     edge_blocks.push(BasicBlock {
                         id: trampoline,
                         params: Vec::new(),
@@ -227,13 +223,24 @@ fn rewrite_analyzed_static_slots(
         slots.sort_unstable();
     }
 
+    // A switch needs at most one trampoline per successor. Check before
+    // adding parameters so exhaustion always leaves the unit untouched.
+    let mut next_block = eu.blocks.keys().map(|block| block.0).max().unwrap_or(0);
+    if cfg
+        .successors
+        .iter()
+        .try_fold(next_block, |id, edges| id.checked_add(edges.len()))
+        .is_none()
+    {
+        return Some(false);
+    }
+
     let mut next_register = eu
         .register_map
         .keys()
         .map(|register| register.0)
         .max()
-        .unwrap_or(0)
-        .saturating_add(1);
+        .unwrap_or(0);
     let mut phi_registers = vec![Vec::new(); cfg.block_ids.len()];
     for block in 0..cfg.block_ids.len() {
         for &slot in &phi_slots[block] {
@@ -271,13 +278,6 @@ fn rewrite_analyzed_static_slots(
     let mut aliases = HashMap::<RegisterId, RegisterId>::default();
     let mut visits = vec![Visit::Enter(0)];
     let mut changed = false;
-    let mut next_block = eu
-        .blocks
-        .keys()
-        .map(|block| block.0)
-        .max()
-        .unwrap_or(0)
-        .saturating_add(1);
     let mut edge_blocks = Vec::new();
     while let Some(visit) = visits.pop() {
         match visit {
@@ -690,8 +690,7 @@ fn normalize_working_commits(
         .keys()
         .map(|register| register.0)
         .max()
-        .unwrap_or(0)
-        .saturating_add(1);
+        .unwrap_or(0);
     let mut fallback_definitions = HashMap::default();
     for &block_id in block_order {
         let block = eu.blocks.get_mut(&block_id).unwrap();
@@ -1208,7 +1207,10 @@ fn sink_phi_writebacks_to_predecessors(
         'blocks: for block_index in 0..cfg.block_ids.len() {
             let block_id = cfg.block_ids[block_index];
             let block = &eu.blocks[&block_id];
-            if block.params.is_empty() || cfg.predecessors[block_index].is_empty() {
+            if block_id == eu.entry_block_id
+                || block.params.is_empty()
+                || cfg.predecessors[block_index].is_empty()
+            {
                 continue;
             }
             if cfg.predecessors[block_index].iter().any(|&predecessor| {
