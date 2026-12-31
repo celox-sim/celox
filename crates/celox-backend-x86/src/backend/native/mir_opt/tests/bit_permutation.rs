@@ -76,13 +76,8 @@ fn folds_add_tree_of_bit_extracts_to_popcnt() {
     );
 }
 
-#[test]
-fn folds_chunk_deposit_chain_to_pdep() {
-    if !crate::native::features::X86Features::detect().bmi2() {
-        return;
-    }
-
-    let mut func = make_func(
+fn deposit_chain() -> MFunction {
+    make_func(
         vec![
             MInst::Load {
                 dst: VReg(0),
@@ -129,8 +124,16 @@ fn folds_chunk_deposit_chain_to_pdep() {
             MInst::Return,
         ],
         7,
-    );
+    )
+}
 
+#[test]
+fn folds_chunk_deposit_chain_to_pdep() {
+    if !crate::native::features::X86Features::detect().bmi2() {
+        return;
+    }
+
+    let mut func = deposit_chain();
     optimize(&mut func);
 
     let insts = &func.blocks[0].insts;
@@ -147,15 +150,14 @@ fn folds_chunk_deposit_chain_to_pdep() {
     );
 }
 
-#[test]
-fn folds_exact_byte_enable_spread_to_pdep() {
-    let mut func = make_func(
+fn byte_enable_spread(size: OpSize) -> MFunction {
+    make_func(
         vec![
             MInst::Load {
                 dst: VReg(0),
                 base: BaseReg::SimState,
                 offset: 8,
-                size: OpSize::S8,
+                size,
             },
             MInst::ShlImm {
                 dst: VReg(1),
@@ -223,8 +225,12 @@ fn folds_exact_byte_enable_spread_to_pdep() {
             MInst::Return,
         ],
         13,
-    );
+    )
+}
 
+#[test]
+fn folds_exact_byte_enable_spread_to_pdep() {
+    let mut func = byte_enable_spread(OpSize::S8);
     fold_byte_enable_spread_to_pdep(&mut func);
 
     assert!(matches!(
@@ -235,6 +241,35 @@ fn folds_exact_byte_enable_spread_to_pdep() {
             mask: VReg(11),
         }
     ));
+}
+
+#[test]
+fn byte_enable_spread_keeps_bits_that_can_leak_from_the_upper_word() {
+    let mut func = byte_enable_spread(OpSize::S64);
+    fold_byte_enable_spread_to_pdep(&mut func);
+    assert!(matches!(func.blocks[0].insts[12], MInst::And { .. }));
+
+    // Bit 32 survives all three masks. PDEP reads only the low eight bits.
+    for bit in 32..36 {
+        let mut func = byte_enable_spread(OpSize::S64);
+        func.blocks[0].insts[0] = MInst::LoadImm {
+            dst: VReg(0),
+            value: 1 << bit,
+        };
+        fold_byte_enable_spread_to_pdep(&mut func);
+        assert!(matches!(func.blocks[0].insts[12], MInst::And { .. }));
+    }
+}
+
+#[test]
+fn byte_enable_spread_ignores_upper_bits_outside_the_first_mask() {
+    let mut func = byte_enable_spread(OpSize::S64);
+    func.blocks[0].insts[0] = MInst::LoadImm {
+        dst: VReg(0),
+        value: (1 << 36) | 0x5a,
+    };
+    fold_byte_enable_spread_to_pdep(&mut func);
+    assert!(matches!(func.blocks[0].insts[12], MInst::Pdep { .. }));
 }
 
 #[test]
@@ -507,13 +542,8 @@ fn pext_and_pdep_known_bits_eliminate_redundant_masks() {
     );
 }
 
-#[test]
-fn folds_chunk_extract_chain_to_pext() {
-    if !crate::native::features::X86Features::detect().bmi2() {
-        return;
-    }
-
-    let mut func = make_func(
+fn extract_chain() -> MFunction {
+    make_func(
         vec![
             MInst::Load {
                 dst: VReg(0),
@@ -560,8 +590,16 @@ fn folds_chunk_extract_chain_to_pext() {
             MInst::Return,
         ],
         7,
-    );
+    )
+}
 
+#[test]
+fn folds_chunk_extract_chain_to_pext() {
+    if !crate::native::features::X86Features::detect().bmi2() {
+        return;
+    }
+
+    let mut func = extract_chain();
     optimize(&mut func);
 
     let insts = &func.blocks[0].insts;
@@ -743,7 +781,7 @@ fn does_not_fold_add_tree_with_duplicate_bit() {
 
 // Exercise the MIR pass on hosts without BMI2 as well. Read the entire output
 // word, including any non-parity bits left by a shift.
-fn reduction_value(func: &MFunction, input: u64) -> u64 {
+fn evaluate_bits(func: &MFunction, input: u64) -> u64 {
     let mut regs = vec![0_u64; func.vregs.count() as usize];
     for inst in &func.blocks[0].insts {
         let get = |v: VReg| regs[v.0 as usize];
@@ -752,10 +790,23 @@ fn reduction_value(func: &MFunction, input: u64) -> u64 {
             MInst::LoadImm { value, .. } => value,
             MInst::Mov { src, .. } => get(src),
             MInst::ShrImm { src, imm, .. } => get(src) >> imm,
+            MInst::ShlImm { src, imm, .. } => get(src) << imm,
+            MInst::Or { lhs, rhs, .. } => get(lhs) | get(rhs),
             MInst::AndImm { src, imm, .. } => get(src) & imm,
             MInst::And { lhs, rhs, .. } => get(lhs) & get(rhs),
             MInst::Add { lhs, rhs, .. } => get(lhs).wrapping_add(get(rhs)),
             MInst::Xor { lhs, rhs, .. } => get(lhs) ^ get(rhs),
+            MInst::Pdep { src, mask, .. } => {
+                let mut unpacked = 0;
+                let mut value = get(src);
+                for bit in 0..64 {
+                    if (get(mask) >> bit) & 1 != 0 {
+                        unpacked |= (value & 1) << bit;
+                        value >>= 1;
+                    }
+                }
+                unpacked
+            }
             MInst::Pext { src, mask, .. } => {
                 let mut packed = 0;
                 for bit in (0..64).rev() {
@@ -817,21 +868,29 @@ fn reduction_tree(taps: [u8; 3], xor: bool, masked: bool) -> MFunction {
     make_func(insts, lhs.0 + 1)
 }
 
-fn check_reduction(mut func: MFunction, pass: fn(&mut MFunction)) -> MFunction {
+fn check_transform(mut func: MFunction, pass: fn(&mut MFunction)) -> MFunction {
     func.verify_result().unwrap();
-    let inputs = [1, 8, 1 << 40, 1 << 63, 0xaa55_1234_5678_9abc, u64::MAX];
-    let expected = inputs.map(|input| reduction_value(&func, input));
+    let inputs = [
+        1,
+        8,
+        1 << 32,
+        1 << 40,
+        1 << 63,
+        0xaa55_1234_5678_9abc,
+        u64::MAX,
+    ];
+    let expected = inputs.map(|input| evaluate_bits(&func, input));
     pass(&mut func);
     func.verify_result().unwrap();
     for (input, value) in inputs.into_iter().zip(expected) {
-        assert_eq!(reduction_value(&func, input), value, "input {input:#x}");
+        assert_eq!(evaluate_bits(&func, input), value, "input {input:#x}");
     }
     func
 }
 
 #[test]
 fn reduction_popcnt_masks_unselected_high_bits() {
-    let func = check_reduction(
+    let func = check_transform(
         reduction_tree([0, 1, 2], false, true),
         fold_add_chain_to_popcnt,
     );
@@ -845,7 +904,7 @@ fn reduction_popcnt_masks_unselected_high_bits() {
 
 #[test]
 fn reduction_popcnt_encodes_wide_masks() {
-    let func = check_reduction(
+    let func = check_transform(
         reduction_tree([1, 40, 63], false, true),
         fold_add_chain_to_popcnt,
     );
@@ -859,11 +918,11 @@ fn reduction_popcnt_encodes_wide_masks() {
 
 #[test]
 fn reduction_xor_cancels_repeated_taps() {
-    check_reduction(
+    check_transform(
         reduction_tree([0, 0, 2], true, true),
         fold_xor_chain_to_pext,
     );
-    let func = check_reduction(
+    let func = check_transform(
         reduction_tree([1, 40, 63], true, true),
         fold_xor_chain_to_pext,
     );
@@ -877,7 +936,7 @@ fn reduction_xor_cancels_repeated_taps() {
 
 #[test]
 fn reduction_xor_preserves_unmasked_shift_results() {
-    check_reduction(
+    check_transform(
         reduction_tree([0, 1, 2], true, false),
         fold_xor_chain_to_pext,
     );
@@ -920,5 +979,74 @@ fn reduction_bounds_work_for_shared_parity_trees() {
     }
     *output = src;
     block.insts.extend(end);
-    check_reduction(func, fold_xor_chain_to_pext);
+    check_transform(func, fold_xor_chain_to_pext);
+}
+
+#[test]
+fn permutations_preserve_chunks_without_host_bmi2() {
+    let dep = check_transform(deposit_chain(), fold_deposit_chain_to_pdep);
+    let ext = check_transform(extract_chain(), fold_extract_chain_to_pext);
+    assert!(
+        dep.blocks[0]
+            .insts
+            .iter()
+            .any(|i| matches!(i, MInst::Pdep { .. }))
+    );
+    assert!(
+        ext.blocks[0]
+            .insts
+            .iter()
+            .any(|i| matches!(i, MInst::Pext { .. }))
+    );
+    check_transform(
+        byte_enable_spread(OpSize::S64),
+        fold_byte_enable_spread_to_pdep,
+    );
+}
+
+#[test]
+fn permutations_keep_chunks_without_a_mask_register() {
+    let mut dep = deposit_chain();
+    let mut ext = extract_chain();
+    for func in [&mut dep, &mut ext] {
+        func.vregs.set_next_for_test(u32::MAX);
+    }
+    fold_deposit_chain_to_pdep(&mut dep);
+    fold_extract_chain_to_pext(&mut ext);
+    for func in [dep, ext] {
+        assert!(matches!(func.blocks[0].insts[6], MInst::Or { .. }));
+        assert_eq!(func.spill_descs.len(), 7);
+    }
+}
+
+#[test]
+fn permutations_bound_deep_and_shared_inputs() {
+    let mut insts = vec![MInst::Load {
+        dst: VReg(0),
+        base: BaseReg::SimState,
+        offset: 8,
+        size: OpSize::S64,
+    }];
+    for n in 1..=16384 {
+        insts.push(MInst::Mov {
+            dst: VReg(n),
+            src: VReg(n - 1),
+        });
+    }
+    for n in 16385..=16464 {
+        insts.push(MInst::Or {
+            dst: VReg(n),
+            lhs: VReg(n - 1),
+            rhs: VReg(n - 1),
+        });
+    }
+    insts.push(MInst::Store {
+        base: BaseReg::SimState,
+        offset: 0,
+        src: VReg(16464),
+        size: OpSize::S64,
+    });
+    insts.push(MInst::Return);
+    let func = check_transform(make_func(insts, 16465), fold_deposit_chain_to_pdep);
+    check_transform(func, fold_extract_chain_to_pext);
 }
