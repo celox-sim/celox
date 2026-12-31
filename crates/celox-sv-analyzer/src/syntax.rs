@@ -626,7 +626,6 @@ mod tests {
     #[test]
     fn specify_timing_items_retain_their_unsupported_diagnostic() {
         for timing in [
-            "showcancelled y;",
             "$setuphold(posedge clk, a, D, D,,a);",
             "$recrem(posedge clk, a, D, D,,,,clk);",
             "$skew(posedge clk, a, D);",
@@ -747,6 +746,8 @@ mod tests {
                 "referenced before its declaration",
             ),
             ("(a=>y)=5; pulsestyle_onevent y;", "must precede"),
+            ("(a=>y)=5; showcancelled y;", "must precede"),
+            ("(a=>y)=5; noshowcancelled y;", "must precede"),
             (
                 "pulsestyle_ondetect y; specparam PATHPULSE$=(1,4); (a=>y)=5;",
                 "pulsestyle_ondetect",

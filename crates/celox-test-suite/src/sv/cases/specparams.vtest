@@ -595,3 +595,44 @@ module Top(output bit ok);
 endmodule
 "#)
   (four_state) (top Top) (run_until 49) (assert_eq ok 1))
+
+; 30.7.4.2. B schedules a falling output edge 14 ticks later and A
+; schedules a rising one after 10. A gap of 2 reverses the order.
+; With a gap of 4, the delivery times coincide.
+(case module_path_negative_pulse
+  (source "cancelled.sv" #"
+module Cell(input wire a, b, output wire ev, det, hide, plain);
+  assign ev = ~(a & b);
+  assign det = ~(a & b);
+  assign hide = ~(a & b);
+  assign plain = ~(a & b);
+  specify
+    showcancelled ev, det;
+    noshowcancelled hide;
+    pulsestyle_ondetect det;
+    (a *> ev, det, hide, plain) = 10;
+    (b *> ev, det, hide, plain) = 14;
+  endspecify
+endmodule
+module Top(output bit ok);
+  bit a, b;
+  wire ev, det, hide, plain;
+  Cell dut(a, b, ev, det, hide, plain);
+  initial begin
+    a = 1;
+    #20 b = 1;
+    #2 a = 0;
+    #1 ok = ({ev, det, hide, plain} === 4'b1x11);
+    #10 ok &= ({ev, det, hide, plain} === 4'bxx11);
+    #2 ok &= ({ev, det, hide, plain} === 4'b1111);
+    b = 0;
+    #1 a = 1;
+    #14 b = 1;
+    #4 a = 0;
+    #1 ok &= ({ev, det, hide, plain} === 4'b1x11);
+    #8 ok &= ({ev, det, hide, plain} === 4'b1x11);
+    #2 ok &= ({ev, det, hide, plain} === 4'b1111);
+  end
+endmodule
+"#)
+  (four_state) (top Top) (run_until 66) (assert_eq ok 1))
