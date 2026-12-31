@@ -73,6 +73,10 @@ pub(super) fn log_mir_stats(label: &str, stage: &str, func: &crate::native::mir:
                         store_stack += 1;
                     }
                 },
+                MInst::BranchlessFlagPublish { targets, .. } => {
+                    load_sim += targets.len();
+                    store_sim += targets.len();
+                }
                 MInst::LoadPtr { .. } => load_ptr += 1,
                 MInst::StorePtr { .. } | MInst::ReleaseStorePtr { .. } => store_ptr += 1,
                 MInst::LoadIndexed { .. }
@@ -146,7 +150,8 @@ pub(super) fn log_mir_stats(label: &str, stage: &str, func: &crate::native::mir:
                         | BranchPredicate::TestImm { .. } => {
                             cmp += 1;
                         }
-                        BranchPredicate::MemoryNonZero { base, .. } => match base {
+                        BranchPredicate::MemoryNonZero { base, .. }
+                        | BranchPredicate::MemoryRangeNonZero { base, .. } => match base {
                             BaseReg::SimState => load_sim += 1,
                             BaseReg::StackFrame => load_stack += 1,
                         },

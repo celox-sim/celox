@@ -36,7 +36,8 @@ pub use crate::native::function_unit::{place_frame_slots, remove_frame_slots};
 use arithmetic::{
     BinOp, DivOp, ShiftOp, emit_and_imm, emit_and_memory_imm, emit_binop_memory, emit_binop_rr,
     emit_cmp_imm_select, emit_cmp_select, emit_divrem, emit_guarded_cmp_select, emit_inverse_jcc,
-    emit_jcc, emit_or_imm64, emit_select_memory, emit_setcc, emit_shift, emit_xor_imm64,
+    emit_inverse_setcc, emit_jcc, emit_or_imm64, emit_select_memory, emit_setcc, emit_shift,
+    emit_xor_imm64,
 };
 use control_flow::{
     BlockLabels, EmittedBranchCondition, branch_label, emission_block_order, emit_branch_predicate,
@@ -392,7 +393,25 @@ fn select_spill_register_cache(
                             size,
                         },
                     ..
+                }
+                | MInst::BranchlessFlagPublish {
+                    predicate:
+                        Some(BranchPredicate::MemoryNonZero {
+                            base: BaseReg::StackFrame,
+                            offset,
+                            size,
+                        }),
+                    ..
                 } => incompatible_ranges.push((*offset, size.bytes())),
+                MInst::BranchPred {
+                    predicate:
+                        BranchPredicate::MemoryRangeNonZero {
+                            base: BaseReg::StackFrame,
+                            offset,
+                            byte_len,
+                        },
+                    ..
+                } => incompatible_ranges.push((*offset, u32::from(*byte_len))),
                 MInst::LoadIndexed {
                     base: BaseReg::StackFrame,
                     ..
@@ -601,6 +620,9 @@ pub struct EmitResult {
     pub code: Vec<u8>,
     /// Length of executable text before any RIP-relative constant tables.
     pub text_size: usize,
+    /// Length of the hot prefix before a cold split barrier (equals `text_size`
+    /// when no hot/cold split was requested).
+    pub hot_text_size: usize,
     /// Stack frame size (bytes) for spill slots, excluding callee-saved pushes.
     pub frame_size: u32,
     /// Total bytes required by simulation state plus the per-function native
@@ -703,6 +725,7 @@ pub(super) fn prepend_host_entry_trampoline(
     }
     body.code = prefix;
     body.text_size += region_start;
+    body.hot_text_size += region_start;
     body.region_entry_offset = Some(region_start);
     Ok(body)
 }
@@ -1233,9 +1256,11 @@ fn verify_function_unit(func: &MFunction, tick_loop: bool) -> Result<(), EmitErr
                     | MInst::StoreIndexed { .. }
                     | MInst::OrStoreIndexed { .. }
                     | MInst::BranchPred {
-                        predicate: BranchPredicate::MemoryNonZero { .. },
+                        predicate: BranchPredicate::MemoryNonZero { .. }
+                            | BranchPredicate::MemoryRangeNonZero { .. },
                         ..
                     }
+                    | MInst::BranchlessFlagPublish { .. }
                     | MInst::X86Simd(X86SimdInst::Load128 { .. } | X86SimdInst::Store128 { .. })
                     | MInst::PackedLaneCompare { .. }
                     | MInst::MemCopy { .. }
@@ -1331,6 +1356,27 @@ fn emit_planned(
     )
 }
 
+/// Optional overrides supplied by online JIT-PGO when emitting instrumented
+/// profiling builds or profile-guided hot/cold code layouts.
+#[derive(Default)]
+pub(crate) struct EmitOverrides<'a> {
+    /// Explicit physical block layout order (permutation of `0..func.blocks.len()`
+    /// with `order[0] == 0`). When `None`, `emission_block_order` is used.
+    pub(crate) block_order: Option<Vec<usize>>,
+    /// First index in `block_order` belonging to the warm/cold tail. When set,
+    /// the epilogue is emitted immediately after the hot prefix followed by a
+    /// 64-byte `0xCC` barrier so hot and cold blocks never share an L1i line.
+    pub(crate) cold_split_order_idx: Option<usize>,
+    /// Per-block (`bi -> Option<i32>`) `SimState`-relative byte offset of a
+    /// `u32` counter to increment (`inc dword ptr [state + off]`) at block entry.
+    pub(crate) block_counters: Option<&'a [Option<i32>]>,
+    /// Skip `shorten_absolute_moves` (useful for throwaway instrumented builds).
+    pub(crate) skip_shorten: bool,
+    /// Skip `RETURN_NEW_INSTRUCTION_OFFSETS` and per-block offset extraction
+    /// when perf-map / disassembly labels are not needed.
+    pub(crate) skip_block_offsets: bool,
+}
+
 /// Callee extents include their own recursively reserved callees. The state
 /// pointer stays unchanged; only the caller's private arena is placed above
 /// those complete extents. Merely using the same semantic state size for both
@@ -1344,6 +1390,31 @@ fn emit_planned_with_callees(
     tick_loop: bool,
     check_runtime_events: bool,
     callee_ends: &[usize],
+) -> Result<EmitResult, EmitError> {
+    emit_planned_with_callees_overrides(
+        func,
+        assignment,
+        spill_frame_size,
+        state_size,
+        plan,
+        tick_loop,
+        check_runtime_events,
+        callee_ends,
+        EmitOverrides::default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emit_planned_with_callees_overrides(
+    func: &MFunction,
+    assignment: &AssignmentMap,
+    spill_frame_size: u32,
+    state_size: usize,
+    plan: &SsaDestructionPlan,
+    tick_loop: bool,
+    check_runtime_events: bool,
+    callee_ends: &[usize],
+    overrides: EmitOverrides<'_>,
 ) -> Result<EmitResult, EmitError> {
     let has_kernels = func.blocks.iter().flat_map(|b| &b.insts).any(|inst|
         matches!(inst, MInst::CallExtern { func, .. } if celox_sir::extern_abi::native_kernel_index(*func).is_some()));
@@ -1378,7 +1449,10 @@ fn emit_planned_with_callees(
                         | X86SimdInst::Load128 { .. }
                         | X86SimdInst::Binary128 { .. }
                         | X86SimdInst::Store128 { .. }
-                )
+                ) | MInst::BranchPred {
+                    predicate: BranchPredicate::MemoryRangeNonZero { .. },
+                    ..
+                }
             );
         uses_popcnt |= matches!(inst, MInst::Popcnt { .. });
     }
@@ -1389,13 +1463,27 @@ fn emit_planned_with_callees(
         uses_popcnt,
     );
     let mut asm = EmitAssembler::new(64)?;
-    let block_order = emission_block_order(func);
+    let block_order = overrides
+        .block_order
+        .unwrap_or_else(|| emission_block_order(func));
+    let cold_split_order_idx = overrides
+        .cold_split_order_idx
+        .filter(|&idx| idx > 0 && idx < block_order.len());
+    let block_counters = overrides.block_counters;
 
     // Empty layout fallthrough chains share the label of the next block that
     // emits code. iced permits only one label on an instruction, so distinct
     // BlockIds at the same machine-code IP must be aliases here rather than
     // zero-length pseudo instructions in the assembler stream.
-    let mut block_labels = BlockLabels::new(&mut asm, func, assignment, plan, &block_order);
+    let mut block_labels = BlockLabels::new(
+        &mut asm,
+        func,
+        assignment,
+        plan,
+        &block_order,
+        cold_split_order_idx,
+        block_counters,
+    );
     let mut constant_table_labels = func
         .constant_tables()
         .iter()
@@ -1532,18 +1620,59 @@ fn emit_planned_with_callees(
     }
 
     // ── Blocks ──
+    let epilogue_order_idx = cold_split_order_idx.unwrap_or(block_order.len());
+    let mut cold_split_label = cold_split_order_idx.map(|_| asm.create_label());
+    let mut epilogue_emitted = false;
     let mut previous_canonical_label = None;
     for (order_idx, &bi) in block_order.iter().enumerate() {
+        if cold_split_order_idx == Some(order_idx) {
+            // Emit the shared epilogue right at the end of the hot section so
+            // hot returns stay inside the hot L1i working set, then place a
+            // full 64-byte cache-line barrier before the cold tail.
+            if func.region_entry {
+                asm.set_label(&mut epilogue_label)?;
+                if context.align_region_calls {
+                    asm.add(rsp, 8)?;
+                }
+                asm.ret()?;
+            } else {
+                emit_epilogue(
+                    &mut asm,
+                    &arena,
+                    context,
+                    state_base,
+                    stack_arena,
+                    tick_loop,
+                    &mut tick_loop_success_label,
+                    &mut epilogue_label,
+                )?;
+            }
+            epilogue_emitted = true;
+            if let Some(ref mut label) = cold_split_label {
+                asm.set_label(label)?;
+            }
+            asm.db(&[0xCC; 64])?;
+            previous_canonical_label = None;
+        }
         let block = &func.blocks[bi];
-        let next_block_id = block_order
-            .get(order_idx + 1)
-            .map(|&next_bi| func.blocks[next_bi].id);
+        let next_block_id = if cold_split_order_idx == Some(order_idx + 1) {
+            None
+        } else {
+            block_order
+                .get(order_idx + 1)
+                .map(|&next_bi| func.blocks[next_bi].id)
+        };
 
         let canonical_label = block_labels.index(block.id)?;
         if previous_canonical_label != Some(canonical_label) {
             block_labels.bind(&mut asm, block.id, canonical_label)?;
         }
         previous_canonical_label = Some(canonical_label);
+
+        if let Some(counter_offset) = block_counters.and_then(|counters| counters[bi]) {
+            let mem = mem_operand(&context, BaseReg::SimState, counter_offset);
+            asm.inc(dword_ptr(mem))?;
+        }
 
         let fallthrough_continuation = block.insts[..block.insts.len() - 1]
             .iter()
@@ -1590,7 +1719,9 @@ fn emit_planned_with_callees(
                         asm.jmp(tick_loop_entry.expect("tick-loop entry label"))?;
                     } else {
                         asm.xor(eax, eax)?;
-                        asm.jmp(epilogue_label)?;
+                        if cold_split_order_idx.is_none() || order_idx + 1 != epilogue_order_idx {
+                            asm.jmp(epilogue_label)?;
+                        }
                     }
                 }
                 MInst::CallExtern { func, .. }
@@ -1783,23 +1914,25 @@ fn emit_planned_with_callees(
     }
 
     // ── Epilogue ──
-    if func.region_entry {
-        asm.set_label(&mut epilogue_label)?;
-        if context.align_region_calls {
-            asm.add(rsp, 8)?;
+    if !epilogue_emitted {
+        if func.region_entry {
+            asm.set_label(&mut epilogue_label)?;
+            if context.align_region_calls {
+                asm.add(rsp, 8)?;
+            }
+            asm.ret()?;
+        } else {
+            emit_epilogue(
+                &mut asm,
+                &arena,
+                context,
+                state_base,
+                stack_arena,
+                tick_loop,
+                &mut tick_loop_success_label,
+                &mut epilogue_label,
+            )?;
         }
-        asm.ret()?;
-    } else {
-        emit_epilogue(
-            &mut asm,
-            &arena,
-            context,
-            state_base,
-            stack_arena,
-            tick_loop,
-            &mut tick_loop_success_label,
-            &mut epilogue_label,
-        )?;
     }
     if call_trap_used {
         // A broken call-stack contract is a defect of the producer, not a
@@ -1836,9 +1969,19 @@ fn emit_planned_with_callees(
         asm.dq(table)?;
     }
 
-    shorten_absolute_moves(&mut asm)?;
-    let mut result =
-        asm.assemble_options(0x0, BlockEncoderOptions::RETURN_NEW_INSTRUCTION_OFFSETS)?;
+    if !overrides.skip_shorten {
+        shorten_absolute_moves(&mut asm)?;
+    }
+    let need_label_ips = !overrides.skip_block_offsets
+        || cold_split_label.is_some()
+        || !jump_table_labels.is_empty()
+        || !constant_table_labels.is_empty();
+    let encoder_options = if need_label_ips {
+        BlockEncoderOptions::RETURN_NEW_INSTRUCTION_OFFSETS
+    } else {
+        BlockEncoderOptions::NONE
+    };
+    let mut result = asm.assemble_options(0x0, encoder_options)?;
     let first_data_label = jump_table_labels
         .values()
         .chain(constant_table_labels.iter())
@@ -1865,21 +2008,65 @@ fn emit_planned_with_callees(
     } else {
         result.inner.code_buffer.len()
     };
-    let mut block_offsets = Vec::with_capacity(func.blocks.len());
-    for block in &func.blocks {
-        let label = block_labels.label(block.id)?;
-        let ip = result.label_ip(&label).map_err(|error| {
-            EmitInputError::new(
-                "EMIT.BLOCK_LABEL_IP",
-                Some(block.id),
-                None,
-                None,
-                format!("failed to resolve native block label: {error}"),
-            )
-        })?;
-        block_offsets.push((block.id, ip));
-    }
-    let block_ips = block_offsets.iter().copied().collect::<HashMap<_, _>>();
+    let hot_text_size = if let Some(ref label) = cold_split_label {
+        result
+            .label_ip(label)
+            .ok()
+            .and_then(|ip| usize::try_from(ip).ok())
+            .unwrap_or(text_size)
+    } else {
+        text_size
+    };
+    let (block_offsets, block_ips) = if !overrides.skip_block_offsets {
+        let mut offsets = Vec::with_capacity(func.blocks.len());
+        for block in &func.blocks {
+            let label = block_labels.label(block.id)?;
+            let ip = result.label_ip(&label).map_err(|error| {
+                EmitInputError::new(
+                    "EMIT.BLOCK_LABEL_IP",
+                    Some(block.id),
+                    None,
+                    None,
+                    format!("failed to resolve native block label: {error}"),
+                )
+            })?;
+            offsets.push((block.id, ip));
+        }
+        let ips = if jump_table_labels.is_empty() {
+            HashMap::default()
+        } else {
+            offsets.iter().copied().collect::<HashMap<_, _>>()
+        };
+        (offsets, ips)
+    } else if !jump_table_labels.is_empty() {
+        let mut ips = HashMap::default();
+        for block in &func.blocks {
+            for inst in &block.insts {
+                let MInst::JumpTable { targets, .. } = inst else {
+                    continue;
+                };
+                for &target in targets {
+                    if ips.contains_key(&target) {
+                        continue;
+                    }
+                    let label = block_labels.label(target)?;
+                    let ip = result.label_ip(&label).map_err(|error| {
+                        EmitInputError::new(
+                            "EMIT.BLOCK_LABEL_IP",
+                            Some(target),
+                            None,
+                            None,
+                            format!("failed to resolve native block label: {error}"),
+                        )
+                    })?;
+                    ips.insert(target, ip);
+                }
+            }
+        }
+        (Vec::new(), ips)
+    } else {
+        (Vec::new(), HashMap::default())
+    };
     for block in &func.blocks {
         for (instruction, inst) in block.insts.iter().enumerate() {
             let MInst::JumpTable { targets, .. } = inst else {
@@ -1927,6 +2114,7 @@ fn emit_planned_with_callees(
     Ok(EmitResult {
         code: result.inner.code_buffer,
         text_size,
+        hot_text_size,
         frame_size: spill_frame_size,
         // A function unit's arena is on the machine stack.
         required_state_size: if context.frame.is_some() {

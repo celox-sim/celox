@@ -49,6 +49,8 @@ pub use assignment::AssignmentMap;
 pub const NUM_REGS: usize = 15;
 
 /// Result of register allocation: assignment map + spill frame size.
+#[derive(Clone)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct RegallocResult {
     pub assignment: AssignmentMap,
     /// Bytes of stack frame needed for spill slots.
