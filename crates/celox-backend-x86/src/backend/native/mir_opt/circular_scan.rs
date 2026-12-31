@@ -15,6 +15,21 @@ enum Bitmap {
     Not(Box<Self>),
 }
 
+impl Bitmap {
+    // The matcher's 128-node budget also bounds this sum and the recursion.
+    fn temporaries(&self) -> usize {
+        match self {
+            Self::Word(_) => 0,
+            Self::Constant(_) => 1,
+            Self::Broadcast(_) => 2,
+            Self::Not(x) => 1 + x.temporaries(),
+            Self::And(x, y) | Self::Or(x, y) | Self::Xor(x, y) => {
+                1 + x.temporaries() + y.temporaries()
+            }
+        }
+    }
+}
+
 struct Scan {
     entry: BlockId,
     latch: BlockId,
@@ -413,7 +428,15 @@ pub(super) fn run(func: &mut MFunction) {
             true
         })
         .collect::<Vec<_>>();
+    apply(func, plans);
+}
+
+fn apply(func: &mut MFunction, plans: Vec<Scan>) {
     for plan in plans {
+        // The rotate and scan allocate nine temporaries and three constants.
+        if !has_vreg_capacity(&func.vregs, plan.bitmap.temporaries() + 12) {
+            continue;
+        }
         let mut instructions = Vec::new();
         let bitmap = emit_bitmap(&plan.bitmap, func, &mut instructions);
         let bounded = temporary(func);
