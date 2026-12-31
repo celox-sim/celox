@@ -9,6 +9,9 @@ import re
 from functools import lru_cache
 from pathlib import Path
 
+import dce_rules
+import forwarding_rules
+import logic_rules
 import typed_rules
 
 
@@ -266,7 +269,7 @@ X86 = "celox-backend-x86"
 SIR = "celox-sir-opt"
 
 
-PROJECTED_IMPORTS = ("MirIdentity", "SirPipeline")
+PROJECTED_IMPORTS = ("MirIdentity", "SirExecution")
 
 
 def _parts(root, mir=None):
@@ -280,6 +283,14 @@ def _parts(root, mir=None):
     x86 = crates / X86 / "src/backend/native/mir_opt.rs"
     passes = crates / SIR / "src/optimizer/passes"
     sir = passes / "control_flow/pass_control_flow_simplify.rs"
+    memory = passes / "memory"
+
+    def read(module, crate, *paths):
+        if mir is None:
+            rules = module.from_source(_function, _one, *paths)
+        else:
+            rules = module.from_mir(mir if crate is None else mir[crate])
+        return module.emit(rules)
 
     yield "".join(f"import {m}\n" for m in PROJECTED_IMPORTS) + "\nnamespace Optimizer.Mir\n"
     if mir is None:
@@ -296,6 +307,15 @@ def _parts(root, mir=None):
         yield "end Optimizer.Mir\n"
         yield _emit_mux(*typed_rules.mux(mir[SIR]))
         yield _emit_guards(*typed_rules.extract(mir[SIR]), *typed_rules.parity(mir[SIR]))
+
+
+    yield read(dce_rules, None, arm, x86.with_suffix("") / "algebraic.rs", sir)
+
+
+    yield read(forwarding_rules, SIR, memory / "pass_store_load_forwarding.rs", passes / "analysis/sir_analysis.rs")
+
+    yield read(logic_rules, None, crates / "celox-sir/src/interp.rs", sir,
+               arm.parent / "isel/four_state.rs", x86.parent / "isel/four_state.rs")
 
 
 def from_source(root: Path) -> str:

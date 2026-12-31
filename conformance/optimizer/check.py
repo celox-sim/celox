@@ -12,6 +12,7 @@ from pathlib import Path
 
 from project_rules import from_source, project
 from typed_rules import body, compile_mir
+import forwarding_rules
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -40,7 +41,12 @@ MODULES = {
     "MirIdentity": ["identities_sound", "mov32_required"],
     "MirDce": ["mark_least", "mark_sound", "dce_sound", "dce_fixed"],
     "MirPipeline": ["pipeline_sound"],
-    "Projected": ["arm64_eq", "x86_eq", "select_eq", "mux_eq", "extract_guard", "parity_guard"],
+    "Projected": [
+        "arm64_eq", "x86_eq", "select_eq", "mux_eq", "extract_guard", "parity_guard", "armKeep_eq",
+        "x86Keep_eq", "phi_policy", "mark_policy", "sirKeep_eq", "seedParams_eq", "dropBlock_eq",
+        "forward_planes", "previous_store", "covers_load", "or_alias", "interp_and", "reduce_logic",
+        "arm_and_mask", "x86_and_mask",
+    ],
     "SirEquivalence": [
         "projected_parity", "valid_optimize", "bypass_empty_jump", "optimizer_correct", "divergence",
         "equivalent_of_simulations",
@@ -54,6 +60,26 @@ MODULES = {
         "aligned", "stutter_sound", "lockstep_sound", "equivalent_aligned", "equivalent_on",
         "equivalent_of_units",
     ],
+    "Worklist": ["mark_eq_run", "mark_spec", "same_live", "lookup_eq", "lookup_or_inputs"],
+    "SirDce": [
+        "apply", "sound", "mem_rows", "body_sound", "remove_args", "remove_widths", "transfer_sound",
+        "covered", "linked", "valid", "sound",
+    ],
+    "SirSSA": ["definition_lookup", "defined"],
+    "SvLogic": [
+        "or_self", "and_self_value", "or_word", "and_word", "logical_word", "flags_sound", "wasm_mask",
+        "scalar", "reduce_eq", "wide",
+    ],
+    "SirLogic": [
+        "interp", "native", "reduce_value", "neutral_left", "neutral_right", "rewrite", "concrete",
+        "idempotent", "alias", "different_types", "z_is_not_an_identity", "selection", "mux_one", "mux_zero",
+    ],
+    "SvNumeric": [
+        "wildcard_right", "known_mismatch", "bit_compare", "equal_word", "comparison_word",
+        "unknown_product", "unknown_distance", "decode_unknown", "clear_mask", "unsigned_clear",
+        "arithmetic_word", "xor_word", "division_zero", "uncomparable", "int_clear", "relation_word",
+        "div_word", "clear_relation", "reduce_and", "reduce_or", "reduce_xor", "reduce_truth",
+    ],
     "SvLowerNBA": [
         "normalize_sound", "view_memory", "source_to_optimized", "shared_z_observable", "capture_sound",
         "publish_sound", "slot_sound", "valid_program", "optimized_slot",
@@ -65,6 +91,78 @@ ALLOWED = {"propext", "Classical.choice", "Quot.sound"}
 SCCP = "celox-sir-opt/src/optimizer/passes/control_flow/pass_control_flow_simplify.rs"
 MUTATIONS = [
     (
+        "seedParams_eq",
+        "celox-sir-opt/src/optimizer/passes/dataflow/pass_vectorize_concat.rs",
+        "if block_id == eu.entry_block_id {",
+        "if block_id != eu.entry_block_id {",
+        "remove_dead_definitions",
+        "<celox_sir::BlockId as PartialEq>::eq",
+        "<celox_sir::BlockId as PartialEq>::ne",
+    ),
+    (
+        "interp_and", "celox-sir/src/interp.rs",
+        "&& logic_operand_definitely_true(rhs, rhs_width)\n            {\n                SIRValue::new(1u8)",
+        "&& logic_operand_definitely_true(rhs, rhs_width)\n            {\n                SIRValue::new(0u8)",
+        "alu_binary",
+        r"(?s)\A(.*?logic_operand_definitely_true\(copy _3, copy _5\)[^{}]*}\s*bb\d+: \{[^{}]*}"
+        r"\s*bb\d+: \{\s*_\d+ = SIRValue::new::<u8>\(const )1_u8",
+        r"\g<1>0_u8",
+    ),
+    (
+        "reduce_logic", SCCP,
+        "LogicAnd if is_one(*lhs) => Some(SIRInstruction::Unary(*dst, UnaryOp::Or, *rhs))",
+        "LogicAnd if is_one(*lhs) => Some(SIRInstruction::Unary(*dst, UnaryOp::Or, *lhs))",
+        "algebraic_replacement",
+        r"(?s)\A(.*?(_\d+) = &\(\(\(\*_1\) as Binary\)\.1: .*?UnaryOp::Or;\s*_\d+ = copy \(\*)_\d+",
+        r"\1\2",
+    ),
+    *[
+        (
+            name, path,
+            "MInst::Xor {\n                dst: mask,\n                lhs: possible,",
+            "MInst::Or {\n                dst: mask,\n                lhs: possible,",
+            prefix + "four_state::lower_binary_mask", "MInst::Xor ", "MInst::Or ",
+        )
+        for name, path, prefix in [
+            ("arm_and_mask", "celox-backend-arm64/src/isel/four_state.rs", ""),
+            ("x86_and_mask", "celox-backend-x86/src/backend/native/isel/four_state.rs", "isel::"),
+        ]
+    ],
+    (
+        "previous_store",
+        "celox-sir-opt/src/optimizer/passes/memory/pass_store_load_forwarding.rs",
+        "start + entry.width > off", "start + entry.width >= off",
+        forwarding_rules.FUNCTION,
+        r"Gt\(move (_\d+), copy (_\d+)\)", r"Ge(move \1, copy \2)",
+    ),
+    (
+        "covers_load",
+        "celox-sir-opt/src/optimizer/passes/memory/pass_store_load_forwarding.rs",
+        "load_end <= store_offset + entry.width", "load_end < store_offset + entry.width",
+        forwarding_rules.FUNCTION,
+        r"Le\(copy (_\d+), move (_\d+)\)", r"Lt(copy \1, move \2)",
+    ),
+    (
+        "forward_planes",
+        "celox-sir-opt/src/optimizer/passes/analysis/sir_analysis.rs",
+        "load_width > 64",
+        "load_width >= 64",
+        "can_forward_planes",
+        r"Gt\(copy _2, const 64_usize\)",
+        r"Ge(copy _2, const 64_usize)",
+    ),
+    (
+        "or_alias",
+        "celox-sir-opt/src/optimizer/passes/memory/pass_store_load_forwarding.rs",
+        "if register_map.get(dst) == register_map.get(lhs) {\n                                    aliases.",
+        "if register_map.get(dst) != register_map.get(lhs) {\n                                    aliases.",
+        forwarding_rules.FUNCTION,
+        r"(<Option<&celox_sir::RegisterType> as PartialEq>::)eq(?=[^{}]+;\s*\}\s*"
+        r"bb\d+: \{\s*switchInt[^{}]+\}\s*bb\d+: \{[^{}]+::insert\([^{}]+\}\s*"
+        r"bb\d+: \{[^{}]+BooleanExpression::Same\(move [^{}]+\}\s*bb\d+: \{[^{}]+boolean_selection\()",
+        r"\1ne",
+    ),
+    (
         "select_eq",
         "celox-backend-x86/src/backend/native/mir_opt.rs",
         "dst: *dst,\n                    src: *true_val,",
@@ -72,6 +170,51 @@ MUTATIONS = [
         "mir_opt::simplify_equal_value_selects",
         r"(_\d+ = copy \(\*)(_\d+)(\);\s+_\d+ = copy \(\*)_\d+(\);\s+_\d+ = native::mir::MInst::Mov )",
         r"\g<1>\2\3\2\4",
+    ),
+    (
+        "armKeep_eq",
+        "celox-backend-arm64/src/mir_opt.rs",
+        ".is_some_and(|definition| used.contains(&definition))",
+        ".is_none_or(|definition| used.contains(&definition))",
+        "mir_opt::dead_code_eliminate::{closure#0}",
+        "::is_some_and::",
+        "::is_none_or::",
+    ),
+    (
+        "x86Keep_eq",
+        "celox-backend-x86/src/backend/native/mir_opt/dead_code.rs",
+        ".is_none_or(|dst| live[dst.0 as usize])",
+        ".is_some_and(|dst| live[dst.0 as usize])",
+        "eliminate::{closure#1}",
+        "::is_none_or::",
+        "::is_some_and::",
+    ),
+    (
+        "mark_policy",
+        "celox-backend-x86/src/backend/native/mir_opt/dead_code.rs",
+        "std::mem::replace(&mut live[value.0 as usize], true)",
+        "std::mem::replace(&mut live[value.0 as usize], false)",
+        "eliminate::{closure#0}",
+        "const true",
+        "const false",
+    ),
+    (
+        "phi_policy",
+        "celox-backend-x86/src/backend/native/mir_opt.rs",
+        "dead_code::eliminate(func, false);",
+        "dead_code::eliminate(func, true);",
+        "mir_opt::dead_code_eliminate_preserving_phis",
+        "const false",
+        "const true",
+    ),
+    (
+        "sirKeep_eq",
+        "celox-sir-opt/src/optimizer/passes/dataflow/pass_vectorize_concat.rs",
+        "let Some(definition) = def_reg(inst) else {\n                return true;",
+        "let Some(definition) = def_reg(inst) else {\n                return false;",
+        "remove_dead_definitions::{closure#2}",
+        "_0 = const true;",
+        "_0 = const false;",
     ),
     (
         "arm64_eq",
