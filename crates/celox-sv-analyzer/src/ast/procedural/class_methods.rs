@@ -872,14 +872,45 @@ fn expr_reads_object(expr: &Expr) -> bool {
     }
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum ConstWriteTarget {
+    /// Whole-property store (`this.k = ...`, `this.m = '{...}`).
+    Whole(usize),
+    /// Container element write (`this.m[0] = ...`) at constant index chain.
+    Element(usize, Vec<i128>),
+    /// Dynamic-index or in-place container mutation (`this.m[i] = ...`, `this.q.push_back(...)`).
+    Partial(usize),
+}
+
+impl ConstWriteTarget {
+    fn property_index(&self) -> usize {
+        match self {
+            Self::Whole(index) | Self::Element(index, _) | Self::Partial(index) => *index,
+        }
+    }
+
+    /// True when a prior write to `self` makes a subsequent write to `other`
+    /// a duplicate write of the same property or element.
+    fn conflicts_with(&self, other: &Self) -> bool {
+        if self.property_index() != other.property_index() {
+            return false;
+        }
+        match (self, other) {
+            (Self::Whole(_), _) | (_, Self::Whole(_)) => true,
+            (Self::Element(_, a), Self::Element(_, b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
 #[derive(Clone)]
 struct ConstFlowState {
-    /// Indices of own uninitialized `const` properties definitely assigned on
+    /// Targets of own uninitialized `const` properties definitely written on
     /// every path reaching this point.
-    must_assigned: HashSet<usize>,
-    /// Pure path predicates under which a property (not yet in `must_assigned`)
-    /// has already been definitely assigned.
-    assigned_under: HashMap<usize, Vec<PathPred>>,
+    must_assigned: HashSet<ConstWriteTarget>,
+    /// Pure path predicates under which a target (not yet subsumed by
+    /// `must_assigned`) has already been definitely written.
+    assigned_under: HashMap<ConstWriteTarget, Vec<PathPred>>,
     /// Pure predicates known to hold along the current path.
     active_preds: Vec<PathPred>,
     /// Synthetic saved-operand temporaries (`update%...`) known to hold `this`.
@@ -937,28 +968,42 @@ impl ConstFlowState {
         self.assigned_under.clear();
     }
 
-    fn is_definitely_assigned(&self, index: usize) -> bool {
-        if self.must_assigned.contains(&index) {
+    fn is_subsumed_in_must(must: &HashSet<ConstWriteTarget>, target: &ConstWriteTarget) -> bool {
+        must.contains(target) || must.contains(&ConstWriteTarget::Whole(target.property_index()))
+    }
+
+    fn has_definite_conflict(&self, target: &ConstWriteTarget) -> bool {
+        if self
+            .must_assigned
+            .iter()
+            .any(|existing| existing.conflicts_with(target))
+        {
             return true;
         }
-        self.assigned_under
-            .get(&index)
-            .is_some_and(|preds| preds.iter().any(|pred| self.active_preds.contains(pred)))
+        self.assigned_under.iter().any(|(existing, preds)| {
+            existing.conflicts_with(target)
+                && preds.iter().any(|pred| self.active_preds.contains(pred))
+        })
     }
 
-    fn record_assigned(&mut self, index: usize) {
-        self.must_assigned.insert(index);
-        self.assigned_under.remove(&index);
+    fn record_assigned(&mut self, target: ConstWriteTarget) {
+        if let ConstWriteTarget::Whole(index) = target {
+            self.must_assigned.retain(|t| t.property_index() != index);
+            self.assigned_under
+                .retain(|t, _| t.property_index() != index);
+        } else {
+            self.assigned_under.remove(&target);
+        }
+        self.must_assigned.insert(target);
     }
 
-    fn add_guarded(&mut self, index: usize, pred: PathPred) {
-        if self.must_assigned.contains(&index) {
+    fn add_guarded(&mut self, target: ConstWriteTarget, pred: PathPred) {
+        if Self::is_subsumed_in_must(&self.must_assigned, &target) {
             return;
         }
-        let preds = self.assigned_under.entry(index).or_default();
+        let preds = self.assigned_under.entry(target.clone()).or_default();
         if preds.contains(&pred.negated()) {
-            self.must_assigned.insert(index);
-            self.assigned_under.remove(&index);
+            self.record_assigned(target);
             return;
         }
         if !preds.contains(&pred) {
@@ -975,33 +1020,55 @@ impl ConstFlowState {
             return;
         }
         let prev_self_must = self.must_assigned.clone();
-        self.must_assigned
-            .retain(|index| other.must_assigned.contains(index));
+        let mut merged_must = HashSet::default();
+        for target in &prev_self_must {
+            if Self::is_subsumed_in_must(&other.must_assigned, target) {
+                merged_must.insert(target.clone());
+            }
+        }
+        for target in &other.must_assigned {
+            if Self::is_subsumed_in_must(&prev_self_must, target) {
+                merged_must.insert(target.clone());
+            }
+        }
+        // Drop finer targets if the whole property is in `merged_must`.
+        let whole_indices: HashSet<usize> = merged_must
+            .iter()
+            .filter_map(|target| match target {
+                ConstWriteTarget::Whole(index) => Some(*index),
+                _ => None,
+            })
+            .collect();
+        merged_must.retain(|target| {
+            matches!(target, ConstWriteTarget::Whole(_))
+                || !whole_indices.contains(&target.property_index())
+        });
+        self.must_assigned = merged_must;
         self.active_preds
             .retain(|pred| other.active_preds.contains(pred));
         self.this_temps
             .retain(|name| other.this_temps.contains(name));
-        let keys: HashSet<usize> = self
+        let keys: HashSet<ConstWriteTarget> = self
             .assigned_under
             .keys()
             .chain(other.assigned_under.keys())
-            .copied()
-            .filter(|index| !self.must_assigned.contains(index))
+            .filter(|target| !Self::is_subsumed_in_must(&self.must_assigned, target))
+            .cloned()
             .collect();
         let mut merged_under = HashMap::default();
-        for index in keys {
+        for target in keys {
             let mut kept = Vec::new();
-            if prev_self_must.contains(&index) {
-                if let Some(other_preds) = other.assigned_under.get(&index) {
+            if Self::is_subsumed_in_must(&prev_self_must, &target) {
+                if let Some(other_preds) = other.assigned_under.get(&target) {
                     kept.extend(other_preds.iter().cloned());
                 }
-            } else if other.must_assigned.contains(&index) {
-                if let Some(self_preds) = self.assigned_under.get(&index) {
+            } else if Self::is_subsumed_in_must(&other.must_assigned, &target) {
+                if let Some(self_preds) = self.assigned_under.get(&target) {
                     kept.extend(self_preds.iter().cloned());
                 }
             } else if let (Some(self_preds), Some(other_preds)) = (
-                self.assigned_under.get(&index),
-                other.assigned_under.get(&index),
+                self.assigned_under.get(&target),
+                other.assigned_under.get(&target),
             ) {
                 for pred in self_preds {
                     if other_preds.contains(pred) && !kept.contains(pred) {
@@ -1010,7 +1077,7 @@ impl ConstFlowState {
                 }
             }
             if !kept.is_empty() {
-                merged_under.insert(index, kept);
+                merged_under.insert(target, kept);
             }
         }
         self.assigned_under = merged_under;
@@ -1025,17 +1092,17 @@ impl ConstFlowState {
             && let Some(pred) = pred
         {
             if then_state.active_preds.contains(pred) {
-                for &index in &then_state.must_assigned {
-                    if !merged.must_assigned.contains(&index) {
-                        merged.add_guarded(index, pred.clone());
+                for target in &then_state.must_assigned {
+                    if !Self::is_subsumed_in_must(&merged.must_assigned, target) {
+                        merged.add_guarded(target.clone(), pred.clone());
                     }
                 }
             }
             let negated = pred.negated();
             if else_state.active_preds.contains(&negated) {
-                for &index in &else_state.must_assigned {
-                    if !merged.must_assigned.contains(&index) {
-                        merged.add_guarded(index, negated.clone());
+                for target in &else_state.must_assigned {
+                    if !Self::is_subsumed_in_must(&merged.must_assigned, target) {
+                        merged.add_guarded(target.clone(), negated.clone());
                     }
                 }
             }
@@ -1269,20 +1336,94 @@ impl ConstChecker<'_> {
         )
     }
 
+    fn const_index(&self, mut expr: &Expr) -> Option<i128> {
+        loop {
+            match expr {
+                Expr::Resize { expr: inner, .. } => expr = inner,
+                Expr::Call {
+                    callee: Callee::Object(op),
+                    args,
+                    ..
+                } if matches!(
+                    op.as_ref(),
+                    system_functions::ObjectOp::Container {
+                        op: system_functions::ContainerOp::Position { .. },
+                        ..
+                    }
+                ) =>
+                {
+                    expr = args.first()?.as_ref()?;
+                }
+                _ => return self.const_int(expr, None),
+            }
+        }
+    }
+
+    fn container_root<'a>(
+        &self,
+        mut expr: &'a Expr,
+        set_index: Option<&'a Expr>,
+    ) -> Option<(
+        &'a system_functions::ObjectField,
+        Option<&'a Expr>,
+        Option<Vec<i128>>,
+    )> {
+        let mut indices = set_index.map(|idx| self.const_index(idx).map(|value| vec![value]));
+        loop {
+            let Expr::Call {
+                callee: Callee::Object(op),
+                args,
+                ..
+            } = expr
+            else {
+                return None;
+            };
+            match op.as_ref() {
+                system_functions::ObjectOp::Load(field) => {
+                    let const_indices = indices.flatten().map(|mut values| {
+                        values.reverse();
+                        values
+                    });
+                    return Some((field, args.first().and_then(Option::as_ref), const_indices));
+                }
+                system_functions::ObjectOp::Container {
+                    op: system_functions::ContainerOp::Get,
+                    ..
+                } => {
+                    if let Some(Some(values)) = &mut indices {
+                        if let Some(value) = args
+                            .get(1)
+                            .and_then(Option::as_ref)
+                            .and_then(|idx| self.const_index(idx))
+                        {
+                            values.push(value);
+                        } else {
+                            indices = Some(None);
+                        }
+                    }
+                    expr = args.first()?.as_ref()?;
+                }
+                _ => return None,
+            }
+        }
+    }
+
     fn record_write(
         &self,
         field: &system_functions::ObjectField,
         receiver: Option<&Expr>,
+        target: impl FnOnce(usize) -> ConstWriteTarget,
         state: &mut ConstFlowState,
     ) -> Converted<()> {
         if let Some(&(property, index)) = self.const_fields.get(field) {
-            if !self.is_this(receiver, state) || state.is_definitely_assigned(index) {
+            let target = target(index);
+            if !self.is_this(receiver, state) || state.has_definite_conflict(&target) {
                 return Err(AnalyzerError::ConstPropertyAssignment {
                     owner: property.owner.clone(),
                     name: property.name.clone(),
                 });
             }
-            state.record_assigned(index);
+            state.record_assigned(target);
         }
         Ok(())
     }
@@ -1548,9 +1689,9 @@ impl ConstChecker<'_> {
                     && !back.must_assigned.is_subset(&state.must_assigned)
                 {
                     let mut second_start = back.clone();
-                    second_start
-                        .must_assigned
-                        .extend(state.must_assigned.iter().copied());
+                    for target in &state.must_assigned {
+                        second_start.record_assigned(target.clone());
+                    }
                     back = self.check_loop_iteration(
                         kind,
                         condition.as_ref(),
@@ -1585,31 +1726,40 @@ impl ConstChecker<'_> {
             }
             Stmt::Fork { branches, .. } => {
                 let base = state.clone();
-                let mut newly_assigned = HashSet::default();
+                let mut newly_assigned: Vec<ConstWriteTarget> = Vec::new();
                 let mut kept_temps = state.this_temps.clone();
                 for branch in branches {
                     let mut branch_state = base.clone();
                     branch_state.reachable = true;
                     self.check_stmts(branch, &mut branch_state, exits)?;
-                    for &index in &branch_state.must_assigned {
-                        if !base.must_assigned.contains(&index) && !newly_assigned.insert(index) {
-                            let property = self
-                                .const_fields
-                                .values()
-                                .find(|&&(_, i)| i == index)
-                                .expect("const property index")
-                                .0;
-                            return Err(AnalyzerError::ConstPropertyAssignment {
-                                owner: property.owner.clone(),
-                                name: property.name.clone(),
-                            });
+                    let mut branch_new = Vec::new();
+                    for target in &branch_state.must_assigned {
+                        if !ConstFlowState::is_subsumed_in_must(&base.must_assigned, target) {
+                            if newly_assigned
+                                .iter()
+                                .any(|existing| existing.conflicts_with(target))
+                            {
+                                let index = target.property_index();
+                                let property = self
+                                    .const_fields
+                                    .values()
+                                    .find(|&&(_, i)| i == index)
+                                    .expect("const property index")
+                                    .0;
+                                return Err(AnalyzerError::ConstPropertyAssignment {
+                                    owner: property.owner.clone(),
+                                    name: property.name.clone(),
+                                });
+                            }
+                            branch_new.push(target.clone());
                         }
                     }
+                    newly_assigned.extend(branch_new);
                     kept_temps.retain(|name| branch_state.this_temps.contains(name));
                 }
                 state.invalidate_all_preds();
-                for index in newly_assigned {
-                    state.record_assigned(index);
+                for target in newly_assigned {
+                    state.record_assigned(target);
                 }
                 state.this_temps = kept_temps;
             }
@@ -1737,20 +1887,29 @@ impl ConstChecker<'_> {
                 match callee {
                     Callee::Object(op) => match op.as_ref() {
                         system_functions::ObjectOp::Store(field) => {
-                            self.record_write(field, args.first().and_then(Option::as_ref), state)?;
+                            self.record_write(
+                                field,
+                                args.first().and_then(Option::as_ref),
+                                ConstWriteTarget::Whole,
+                                state,
+                            )?;
                             state.invalidate_object_state();
                         }
                         system_functions::ObjectOp::Container { op, .. } if op.mutates() => {
-                            if let Some(Some(Expr::Call {
-                                callee: Callee::Object(load_op),
-                                args: load_args,
-                                ..
-                            })) = args.first()
-                                && let system_functions::ObjectOp::Load(field) = load_op.as_ref()
+                            let set_index = (*op == system_functions::ContainerOp::Set)
+                                .then(|| args.get(1).and_then(Option::as_ref))
+                                .flatten();
+                            if let Some(container) = args.first().and_then(Option::as_ref)
+                                && let Some((field, receiver, const_indices)) =
+                                    self.container_root(container, set_index)
                             {
                                 self.record_write(
                                     field,
-                                    load_args.first().and_then(Option::as_ref),
+                                    receiver,
+                                    |index| match const_indices {
+                                        Some(indices) => ConstWriteTarget::Element(index, indices),
+                                        None => ConstWriteTarget::Partial(index),
+                                    },
                                     state,
                                 )?;
                             }
@@ -2201,6 +2360,7 @@ module Top;
     localparam int TWO = 2;
     class C;
         const int k;
+        const int m[2];
         function new(bit flag = 0, bit flag2 = 0, C other = null);
             {body}
         endfunction
@@ -2232,6 +2392,9 @@ endmodule
             "if (flag) k = 1; if (flag2) k = 2;",
             "if (flag) k = 1; flag = 0; if (flag) k = 2;",
             "for (int i = 0; i < 2; i++) if (i == 0) k = 7;",
+            "m[0] = 4; m[1] = 3;",
+            "for (int i = 0; i < 2; i++) m[i] = i;",
+            "if (flag) m[0] = 1; if (!flag) m[0] = 2; m[1] = 3;",
         ] {
             analyze_ctor(body).unwrap_or_else(|err| panic!("expected ok for `{body}`: {err}"));
         }
@@ -2252,6 +2415,12 @@ endmodule
             "if (flag) k = 1; if (!flag) k = 2; k = 3;",
             "if (flag) k = 1; else k = 2; k = 3;",
             "k = 1; if (flag) k = 2;",
+            "m[0] = 4; m[0] = 5;",
+            "m = '{1, 2}; m[0] = 4;",
+            "m[0] = 4; m = '{1, 2};",
+            "other.m[0] = 4;",
+            "if (flag) m[0] = 1; else m = '{1, 2}; m[0] = 3;",
+            "repeat (2) m[0] = 4;",
         ] {
             assert!(
                 matches!(
