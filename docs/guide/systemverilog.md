@@ -105,10 +105,10 @@ functions or shared libraries with `dpi_function` or `dpi_library`; these
 are `unsafe` APIs because the C signatures must match the SV imports. The
 `celox run` command links shared libraries with `--dpi-lib PATH` and compiles C
 and C++ sources on POSIX hosts with `--dpi-source FILE`. See
-[DPI-C imports](./systemverilog-reference#dpi-c-imports) for the supported
+[DPI-C imports](./systemverilog-dpi#signatures) for the supported
 types, call sites and callbacks into SV.
 
-## Read covergroup coverage and databases
+## Read covergroup coverage and databases {#coverage}
 
 `Simulation::coverage()` and `Simulator::coverage()` return the coverage of
 the design's covergroups, and both TypeScript `Simulation` and `Simulator`
@@ -133,9 +133,18 @@ celox coverage report merged.ccdb --details --min-coverage 90
 celox coverage diff run1.ccdb merged.ccdb
 ```
 
-See [Coverage](./systemverilog-reference#coverage) for what the report and
-database contain and the [CLI guide](./cocotb#run-an-hdl-testbench-directly)
-for the options.
+In Rust, `coverage_database()` returns a `CoverageDatabase`. Use
+`save_coverage_db` and `load_coverage_db` for files and `merge`,
+`diff` and `to_report` to work with saved results.
+
+Reports number instances from zero in construction order within each
+type and keep results after the last reference is gone. A cross lists
+up to `option.cross_num_print_missing` unhit automatic bins. The count
+it leaves out is `omittedBins` in JSON and `omitted_bins` in Rust.
+
+See [TypeScript examples](./writing-tests#coverage),
+[CLI options](./cocotb#run-an-hdl-testbench-directly) and
+[Celox limits](./systemverilog-reference#coverage).
 
 ## Find a specific behavior {#semantics-worth-knowing}
 
