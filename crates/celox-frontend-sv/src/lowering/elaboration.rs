@@ -1125,19 +1125,6 @@ fn check_unpacked_port_connection(
     ))
 }
 
-fn unpacked_range_size(range: &sv::ir::UnpackedRange) -> Option<usize> {
-    let (left, right) = range.resolved_bounds()?;
-    usize::try_from(left.abs_diff(right)).ok()?.checked_add(1)
-}
-
-fn integral_four_state(ty: &sv::ir::Type) -> Option<bool> {
-    match ty.kind() {
-        sv::ir::TypeKind::Bit => Some(false),
-        sv::ir::TypeKind::Logic | sv::ir::TypeKind::Reg | sv::ir::TypeKind::Implicit => Some(true),
-        _ => None,
-    }
-}
-
 /// Validates IEEE 1800-2023 §23.3.2.3–23.3.2.4 type equivalence for implicit
 /// named (`.name`) and wildcard (`.*`) port connections.
 pub(super) fn check_implicit_port_connections(
@@ -1202,55 +1189,29 @@ pub(super) fn check_implicit_port_connections(
             continue;
         }
         // IEEE 1800-2023 §23.3.2.3 sole exception: dissimilar net types of the
-        // same bit width.
+        // same bit width (including per-element width across an instance array).
         if actual_is_net
             && formal_port.is_net()
             && actual_net_kind != formal_port.net_kind()
             && actual_ty.unpacked_ranges().is_empty()
             && formal_ty.unpacked_ranges().is_empty()
             && actual_ty.resolved_width().is_some()
-            && actual_ty.resolved_width() == formal_ty.resolved_width()
+            && (actual_ty.resolved_width() == formal_ty.resolved_width()
+                || array_count.is_some_and(|count| {
+                    formal_ty
+                        .resolved_width()
+                        .and_then(|w| w.checked_mul(count))
+                        == actual_ty.resolved_width()
+                }))
         {
             continue;
         }
-        // For an instance array, a distributed unpacked array or packed vector
+        // For an instance array, a distributed unpacked array or packed array/vector
         // matches element-by-element across the array elements (23.3.3.5).
-        if let Some(count) = array_count {
-            let same_scalar_kind = actual_ty.is_signed() == formal_ty.is_signed()
-                && actual_ty.class() == formal_ty.class()
-                && actual_ty.is_chandle() == formal_ty.is_chandle()
-                && actual_ty.tagged_identity() == formal_ty.tagged_identity()
-                && (actual_ty.kind() == formal_ty.kind()
-                    || integral_four_state(actual_ty).is_some()
-                        && integral_four_state(actual_ty) == integral_four_state(formal_ty));
-            if same_scalar_kind {
-                let actual_dims = actual_ty.unpacked_ranges();
-                let formal_dims = formal_ty.unpacked_ranges();
-                let distributed_unpacked = actual_dims.len() == formal_dims.len() + 1
-                    && unpacked_range_size(&actual_dims[0]) == Some(count)
-                    && actual_dims[1..].iter().zip(formal_dims).all(|(a, b)| {
-                        unpacked_range_size(a).is_some()
-                            && unpacked_range_size(a) == unpacked_range_size(b)
-                    })
-                    && match (actual_ty.resolved_width(), formal_ty.resolved_width()) {
-                        (Some(actual_width), Some(formal_width)) => {
-                            formal_width.checked_mul(count) == Some(actual_width)
-                        }
-                        (None, None) => true,
-                        _ => false,
-                    };
-                let distributed_packed = actual_dims.is_empty()
-                    && formal_dims.is_empty()
-                    && integral_four_state(actual_ty).is_some()
-                    && actual_ty.resolved_width().is_some()
-                    && formal_ty
-                        .resolved_width()
-                        .and_then(|w| w.checked_mul(count))
-                        == actual_ty.resolved_width();
-                if distributed_unpacked || distributed_packed {
-                    continue;
-                }
-            }
+        if let Some(count) = array_count
+            && design.check_implicit_array_port_type_equivalent(actual_ty, formal_ty, count)
+        {
+            continue;
         }
         return Err(ParserError::illegal_context(
             "systemverilog implicit port connection",

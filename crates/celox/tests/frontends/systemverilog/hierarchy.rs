@@ -1180,3 +1180,113 @@ fn implicit_port_connection_preserves_net_type_identity_for_dissimilar_exception
         );
     }
 }
+
+/// IEEE 1800-2023 §7.4.1 and §23.3.3.5: a packed array of a signed typedef
+/// (`S1 [1:0] b`) is unsigned as a whole, while its distributed elements are
+/// signed (`S1`). Implicit `.name` / `.*` connections across an instance array
+/// must compare the distributed element type rather than the whole array's
+/// signing.
+#[test]
+fn implicit_port_connection_distributes_signed_typedef_packed_arrays() {
+    let accepted = r#"
+        package pkg;
+            typedef logic signed [7:0] S;
+            typedef logic signed S1;
+            typedef enum logic { E0 = 1'b0, E1 = 1'b1 } E1;
+        endpackage
+        module SignedChild(input pkg::S p, output logic [7:0] y);
+            assign y = p;
+        endmodule
+        module BitSignedChild(input pkg::S1 b, output logic y);
+            assign y = b;
+        endmodule
+        module EnumChild(input pkg::E1 e, output logic y);
+            assign y = e;
+        endmodule
+        module FlatChild(input logic [7:0] flat, output logic [7:0] y);
+            assign y = flat;
+        endmodule
+        module Top(
+            output logic [1:0] yb,
+            output logic [1:0] ye,
+            output logic [15:0] yf,
+            output logic [15:0] yu
+        );
+            pkg::S1 [1:0] b;
+            pkg::E1 [1:0] e;
+            logic [15:0] flat;
+            pkg::S p[2];
+            assign b = 2'b10;
+            assign e = {pkg::E1, pkg::E0};
+            assign flat = 16'hbeef;
+            assign p[0] = 8'sd11;
+            assign p[1] = -8'sd3;
+            BitSignedChild u_b[1:0](.*, .y(yb));
+            EnumChild u_e[1:0](.e, .y(ye));
+            FlatChild u_f[1:0](.flat, .y(yf));
+            SignedChild u_u[1:0](.p, .y(yu));
+        endmodule
+    "#;
+    let mut sim = Simulator::from_sv_sources(
+        vec![(accepted, Path::new("distributed_signed_typedef.sv"))],
+        "Top",
+    )
+    .build_cranelift()
+    .expect("distributed signed typedef/enum/flat/unpacked implicit array ports should succeed");
+    assert_eq!(sim.get(sim.signal("yb")), 0b10u8.into());
+    assert_eq!(sim.get(sim.signal("ye")), 0b10u8.into());
+    assert_eq!(sim.get(sim.signal("yf")), 0xbeefu16.into());
+    assert_eq!(sim.get(sim.signal("yu")), 0x0bfdu16.into());
+
+    for (label, parent_decl, child_port) in [
+        (
+            "signed typedef packed array to unsigned formal",
+            "pkg::S1 [1:0] p;",
+            "input logic p",
+        ),
+        (
+            "unsigned packed array to signed formal",
+            "logic [1:0] p;",
+            "input logic signed p",
+        ),
+        (
+            "whole-signed packed vector has unsigned bit-select elements",
+            "logic signed [1:0] p;",
+            "input logic signed p",
+        ),
+        (
+            "packed enum array to non-enum formal",
+            "pkg::E1 [1:0] p;",
+            "input logic p",
+        ),
+        (
+            "unpacked signed typedef array to unsigned formal",
+            "pkg::S p[2];",
+            "input logic [7:0] p",
+        ),
+    ] {
+        let source = format!(
+            "package pkg;
+                 typedef logic signed [7:0] S;
+                 typedef logic signed S1;
+                 typedef enum logic {{ E0 = 1'b0, E1 = 1'b1 }} E1;
+             endpackage
+             module Child({child_port}, output logic y); assign y = 1'b0; endmodule
+             module Top(output logic [1:0] y);
+                 {parent_decl}
+                 Child u[1:0](.p, .y(y));
+             endmodule"
+        );
+        let error = Simulator::from_sv_sources(
+            vec![(source.as_str(), Path::new("reject_distributed.sv"))],
+            "Top",
+        )
+        .build_cranelift()
+        .expect_err(&format!("{label} must be rejected"))
+        .to_string();
+        assert!(
+            error.contains("equivalent data types"),
+            "{label}: unexpected error: {error}"
+        );
+    }
+}

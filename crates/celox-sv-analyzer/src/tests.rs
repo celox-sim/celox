@@ -11165,4 +11165,95 @@ endmodule
         .expect("unrelated function typedef must not shadow module typedef in let pattern");
 }
 
+#[test]
+fn implicit_array_port_type_equivalence_checks_distributed_element_signing() {
+    let source = r#"
+package pkg;
+    typedef logic signed [7:0] S;
+    typedef logic signed S1;
+    typedef enum logic [3:0] { E0 = 4'd3, E1 = 4'd9 } E;
+endpackage
+module Top(
+    input pkg::S f_s,
+    input pkg::S [1:0] f_s2,
+    input pkg::S1 f_s1,
+    input pkg::E f_e,
+    input logic [7:0] f_u8,
+    input logic signed [7:0] f_s8,
+    input logic [3:0] f_u4
+);
+    pkg::S [1:0] p_s;
+    pkg::S [1:0][1:0] p_s2d;
+    pkg::S1 [1:0] p_s1;
+    pkg::E [1:0] p_e;
+    logic [1:0][7:0] p_u;
+    logic signed [1:0][7:0] p_ws;
+    logic [15:0] p_flat;
+    pkg::S u_s[2];
+endmodule
+"#;
+    let path = Path::new("distributed_types.sv");
+    let packages = crate::analyze_packages(&[(source, path)]).unwrap();
+    let mut design = packages.design();
+    let ir = crate::analyze_source_module_with_packages(
+        source,
+        path,
+        "Top",
+        &HashMap::default(),
+        &packages,
+        &mut design,
+    )
+    .unwrap();
+    let analyzed = &ir.modules()[0];
+    let port_ty = |name: &str| {
+        analyzed
+            .ports()
+            .iter()
+            .find(|p| p.name() == name)
+            .unwrap()
+            .r#type()
+    };
+    let sig_ty = |name: &str| {
+        analyzed
+            .signals()
+            .iter()
+            .find(|s| s.name() == name)
+            .unwrap()
+            .r#type()
+    };
+
+    // S [1:0] is unsigned as a whole, but its distributed elements are signed S.
+    assert!(design.check_implicit_array_port_type_equivalent(sig_ty("p_s"), port_ty("f_s"), 2));
+    assert!(design.check_implicit_array_port_type_equivalent(sig_ty("p_s"), port_ty("f_s8"), 2));
+    assert!(!design.check_implicit_array_port_type_equivalent(sig_ty("p_s"), port_ty("f_u8"), 2));
+
+    // Multi-dimensional S [1:0][1:0]: distributing across 4 gives signed S; across 2 gives unsigned S [1:0].
+    assert!(design.check_implicit_array_port_type_equivalent(sig_ty("p_s2d"), port_ty("f_s"), 4));
+    assert!(!design.check_implicit_array_port_type_equivalent(sig_ty("p_s2d"), port_ty("f_u8"), 4));
+    assert!(design.check_implicit_array_port_type_equivalent(sig_ty("p_s2d"), port_ty("f_s2"), 2));
+
+    // 1-bit signed typedef packed array.
+    assert!(design.check_implicit_array_port_type_equivalent(sig_ty("p_s1"), port_ty("f_s1"), 2));
+
+    // Packed enum array distributes to its enum type, not to plain logic.
+    assert!(design.check_implicit_array_port_type_equivalent(sig_ty("p_e"), port_ty("f_e"), 2));
+    assert!(!design.check_implicit_array_port_type_equivalent(sig_ty("p_e"), port_ty("f_u4"), 2));
+
+    // Whole-signed packed array `logic signed [1:0][7:0]` has unsigned elements (IEEE 1800-2023 7.4.1).
+    assert!(design.check_implicit_array_port_type_equivalent(sig_ty("p_ws"), port_ty("f_u8"), 2));
+    assert!(!design.check_implicit_array_port_type_equivalent(sig_ty("p_ws"), port_ty("f_s8"), 2));
+
+    // Plain unsigned packed array / flat vector / unpacked array of signed typedef.
+    assert!(design.check_implicit_array_port_type_equivalent(sig_ty("p_u"), port_ty("f_u8"), 2));
+    assert!(!design.check_implicit_array_port_type_equivalent(sig_ty("p_u"), port_ty("f_s8"), 2));
+    assert!(design.check_implicit_array_port_type_equivalent(sig_ty("p_flat"), port_ty("f_u8"), 2));
+    assert!(!design.check_implicit_array_port_type_equivalent(
+        sig_ty("p_flat"),
+        port_ty("f_s8"),
+        2
+    ));
+    assert!(design.check_implicit_array_port_type_equivalent(sig_ty("u_s"), port_ty("f_s"), 2));
+    assert!(!design.check_implicit_array_port_type_equivalent(sig_ty("u_s"), port_ty("f_u8"), 2));
+}
+
 mod constant_expressions;
