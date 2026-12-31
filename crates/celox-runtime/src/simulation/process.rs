@@ -476,22 +476,15 @@ impl<B: SimBackend> SimulationState<B> {
                 Some(ProcessStatus::Done) => {
                     self.end_activation(process);
                     executor.finish_deferred_assertion_process(process);
-                    if self.model.processes[process].program.is_some() {
-                        self.program_kernel_ended(executor.backend())?;
+                    if let Some(program) = self.model.processes[process].program {
+                        self.finish_program_if_ended(executor, current_time, program)?;
                     }
                 }
                 Some(ProcessStatus::Exit) => {
-                    self.exit_program(executor.backend_mut(), process)?;
-                    // `$exit` kills the program's processes (IEEE 1800-2023
-                    // 24.7): as for kill() and a disable (9.7, 16.4.4), the
-                    // reports still pending in their queues are flushed. One
-                    // that already finished keeps the reports it left.
-                    let program = self.model.processes[process].program;
-                    for (index, candidate) in self.model.processes.iter().enumerate() {
-                        if candidate.program == program {
-                            executor.disable_process(index, current_time)?;
-                        }
-                    }
+                    let program = self.model.processes[process]
+                        .program
+                        .ok_or(SimulatorErrorCode::InternalError)?;
+                    self.exit_program_instance(executor, current_time, program)?;
                     self.program_kernel_ended(executor.backend())?;
                 }
                 Some(ProcessStatus::Finish) => return Err(Halt::Finish),
@@ -1082,12 +1075,36 @@ impl<B: SimBackend> SimulationState<B> {
         !continuations.is_empty()
     }
 
-    /// `$exit` of program kernel `process` (IEEE 1800-2023 24.7): every
-    /// kernel of its program instance ends, as if it had run to its end.
-    fn exit_program(&mut self, backend: &mut B, process: usize) -> Result<(), Halt> {
-        let program = self.model.processes[process]
-            .program
-            .ok_or(SimulatorErrorCode::InternalError)?;
+    /// `$exit` of program instance `program` (IEEE 1800-2023 24.7): every
+    /// kernel and descendant of that program instance ends, as if it had run
+    /// to its end, and any pending deferred assertions or host calls of
+    /// still-active processes in that instance are flushed.
+    fn exit_program_instance<E>(
+        &mut self,
+        executor: &mut E,
+        current_time: u64,
+        program: SignalSlot,
+    ) -> Result<(), Halt>
+    where
+        E: SimulationExecutor<Backend = B>,
+    {
+        self.exit_program(executor.backend_mut(), program);
+        // `$exit` kills the program's processes (IEEE 1800-2023 24.7): as for
+        // kill() and a disable (9.7, 16.4.4), the reports still pending in
+        // their queues are flushed. One that already finished keeps the
+        // reports it left.
+        for (index, candidate) in self.model.processes.iter().enumerate() {
+            if candidate.program == Some(program) {
+                executor.disable_process(index, current_time)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `$exit` state transition for program instance `program` (IEEE 1800-2023
+    /// 24.7): every kernel of its program instance ends, as if it had run to
+    /// its end.
+    fn exit_program(&mut self, backend: &mut B, program: SignalSlot) {
         let mut ended = Vec::new();
         let mut exited = Vec::new();
         for index in 0..self.model.processes.len() {
@@ -1130,23 +1147,73 @@ impl<B: SimBackend> SimulationState<B> {
         for index in ended {
             self.process_changed(index);
         }
-        Ok(())
+    }
+
+    fn program_initial_done(&self, backend: &B, process: usize) -> bool {
+        let done = ProcessStatus::Done.code();
+        self.process_state
+            .activations
+            .get(process)
+            .filter(|_| self.model.processes[process].frame.is_some())
+            .map_or_else(
+                || backend.get_as::<u8>(self.model.processes[process].status) == done,
+                |activation| !activation.live,
+            )
+    }
+
+    fn program_initials_done(&self, backend: &B, program: SignalSlot) -> bool {
+        self.model
+            .program_processes
+            .iter()
+            .copied()
+            .filter(|&process| self.model.processes[process].program == Some(program))
+            .all(|process| self.program_initial_done(backend, process))
+    }
+
+    /// A program process ended. Once every `initial` procedure of its program
+    /// instance has ended, that instance implicitly executes `$exit`
+    /// (IEEE 1800-2023 24.3, 24.7), terminating its descendant threads even
+    /// while other program instances remain active. Once every program has
+    /// ended, the simulation ends with an implicit `$finish`.
+    pub(super) fn finish_program_if_ended<E>(
+        &mut self,
+        executor: &mut E,
+        current_time: u64,
+        program: SignalSlot,
+    ) -> Result<(), Halt>
+    where
+        E: SimulationExecutor<Backend = B>,
+    {
+        self.finish_programs_if_ended(executor, current_time, &[program])
+    }
+
+    /// Check each affected program instance for implicit `$exit` before
+    /// checking whether all programs in the simulation have ended.
+    pub(super) fn finish_programs_if_ended<E>(
+        &mut self,
+        executor: &mut E,
+        current_time: u64,
+        programs: &[SignalSlot],
+    ) -> Result<(), Halt>
+    where
+        E: SimulationExecutor<Backend = B>,
+    {
+        for &program in programs {
+            if self.program_initials_done(executor.backend(), program) {
+                self.exit_program_instance(executor, current_time, program)?;
+            }
+        }
+        self.program_kernel_ended(executor.backend())
     }
 
     /// A program kernel ended. Once every program kernel has, the simulation
     /// ends with an implicit `$finish` (IEEE 1800-2023 24.3).
-    pub(super) fn program_kernel_ended(&self, backend: &B) -> Result<(), Halt> {
-        let done = ProcessStatus::Done.code();
-        let all_done = self.model.program_processes.iter().all(|&process| {
-            self.process_state
-                .activations
-                .get(process)
-                .filter(|_| self.model.processes[process].frame.is_some())
-                .map_or_else(
-                    || backend.get_as::<u8>(self.model.processes[process].status) == done,
-                    |activation| !activation.live,
-                )
-        });
+    fn program_kernel_ended(&self, backend: &B) -> Result<(), Halt> {
+        let all_done = self
+            .model
+            .program_processes
+            .iter()
+            .all(|&process| self.program_initial_done(backend, process));
         if all_done { Err(Halt::Finish) } else { Ok(()) }
     }
 
