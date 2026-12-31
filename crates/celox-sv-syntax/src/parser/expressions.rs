@@ -279,19 +279,33 @@ impl Parser<'_> {
     }
 
     pub(super) fn variable_lvalue(&self, root: ExprId) -> bool {
-        let mut pending = vec![root];
-        while let Some(id) = pending.pop() {
+        let mut pending = vec![(root, false)];
+        while let Some((id, in_scope)) = pending.pop() {
             match &self.expressions[id.0].kind {
                 ExprKind::Name(_) => {}
-                ExprKind::Member { expression, .. }
-                | ExprKind::Select { expression, .. }
-                | ExprKind::StreamSelect { expression, .. } => pending.push(*expression),
-                ExprKind::Concatenation(parts) if !parts.is_empty() => pending.extend(parts),
-                ExprKind::Streaming { expressions, .. } if !expressions.is_empty() => {
-                    pending.extend(expressions)
+                ExprKind::Member {
+                    expression,
+                    separator,
+                    ..
+                } if !in_scope || separator == "::" => {
+                    pending.push((*expression, in_scope || separator == "::"));
                 }
-                ExprKind::Pattern { items, .. } if !items.is_empty() => {
-                    pending.extend(items.iter().map(|item| item.value))
+                ExprKind::Parameterized { expression, .. } if in_scope => {
+                    pending.push((*expression, true));
+                }
+                ExprKind::Select { expression, .. } | ExprKind::StreamSelect { expression, .. }
+                    if !in_scope =>
+                {
+                    pending.push((*expression, false));
+                }
+                ExprKind::Concatenation(parts) if !in_scope && !parts.is_empty() => {
+                    pending.extend(parts.iter().map(|&part| (part, false)));
+                }
+                ExprKind::Streaming { expressions, .. } if !in_scope && !expressions.is_empty() => {
+                    pending.extend(expressions.iter().map(|&expr| (expr, false)));
+                }
+                ExprKind::Pattern { items, .. } if !in_scope && !items.is_empty() => {
+                    pending.extend(items.iter().map(|item| (item.value, false)));
                 }
                 _ => return false,
             }

@@ -716,9 +716,9 @@ struct Parser<'a> {
     class_stack: Vec<ClassDeclaration>,
     classes: Vec<ClassDeclaration>,
     /// The scope each finished class in `classes` was declared in, by
-    /// index: its package, if any, then its outer classes, for completing
+    /// index: its enclosing units and outer classes, for completing
     /// scoped external constraints (18.5.1).
-    class_scopes: Vec<Vec<String>>,
+    class_scopes: Vec<constraints::ClassScope>,
     /// The net type of implicit nets (IEEE 1800-2023 22.8), `None` after
     /// `default_nettype none`.
     default_nettype: Option<String>,

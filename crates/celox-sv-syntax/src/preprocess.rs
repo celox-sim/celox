@@ -1084,39 +1084,50 @@ impl Preprocessor {
         include_depth: usize,
     ) -> Result<(Vec<Token>, bool), Error> {
         let mut result: Vec<Token> = Vec::new();
-        let mut at = 0;
+        let mut remaining = VecDeque::from(tokens);
         let mut quoted = false;
         let mut open_comment = false;
-        while at < tokens.len() {
-            if tokens[at].text != "``" {
-                if matches!(tokens[at].text.as_str(), "`\"" | "`\"\"\"") {
+        while let Some(token) = remaining.pop_front() {
+            if token.text != "``" {
+                if matches!(token.text.as_str(), "`\"" | "`\"\"\"") {
                     quoted = !quoted;
                 }
-                result.push(tokens[at].clone());
-                at += 1;
+                result.push(token);
                 continue;
             }
             // `` only removes the delimiter, not surrounding authored spaces.
             if result.last().is_some_and(|token| !token.is_trivia())
-                && tokens
-                    .get(at + 1)
+                && remaining
+                    .front()
                     .is_some_and(|token| !token.is_trivia() && token.text != "``")
             {
                 // `` delimits lexical tokens (22.5.1), so a usage of a
-                // defined macro that ends at the operator is a token of its
-                // own: its replacement, not its name, is what gets joined
-                // (`` `PREFIX``_name ``). A name no macro has stays part of
-                // the name being built (`` `NAME_``suffix ``).
-                if !quoted && self.ends_with_macro_usage(&result) {
-                    let name = result.pop().unwrap();
-                    let tick = result.pop().unwrap();
-                    result.extend(self.process(vec![tick, name], include_depth, false)?.tokens);
+                // defined macro on either side of the operator is expanded
+                // before joining (`` `PREFIX``_name ``, `` foo```SUFFIX ``,
+                // `` `ID(foo)``_bar ``). An undefined name on the left stays
+                // part of the macro name being built (`` `NAME_``suffix ``).
+                if let Some(start) = self.lhs_macro_start(&result)
+                    && (!quoted || !result[start..].iter().any(is_macro_quote_operator))
+                {
+                    let usage: Vec<Token> = result.drain(start..).collect();
+                    result.extend(self.process(usage, include_depth, false)?.tokens);
+                    remaining.push_front(token);
+                    continue;
+                }
+                if let Some(len) = self.rhs_macro_len(&remaining)
+                    && (!quoted || !remaining.iter().take(len).any(is_macro_quote_operator))
+                {
+                    let usage: Vec<Token> = remaining.drain(..len).collect();
+                    let expanded = self.process(usage, include_depth, false)?.tokens;
+                    for expanded_token in expanded.into_iter().rev() {
+                        remaining.push_front(expanded_token);
+                    }
+                    remaining.push_front(token);
                     continue;
                 }
                 let left = result.pop().unwrap();
-                let right = &tokens[at + 1];
+                let right = remaining.pop_front().unwrap();
                 let mut text = format!("{}{}", left.text, right.text);
-                let mut next = at + 2;
                 if !quoted && left.text == "/" && right.text.starts_with('/') {
                     // The operator may also build the delimiter of a
                     // one-line comment (`` /``/ text ``), which runs to the
@@ -1124,13 +1135,13 @@ impl Preprocessor {
                     // of a continued definition, or else past the
                     // replacement.
                     loop {
-                        match tokens.get(next) {
-                            Some(token) if token.kind == TokenKind::Newline => break,
-                            Some(token) => {
-                                if token.text != "``" {
-                                    text.push_str(&token.text);
+                        match remaining.front() {
+                            Some(next_token) if next_token.kind == TokenKind::Newline => break,
+                            Some(_) => {
+                                let next_token = remaining.pop_front().unwrap();
+                                if next_token.text != "``" {
+                                    text.push_str(&next_token.text);
                                 }
-                                next += 1;
                             }
                             None => {
                                 open_comment = true;
@@ -1142,16 +1153,15 @@ impl Preprocessor {
                     // Or the delimiters of a block comment
                     // (`` /``* text *``/ ``), which runs to its end.
                     while !text[2..].contains("*/") {
-                        let Some(token) = tokens.get(next) else {
+                        let Some(next_token) = remaining.pop_front() else {
                             return Err(self.error(
-                                tokens[at].origin,
+                                token.origin,
                                 "invalid token paste: unterminated block comment",
                             ));
                         };
-                        if token.text != "``" {
-                            text.push_str(&token.text);
+                        if next_token.text != "``" {
+                            text.push_str(&next_token.text);
                         }
-                        next += 1;
                     }
                 }
                 let mut temporary = SourceMap::default();
@@ -1163,7 +1173,7 @@ impl Preprocessor {
                 }
                 .map_err(|error| {
                     self.error(
-                        tokens[at].origin,
+                        token.origin,
                         format!("invalid token paste: {}", error.message),
                     )
                 })?;
@@ -1174,7 +1184,7 @@ impl Preprocessor {
                     let anchor = if pasted.origin.spelling.start < left.text.len() {
                         &left
                     } else {
-                        right
+                        &right
                     };
                     pasted.origin = anchor.origin;
                     pasted.contributors = vec![left.origin, right.origin];
@@ -1185,31 +1195,144 @@ impl Preprocessor {
                     pasted.disabled_macros.append(&right.disabled_macros);
                     result.push(pasted);
                 }
-                at = next;
-            } else {
-                at += 1;
             }
         }
         Ok((result, open_comment))
     }
 
-    /// Whether the tokens end with the usage of a defined macro without
-    /// arguments that may still be expanded.
-    fn ends_with_macro_usage(&self, tokens: &[Token]) -> bool {
-        let [.., tick, name] = tokens else {
-            return false;
-        };
-        tick.text == "`"
-            && name.identifier().is_some_and(|identifier| {
-                !name
+    /// Whether `name` is a defined macro that takes an argument list, directly
+    /// or through an object-like alias chain.
+    fn is_function_like_macro<'a>(&'a self, mut name: &'a str) -> bool {
+        let mut depth = 0;
+        while let Some(definition) = self.defines.get(name) {
+            if definition.formals.is_some() {
+                return true;
+            }
+            let items = significant(&definition.body);
+            if let &[tick, target] = items.as_slice()
+                && tick.text == "`"
+                && let Some(next) = target.identifier()
+                && depth < MAX_DEPTH
+            {
+                name = next;
+                depth += 1;
+            } else {
+                return false;
+            }
+        }
+        false
+    }
+
+    /// Whether `` `name `` is an active object-like or predefined macro that
+    /// may be expanded without an argument list.
+    fn is_expandable_object_macro(&self, tick: &Token, name: &Token) -> bool {
+        name.identifier().is_some_and(|identifier| {
+            matches!(identifier, "__FILE__" | "__LINE__")
+                || (!tick
                     .disabled_macros
                     .iter()
                     .any(|disabled| disabled == identifier)
+                    && !name
+                        .disabled_macros
+                        .iter()
+                        .any(|disabled| disabled == identifier)
                     && self
                         .defines
                         .get(identifier)
                         .is_some_and(|definition| definition.formals.is_none())
-            })
+                    && !self.is_function_like_macro(identifier))
+        })
+    }
+
+    /// Whether `` `name `` names an active function-like macro (or an alias
+    /// expanding to one).
+    fn is_expandable_function_macro(&self, tick: &Token, name: &Token) -> bool {
+        name.identifier().is_some_and(|identifier| {
+            !tick
+                .disabled_macros
+                .iter()
+                .any(|disabled| disabled == identifier)
+                && !name
+                    .disabled_macros
+                    .iter()
+                    .any(|disabled| disabled == identifier)
+                && self.is_function_like_macro(identifier)
+        })
+    }
+
+    /// Starting index in `tokens` of a defined macro usage ending at the last
+    /// token, either object-like (`` `NAME ``) or function-like
+    /// (`` `NAME(...) ``).
+    fn lhs_macro_start(&self, tokens: &[Token]) -> Option<usize> {
+        let last = tokens.last()?;
+        if last.text == ")" {
+            let mut depth = 0usize;
+            let mut open = None;
+            for (index, token) in tokens.iter().enumerate().rev() {
+                if token.text == ")" {
+                    depth += 1;
+                } else if token.text == "(" {
+                    depth -= 1;
+                    if depth == 0 {
+                        open = Some(index);
+                        break;
+                    }
+                }
+            }
+            let open = open?;
+            let mut name_end = open;
+            while name_end > 0 && tokens[name_end - 1].is_trivia() {
+                name_end -= 1;
+            }
+            if name_end < 2 {
+                return None;
+            }
+            let name = &tokens[name_end - 1];
+            let tick = &tokens[name_end - 2];
+            return (tick.text == "`" && self.is_expandable_function_macro(tick, name))
+                .then_some(name_end - 2);
+        }
+        let [.., tick, name] = tokens else {
+            return None;
+        };
+        (tick.text == "`" && self.is_expandable_object_macro(tick, name))
+            .then_some(tokens.len() - 2)
+    }
+
+    /// Number of leading tokens in `tokens` forming a defined macro usage,
+    /// either object-like (`` `NAME ``) or function-like (`` `NAME(...) ``).
+    fn rhs_macro_len(&self, tokens: &VecDeque<Token>) -> Option<usize> {
+        let tick = tokens.front()?;
+        if tick.text != "`" {
+            return None;
+        }
+        let name = tokens.get(1)?;
+        if self.is_expandable_object_macro(tick, name) {
+            return Some(2);
+        }
+        if !self.is_expandable_function_macro(tick, name) {
+            return None;
+        }
+        let mut at = 2;
+        while tokens.get(at).is_some_and(Token::is_trivia) {
+            at += 1;
+        }
+        if tokens.get(at).is_none_or(|token| token.text != "(") {
+            return None;
+        }
+        let mut depth = 0usize;
+        while let Some(token) = tokens.get(at) {
+            if token.text == "(" {
+                depth += 1;
+            } else if token.text == ")" {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(at + 1);
+                }
+            }
+            at += 1;
+        }
+        None
     }
 
     fn stringify(&mut self, tokens: Vec<Token>, include_depth: usize) -> Result<Vec<Token>, Error> {
@@ -1296,6 +1419,10 @@ impl Preprocessor {
     fn error(&self, origin: Origin, message: impl Into<String>) -> Error {
         self.sources.error(origin, message)
     }
+}
+
+fn is_macro_quote_operator(token: &Token) -> bool {
+    matches!(token.text.as_str(), "`\"" | "`\"\"\"" | "`\\`\"")
 }
 
 fn skip_trivia(tokens: &[Token], mut at: usize) -> usize {

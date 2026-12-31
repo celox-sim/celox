@@ -332,17 +332,7 @@ impl Parser<'_> {
                 prototype = false;
                 Some(BodyItemKind::Subroutine(id))
             } else if delimiters.is_empty() && self.external_constraint_start() {
-                let package = scopes
-                    .contains(&"endpackage")
-                    .then(|| {
-                        units
-                            .iter()
-                            .rev()
-                            .find(|unit| unit.kind == UnitKind::Package)
-                            .map(|unit| unit.name.spelling.clone())
-                    })
-                    .flatten();
-                let scope = self.lexical_scope(package);
+                let scope = self.lexical_scope(Vec::new());
                 self.external_constraint(&scope)?;
                 Some(BodyItemKind::Unconverted {
                     category: "constraint".to_string(),
@@ -478,7 +468,7 @@ impl Parser<'_> {
             self.at += 1;
             if closing && let Some((start, category, items)) = captured.pop() {
                 if category == "class" {
-                    self.finish_class(None)?;
+                    self.finish_class(Vec::new())?;
                 }
                 if let Some((_, _, parent)) = captured.last_mut() {
                     parent.push(super::generate::Builder::node(
@@ -1067,11 +1057,12 @@ impl Parser<'_> {
                 && self.external_constraint_start()
             {
                 let start = self.at;
-                let package = std::iter::once(&frame)
-                    .chain(frames.iter().rev())
-                    .find(|frame| frame.unit.kind == UnitKind::Package)
-                    .map(|frame| frame.unit.name.spelling.clone());
-                let scope = self.lexical_scope(package);
+                let units = frames
+                    .iter()
+                    .chain(std::iter::once(&frame))
+                    .map(|frame| (frame.unit.kind, frame.unit.name.spelling.clone()))
+                    .collect();
+                let scope = self.lexical_scope(units);
                 self.external_constraint(&scope)?;
                 frame.record(
                     self,
@@ -1285,11 +1276,12 @@ impl Parser<'_> {
             let semicolon = word == ";";
             self.at += 1;
             if closing_class {
-                let package = std::iter::once(&frame)
-                    .chain(frames.iter().rev())
-                    .find(|frame| frame.unit.kind == UnitKind::Package)
-                    .map(|frame| frame.unit.name.spelling.clone());
-                self.finish_class(package)?;
+                let units = frames
+                    .iter()
+                    .chain(std::iter::once(&frame))
+                    .map(|frame| (frame.unit.kind, frame.unit.name.spelling.clone()))
+                    .collect();
+                self.finish_class(units)?;
                 let class = frame
                     .classes
                     .pop()
