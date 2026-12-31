@@ -1,5 +1,6 @@
 use super::*;
 use crate::ir::{DomainKind, InstanceId, SIRValue, TriggerIdWithKind};
+use crate::optimizer::passes::differential_tests::normalize_entry_arguments;
 use celox_design::StateObjectId as VarId;
 
 fn address(id: usize) -> RegionedAbsoluteAddr {
@@ -301,10 +302,12 @@ fn execute_with_inputs(
     second_input: u64,
 ) -> ExecutionTrace {
     let mut registers = HashMap::default();
-    registers.insert(RegisterId(0), condition);
-    registers.insert(RegisterId(1), input);
-    registers.insert(RegisterId(2), second_input);
-    registers.insert(RegisterId(3), input);
+    registers.extend(eu.blocks[&eu.entry_block_id].params.iter().copied().zip([
+        condition,
+        input,
+        second_input,
+        input,
+    ]));
     let mut memory = HashMap::<(RegionedAbsoluteAddr, usize), u64>::default();
     let mut stores = Vec::new();
     let mut current = eu.entry_block_id;
@@ -348,7 +351,7 @@ fn execute_with_inputs(
                         (1u64 << width) - 1
                     };
                     let value = match op {
-                        UnaryOp::Ident => registers[source],
+                        UnaryOp::Ident | UnaryOp::ToTwoState => registers[source],
                         UnaryOp::BitNot => !registers[source],
                         UnaryOp::Minus => registers[source].wrapping_neg(),
                         other => panic!("unsupported test unary op {other:?}"),
@@ -728,6 +731,7 @@ fn coupled_stores_recover_the_complete_shared_priority_spine() {
 fn sinks_a_shared_true_edge_dag_and_preserves_both_guard_outcomes() {
     let mut eu = shared_dag_unit();
     eu.verify_result().unwrap();
+    normalize_entry_arguments(&mut eu);
     let before = eu.clone();
 
     GuardedRegionSinkingPass.run(&mut eu, &PassOptions::default());
@@ -802,6 +806,7 @@ fn sinks_the_more_expensive_false_edge_dag() {
     };
     std::mem::swap(&mut true_block.1, &mut false_block.1);
     eu.verify_result().unwrap();
+    normalize_entry_arguments(&mut eu);
     let before = eu.clone();
 
     GuardedRegionSinkingPass.run(&mut eu, &PassOptions::default());
@@ -916,6 +921,7 @@ fn phi_store_distribution_recovers_the_remaining_priority_chain() {
         register_map,
     };
     eu.verify_result().unwrap();
+    normalize_entry_arguments(&mut eu);
     let before = eu.clone();
 
     GuardedRegionSinkingPass.run(&mut eu, &PassOptions::default());
@@ -964,6 +970,7 @@ fn phi_store_distribution_recovers_the_remaining_priority_chain() {
 fn one_branch_specializes_a_repeated_predicate_and_merges_only_the_live_out() {
     let mut eu = repeated_predicate_unit();
     eu.verify_result().unwrap();
+    normalize_entry_arguments(&mut eu);
     let before = eu.clone();
 
     GuardedRegionSinkingPass.run(&mut eu, &PassOptions::default());
@@ -1030,6 +1037,7 @@ fn one_branch_specializes_a_repeated_predicate_and_merges_only_the_live_out() {
 fn one_branch_skips_repeated_gated_and_payloads_and_merges_one_bit() {
     let mut eu = repeated_gated_and_unit();
     eu.verify_result().unwrap();
+    normalize_entry_arguments(&mut eu);
     let before = eu.clone();
 
     GuardedRegionSinkingPass.run(&mut eu, &PassOptions::default());
@@ -1051,7 +1059,12 @@ fn one_branch_skips_repeated_gated_and_payloads_and_merges_one_bit() {
     else {
         panic!("the repeated gate must form one shared branch");
     };
-    assert!(eu.blocks[&BlockId(0)].instructions.is_empty());
+    assert!(
+        eu.blocks[&BlockId(0)]
+            .instructions
+            .iter()
+            .all(|inst| matches!(inst, SIRInstruction::Unary(_, UnaryOp::ToTwoState, _)))
+    );
     assert!(
         eu.blocks[&true_block.0]
             .instructions
@@ -1112,6 +1125,7 @@ fn same_predicate_region_moves_static_and_dynamic_loads_with_their_arms() {
     };
     *false_lhs = RegisterId(13);
     eu.verify_result().unwrap();
+    normalize_entry_arguments(&mut eu);
     let before = eu.clone();
 
     GuardedRegionSinkingPass.run(&mut eu, &PassOptions::default());
@@ -1194,6 +1208,7 @@ fn nested_same_predicate_mux_drops_the_unselected_cofactor() {
         sites,
     ));
     eu.verify_result().unwrap();
+    normalize_entry_arguments(&mut eu);
     let before = eu.clone();
 
     GuardedRegionSinkingPass.run(&mut eu, &PassOptions::default());
@@ -1279,6 +1294,7 @@ fn keeps_a_locally_defined_predicate_before_the_recovered_branch() {
         register_map,
     };
     eu.verify_result().unwrap();
+    normalize_entry_arguments(&mut eu);
     let before = eu.clone();
 
     GuardedRegionSinkingPass.run(&mut eu, &PassOptions::default());
@@ -1324,6 +1340,7 @@ fn rejects_a_value_used_from_the_false_region() {
             Vec::new(),
         ));
     eu.verify_result().unwrap();
+    normalize_entry_arguments(&mut eu);
     let before = eu.clone();
 
     GuardedRegionSinkingPass.run(&mut eu, &PassOptions::default());
@@ -1360,6 +1377,7 @@ fn an_aliasing_write_keeps_the_load_before_the_guard() {
         true_block.1 = vec![RegisterId(5)];
     }
     eu.verify_result().unwrap();
+    normalize_entry_arguments(&mut eu);
     let before = eu.clone();
 
     GuardedRegionSinkingPass.run(&mut eu, &PassOptions::default());
@@ -1382,6 +1400,7 @@ fn rejects_a_load_after_the_first_distributed_store() {
             8,
         ));
     eu.verify_result().unwrap();
+    normalize_entry_arguments(&mut eu);
     let before = eu.clone();
 
     GuardedRegionSinkingPass.run(&mut eu, &PassOptions::default());
@@ -1401,6 +1420,7 @@ fn rejects_an_effect_after_the_first_distributed_store() {
             args: vec![RegisterId(1)],
         });
     eu.verify_result().unwrap();
+    normalize_entry_arguments(&mut eu);
     let before = eu.clone();
 
     GuardedRegionSinkingPass.run(&mut eu, &PassOptions::default());
@@ -1428,6 +1448,7 @@ fn preserves_multiple_distributed_store_order() {
         Vec::new(),
     ));
     eu.verify_result().unwrap();
+    normalize_entry_arguments(&mut eu);
     let before = eu.clone();
 
     GuardedRegionSinkingPass.run(&mut eu, &PassOptions::default());
@@ -1464,6 +1485,66 @@ fn preserves_multiple_distributed_store_order() {
 }
 
 #[test]
+fn specialization_keeps_the_mux_result_type_when_widening() {
+    use crate::optimizer::passes::differential_tests::run_with_memory;
+    let mut eu = repeated_predicate_unit();
+    eu.register_map.insert(
+        RegisterId(3),
+        RegisterType::Bit {
+            width: 8,
+            signed: true,
+        },
+    );
+    for reg in [6, 11] {
+        eu.register_map.insert(RegisterId(reg), bit(16));
+    }
+    let head = eu.blocks.get_mut(&BlockId(0)).unwrap();
+    head.instructions[3] = SIRInstruction::Unary(RegisterId(6), UnaryOp::Ident, RegisterId(5));
+    let Some(SIRInstruction::Store(_, _, width, ..)) = head.instructions.last_mut() else {
+        unreachable!()
+    };
+    *width = 16;
+    normalize_entry_arguments(&mut eu);
+    // 12 * 12 has its sign bit set. The unsigned Mux converts the selected
+    // signed arm to unsigned before the Ident widens it.
+    let args = [1u8, 12, 0].map(SIRValue::new);
+    let expected = run_with_memory(&eu, &args, HashMap::default());
+    GuardedRegionSinkingPass.run(&mut eu, &PassOptions::default());
+    assert_eq!(run_with_memory(&eu, &args, HashMap::default()), expected);
+}
+
+#[test]
+fn masked_condition_keeps_the_guarded_mux_merge() {
+    for unit in [
+        shared_dag_unit(),
+        repeated_predicate_unit(),
+        repeated_gated_and_unit(),
+    ] {
+        let mut args = vec![SIRValue::new_four_state(1u8, 1u8), SIRValue::new(7u8)];
+        if unit.blocks[&unit.entry_block_id].params.len() == 3 {
+            args.push(SIRValue::new(1u8));
+        }
+        let execute = |eu: &_| {
+            crate::optimizer::passes::differential_tests::run_with_memory(
+                eu,
+                &args,
+                HashMap::default(),
+            )
+        };
+        let expected = execute(&unit);
+        for merged in [false, true] {
+            let mut optimized = unit.clone();
+            if merged {
+                recover_merged_effect_regions(&mut optimized, false);
+            } else {
+                GuardedRegionSinkingPass.run(&mut optimized, &PassOptions::default());
+            }
+            assert_eq!(execute(&optimized), expected, "merged={merged}");
+        }
+    }
+}
+
+#[test]
 fn four_state_mode_is_non_destructive() {
     let mut eu = shared_dag_unit();
     let before = eu.clone();
@@ -1490,6 +1571,7 @@ fn trigger_only_zero_width_store_is_non_destructive() {
         id: 9,
     }];
     eu.verify_result().unwrap();
+    normalize_entry_arguments(&mut eu);
     let before = eu.clone();
 
     GuardedRegionSinkingPass.run(&mut eu, &PassOptions::default());
@@ -1500,6 +1582,7 @@ fn trigger_only_zero_width_store_is_non_destructive() {
 #[test]
 fn a_second_run_does_not_rewrite_generated_regions() {
     let mut eu = shared_dag_unit();
+    normalize_entry_arguments(&mut eu);
     GuardedRegionSinkingPass.run(&mut eu, &PassOptions::default());
     eu.verify_result().unwrap();
     let once = eu.clone();
@@ -1541,6 +1624,7 @@ fn narrow_mux_arm_is_not_connected_directly_to_a_wider_store() {
     *width = 4;
     eu.verify_result().unwrap();
 
+    normalize_entry_arguments(&mut eu);
     GuardedRegionSinkingPass.run(&mut eu, &PassOptions::default());
 
     eu.verify_result().unwrap();
@@ -1566,6 +1650,7 @@ fn removable_mux_cannot_also_supply_a_dynamic_store_offset() {
     };
     *offset = SIROffset::Dynamic(RegisterId(6));
     eu.verify_result().unwrap();
+    normalize_entry_arguments(&mut eu);
     let before = eu.clone();
 
     GuardedRegionSinkingPass.run(&mut eu, &PassOptions::default());
@@ -1595,6 +1680,7 @@ fn one_removable_mux_cannot_supply_another_store_offset() {
         Vec::new(),
     ));
     eu.verify_result().unwrap();
+    normalize_entry_arguments(&mut eu);
     let before = eu.clone();
 
     GuardedRegionSinkingPass.run(&mut eu, &PassOptions::default());

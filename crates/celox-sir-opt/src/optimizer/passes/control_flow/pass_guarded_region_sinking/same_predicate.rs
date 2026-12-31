@@ -165,7 +165,6 @@ pub(super) fn best_same_predicate_plan(
                 &muxes,
                 uses,
                 local_defs,
-                allowed_conditions.is_none(),
             ) else {
                 continue;
             };
@@ -194,7 +193,6 @@ pub(super) fn plan_same_predicate_region(
     mux_indices: &[usize],
     uses: &HashMap<RegisterId, Vec<UseSite>>,
     local_defs: &HashMap<RegisterId, usize>,
-    allow_gated_and: bool,
 ) -> Option<SamePredicatePlan> {
     let block = eu.blocks.get(&block_id)?;
     if eu.register_map.get(&condition).map(RegisterType::width) != Some(1) {
@@ -248,7 +246,7 @@ pub(super) fn plan_same_predicate_region(
 
     // Specialize the forward slice separately on each edge. Besides explicit
     // Muxes, a one-bit `condition & payload` is an implicit
-    // `Mux(condition, payload, 0)` in two-state mode. Recognizing it here
+    // `Mux(condition, payload, 0)` when both operands have clear masks. Recognizing it here
     // recovers the control dependence without first materializing another
     // select instruction.
     let (true_muxes, true_cofactor) = specialize_region_needed(
@@ -267,8 +265,7 @@ pub(super) fn plan_same_predicate_region(
     let mut true_roots = Vec::with_capacity(true_muxes.len());
     let mut false_roots = Vec::with_capacity(false_muxes.len());
     for &index in &muxes {
-        let source =
-            conditional_source(eu, &block.instructions[index], condition, allow_gated_and)?;
+        let source = conditional_source(eu, &block.instructions[index], condition)?;
         if source.condition != condition {
             return None;
         }
@@ -421,8 +418,7 @@ pub(super) fn specialize_region_needed(
         };
         if source_muxes.contains(&index) {
             needed_muxes.insert(index);
-            let Some(source) = conditional_source(eu, &block.instructions[index], condition, true)
-            else {
+            let Some(source) = conditional_source(eu, &block.instructions[index], condition) else {
                 continue;
             };
             if let ConditionalArm::Value(value) = source.selected(true_arm) {
@@ -471,7 +467,6 @@ pub(super) fn close_region_arm(
                                 eu,
                                 &block.instructions[use_index],
                                 condition,
-                                true,
                             ) else {
                                 return true;
                             };
@@ -539,7 +534,7 @@ pub(super) fn same_predicate_arm_is_closed(
                 mapped.insert(dst);
             }
         } else if arm_muxes.contains(&index) {
-            let Some(source) = conditional_source(eu, inst, plan.condition, true) else {
+            let Some(source) = conditional_source(eu, inst, plan.condition) else {
                 return false;
             };
             if let ConditionalArm::Value(selected) = source.selected(true_arm) {
@@ -789,7 +784,7 @@ pub(super) fn build_same_predicate_arm(
             );
             replacements.insert(old_dst, new_dst);
         } else if arm_muxes.contains(&index) {
-            let source = conditional_source(eu, inst, plan.condition, true)
+            let source = conditional_source(eu, inst, plan.condition)
                 .expect("same-predicate source must remain conditional");
             let selected = match source.selected(true_arm) {
                 ConditionalArm::Value(value) => replacements.get(&value).copied().unwrap_or(value),
