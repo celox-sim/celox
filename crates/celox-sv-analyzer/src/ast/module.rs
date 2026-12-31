@@ -136,4 +136,10 @@ impl Module {
     pub fn is_program(&self) -> bool {
         self.program
     }
+
+    /// The `` `unconnected_drive `` directive active when the module was
+    /// declared (IEEE 1800-2023 22.9).
+    pub fn unconnected_drive(&self) -> celox_sv_syntax::UnconnectedDrive {
+        self.unconnected_drive
+    }
 }

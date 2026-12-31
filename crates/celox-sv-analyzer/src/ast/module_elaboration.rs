@@ -31,6 +31,8 @@ struct ScopeElaboration<'a> {
     name: String,
     /// See [`Module::is_program`].
     program: bool,
+    /// See [`Module::unconnected_drive`].
+    unconnected_drive: celox_sv_syntax::UnconnectedDrive,
     /// Whether the scope is a package or a compilation unit.
     is_package: bool,
     exports: Exports,
@@ -107,6 +109,9 @@ impl<'a> ScopeElaboration<'a> {
         Self {
             name,
             program: unit.is_some_and(|u| u.kind == celox_sv_syntax::UnitKind::Program),
+            unconnected_drive: unit.map_or(celox_sv_syntax::UnconnectedDrive::None, |u| {
+                u.unconnected_drive
+            }),
             is_package: unit.is_none_or(|u| u.kind == celox_sv_syntax::UnitKind::Package),
             exports,
             applicable_parameter_overrides: &tree.parameter_overrides,
@@ -665,6 +670,7 @@ impl ScopeSnapshot {
         ScopeElaboration {
             name: self.name.clone(),
             program: false,
+            unconnected_drive: celox_sv_syntax::UnconnectedDrive::None,
             is_package: true,
             exports: Exports::All,
             applicable_parameter_overrides: no_overrides,

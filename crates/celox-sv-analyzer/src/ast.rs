@@ -412,6 +412,9 @@ pub struct Module {
     /// A program (IEEE 1800-2023 24.3), whose processes run in the reactive
     /// region set.
     program: bool,
+    /// The `` `unconnected_drive `` directive active when the module was
+    /// declared (IEEE 1800-2023 22.9).
+    unconnected_drive: celox_sv_syntax::UnconnectedDrive,
     parameters: Vec<Parameter>,
     ports: Vec<Port>,
     signals: Vec<Signal>,
@@ -499,11 +502,74 @@ pub struct Port {
     is_net: bool,
     unresolved_net: bool,
     net_resolution: NetResolution,
+    net_drive: NetDrive,
+    net_kind: NetKind,
     default: Option<ConstExpr>,
     /// The expression of an explicitly named port (IEEE 1800-2023
     /// 23.2.2.2), which a continuous connection joins to the port.
     expression: Option<celox_sv_syntax::ExprId>,
     site: Option<crate::procedural::SourceSpan>,
+}
+
+/// The authored net-type identity of a net (IEEE 1800-2023 6.6, 23.3.2.3).
+/// Preserved across pull/supply/trireg lowering so implicit port checks can
+/// distinguish dissimilar net types after resolution normalization.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NetKind {
+    #[default]
+    Wire,
+    Uwire,
+    Wand,
+    Wor,
+    Tri0,
+    Tri1,
+    Supply0,
+    Supply1,
+    Trireg,
+    Interconnect,
+}
+
+impl NetKind {
+    pub(crate) fn of(net_type: &str) -> Self {
+        match net_type {
+            "uwire" => Self::Uwire,
+            "wand" | "triand" => Self::Wand,
+            "wor" | "trior" => Self::Wor,
+            "tri0" => Self::Tri0,
+            "tri1" => Self::Tri1,
+            "supply0" => Self::Supply0,
+            "supply1" => Self::Supply1,
+            "trireg" => Self::Trireg,
+            "interconnect" => Self::Interconnect,
+            _ => Self::Wire,
+        }
+    }
+}
+
+/// The capacitive charge strength of a `trireg` net (IEEE 1800-2023 6.6.4.1,
+/// Table 28-7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ChargeStrength {
+    Small,
+    #[default]
+    Medium,
+    Large,
+}
+
+impl ChargeStrength {
+    /// Strength level on the IEEE 1800-2023 Figure 28-5 continuum:
+    /// 1 for `small`, 2 for `medium`, 4 for `large`.
+    pub(crate) fn drive_strength(self) -> crate::ir::DriveStrength {
+        let level = match self {
+            Self::Small => 1,
+            Self::Medium => 2,
+            Self::Large => 4,
+        };
+        crate::ir::DriveStrength {
+            zero: level,
+            one: level,
+        }
+    }
 }
 
 /// The implicit driver of a pull or supply net (IEEE 1800-2023 6.6.5-6):
@@ -515,7 +581,7 @@ pub enum NetDrive {
     Pull(bool),
     Supply(bool),
     /// Charge retained when every driver releases a trireg (6.6.4).
-    Charge,
+    Charge(ChargeStrength),
 }
 
 /// How the values of the drivers of a net combine (IEEE 1800-2023 6.6).
@@ -557,6 +623,7 @@ pub struct Signal {
     unresolved_net: bool,
     net_resolution: NetResolution,
     net_drive: NetDrive,
+    net_kind: NetKind,
     /// The package variable the signal denotes, as `(package, variable)`.
     package_variable: Option<(String, String)>,
     /// The hierarchical name of the signal of another instance the signal
@@ -601,6 +668,7 @@ pub struct PortConnection {
     formal: String,
     actual: String,
     actual_expr: Option<Expr>,
+    pub(crate) implicit: bool,
     bound_pattern: Option<BoundPattern>,
     pub(crate) union_actual: Option<crate::ir::UnionPortType>,
     pub(crate) record_array: Option<crate::ir::RecordArrayPortType>,

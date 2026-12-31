@@ -221,6 +221,61 @@ impl TyTable {
         }
     }
 
+    /// Whether distributing `actual` element-by-element across an instance
+    /// array of `count` elements produces a type equivalent to `formal`
+    /// (IEEE 1800-2023 7.4.1, 23.3.2.3, 23.3.3.5).
+    pub fn distributed_element_equivalent(&self, actual: TyId, formal: TyId, count: usize) -> bool {
+        let count = count as u128;
+        match (self.data(actual), self.data(formal)) {
+            (
+                TyData::Array {
+                    kind: ArrayKind::Fixed(range),
+                    element,
+                },
+                _,
+            ) if range.size() == count => self.equivalent(*element, formal),
+            (TyData::Packed(a), TyData::Packed(b))
+                if b.bits().checked_mul(count) == Some(a.bits())
+                    && a.four_state == b.four_state =>
+            {
+                let mut peeled = 0usize;
+                let mut product = 1u128;
+                for dim in &a.dims {
+                    let Some(next) = product.checked_mul(dim.size()) else {
+                        break;
+                    };
+                    product = next;
+                    peeled += 1;
+                    if product >= count {
+                        break;
+                    }
+                }
+                let peels_dims = (product == count && peeled > 0).then_some(peeled);
+                if let PackedElement::Enum {
+                    decl: a_decl,
+                    array_dims,
+                } = &a.element
+                    && *array_dims > 0
+                    && peels_dims == Some(*array_dims)
+                {
+                    return matches!(
+                        &b.element,
+                        PackedElement::Enum {
+                            decl: b_decl,
+                            array_dims: 0,
+                        } if a_decl == b_decl
+                    );
+                }
+                if scalar_enum(b) {
+                    return false;
+                }
+                let element_signed = peels_dims.is_some() && a.signed_element_depth == peels_dims;
+                element_signed == b.signed
+            }
+            _ => false,
+        }
+    }
+
     /// Whether two equivalent types agree on queue bounds at every array
     /// nesting level. [`Self::equivalent`] ignores queue bounds per IEEE
     /// 1800-2023 6.22.2, whereas `ref` port connections require matching bounds

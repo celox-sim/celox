@@ -741,6 +741,15 @@ pub struct DpiDeclaration {
     pub tokens: TokenRange,
 }
 
+/// The active `` `unconnected_drive `` directive (IEEE 1800-2023 22.9).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
+pub enum UnconnectedDrive {
+    #[default]
+    None,
+    Pull0,
+    Pull1,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Unit {
     pub kind: UnitKind,
@@ -774,6 +783,9 @@ pub struct Unit {
     /// 22.8): the `default_nettype` in effect at the end of the unit, `None`
     /// under `default_nettype none`.
     pub default_nettype: Option<String>,
+    /// The `` `unconnected_drive `` directive in effect when this unit was
+    /// declared (IEEE 1800-2023 22.9).
+    pub unconnected_drive: UnconnectedDrive,
     pub end_label: Option<Name>,
     pub tokens: TokenRange,
 }

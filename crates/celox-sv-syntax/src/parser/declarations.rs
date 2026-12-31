@@ -586,6 +586,7 @@ impl Parser<'_> {
                 type_aliases: Vec::new(),
                 time_declarations: Vec::new(),
                 default_nettype: self.default_nettype.clone(),
+                unconnected_drive: self.unconnected_drive,
                 end_label: None,
                 tokens: header,
             },
@@ -1880,6 +1881,7 @@ impl Parser<'_> {
         }
         if name == "resetall" {
             self.default_nettype = Some("wire".to_string());
+            self.unconnected_drive = UnconnectedDrive::None;
             self.time_directives.push(TimeDirective {
                 kind: TimeDirectiveKind::Reset,
                 tokens: self.range(start),
@@ -1907,8 +1909,15 @@ impl Parser<'_> {
             "default_nettype" => {
                 self.default_nettype = (self.peek() != "none").then(|| self.peek().to_string());
             }
-            "unconnected_drive" if !matches!(self.peek(), "pull0" | "pull1") => {
-                return Err(self.error("unconnected_drive requires pull0 or pull1"));
+            "unconnected_drive" => {
+                self.unconnected_drive = match self.peek() {
+                    "pull0" => UnconnectedDrive::Pull0,
+                    "pull1" => UnconnectedDrive::Pull1,
+                    _ => return Err(self.error("unconnected_drive requires pull0 or pull1")),
+                };
+            }
+            "nounconnected_drive" => {
+                self.unconnected_drive = UnconnectedDrive::None;
             }
             _ => {}
         }

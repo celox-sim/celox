@@ -481,6 +481,7 @@ pub(crate) struct LoweredSvPortConnection {
     pub formal: String,
     pub actual: String,
     pub actual_expr: Option<sv::ir::Expr>,
+    pub implicit: bool,
     pub bound_pattern: Option<sv::ast::BoundPattern>,
     pub union_actual: Option<sv::ir::UnionPortType>,
     pub record_array: Option<sv::ir::RecordArrayPortType>,
