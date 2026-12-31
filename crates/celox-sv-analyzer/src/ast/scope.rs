@@ -838,6 +838,7 @@ impl ScopeSymbols {
                     repeats: process.repeats,
                     assertion_clock_uses: process.assertion_clock_uses.clone(),
                     assertion_actions: process.assertion_actions,
+                    arms_before_initial: process.arms_before_initial,
                     deadline: process.deadline.as_deref().map(|name| rename.name(name)),
                 })
                 .collect();
@@ -1172,6 +1173,7 @@ impl ScopeSymbols {
                     repeats: process.repeats,
                     assertion_clock_uses: process.assertion_clock_uses.clone(),
                     assertion_actions: process.assertion_actions,
+                    arms_before_initial: process.arms_before_initial,
                     deadline: process.deadline.as_deref().map(|name| rename.name(name)),
                 })
                 .collect(),

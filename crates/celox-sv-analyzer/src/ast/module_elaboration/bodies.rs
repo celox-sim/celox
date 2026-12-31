@@ -560,6 +560,7 @@ impl ScopeElaboration<'_> {
             repeats: false,
             assertion_clock_uses: AssertionClockUses::default(),
             assertion_actions: false,
+            arms_before_initial: false,
             deadline: None,
         };
         if !storage_defaults.is_empty() {

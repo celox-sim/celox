@@ -205,20 +205,14 @@ impl BodyBuilder<'_, '_, '_> {
         )?;
         self.rename_expr(&mut sampled);
         let source = std::mem::replace(rhs, sampled);
-        if nonblocking {
-            // A new cell on every execution, retained by this observer even
-            // if its issuer returns or issues the same assignment again.
-            output.push(Stmt::Local {
-                name: saved,
-                init: Some(source),
-            });
-        } else {
-            output.push(Stmt::Assign {
-                lhs: LValue::Ident(saved),
-                rhs: source,
-                nonblocking: false,
-            });
-        }
+        // A new cell on every execution, retained by this activation or
+        // observer even if its issuer returns or another concurrent activation
+        // enters the same assignment before the timing control completes
+        // (IEEE 1800-2023 9.4.5, 10.4.1, 10.4.2).
+        output.push(Stmt::Local {
+            name: saved,
+            init: Some(source),
+        });
         let mut after = self.repeated_control(control, repeat_count, nonblocking, &mut output)?;
         after.extend(target_effects);
         after.extend(indices);

@@ -280,4 +280,42 @@ sv_backends! {
             }
         }
     }
+
+    fn declaration_initialized_terminals_observe_time_zero_edges_without_spurious_violations(sim) {
+        @setup {
+            let source = r#"
+                `timescale 1ns/1ns
+                module Check(input wire d, clk, output bit s_note, h_note);
+                    specify
+                        $setup(d, posedge clk, 5, s_note);
+                        $hold(negedge clk, d, 5, h_note);
+                    endspecify
+                endmodule
+                module Top(output wire s_note, h_note, output bit t0_note);
+                    logic d = 0, clk = 0;
+                    logic t0_clk = 0, t0_data = 0;
+                    Check dut(d, clk, s_note, h_note);
+                    specify
+                        $hold(posedge t0_clk, posedge t0_data, 3, t0_note);
+                    endspecify
+                    initial begin
+                        t0_clk = 1;
+                        #1 t0_data = 1;
+                        #1 clk = 1;
+                        #1 d = 1;
+                    end
+                endmodule"#;
+        }
+        @build Simulation::from_sv_sources(vec![(source, Path::new("t0_init.sv"))], "Top").four_state(true);
+        sim.run_until(4).unwrap();
+        let messages = warnings(sim.drain_runtime_events());
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        assert!(
+            messages[0].contains("$hold violation: 1 ticks after reference, required 3"),
+            "{messages:?}"
+        );
+        assert_eq!(sim.get_four_state(sim.signal("s_note")), (0u8.into(), 0u8.into()));
+        assert_eq!(sim.get_four_state(sim.signal("h_note")), (0u8.into(), 0u8.into()));
+        assert_eq!(sim.get_four_state(sim.signal("t0_note")), (1u8.into(), 0u8.into()));
+    }
 }

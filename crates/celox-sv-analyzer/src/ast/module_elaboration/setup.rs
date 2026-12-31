@@ -366,25 +366,35 @@ fn process(
             else_body: Vec::new(),
         });
     }
-    cycle.push(assign(&previous_data, data.terminal));
-    cycle.push(assign(&previous_reference, reference.terminal));
+    cycle.push(assign(&previous_data, data.terminal.clone()));
+    cycle.push(assign(&previous_reference, reference.terminal.clone()));
     InitialProcess {
         creation_order: check.tokens.start,
         site: None,
         condition: None,
-        body: vec![Stmt::Loop {
-            kind: LoopKind::Forever,
-            init: Vec::new(),
-            condition: None,
-            step: Vec::new(),
-            body: cycle,
-        }],
+        body: vec![
+            // Snapshot declaration-initialized terminal values and arm the
+            // monitor before any ordinary time-0 `initial` procedure runs so
+            // declaration initialization never synthesizes spurious x->0/x->1
+            // edges while real procedural transitions at time 0 are observed
+            // (IEEE 1800-2023 6.8, 10.5, 31.3).
+            assign(&previous_data, data.terminal),
+            assign(&previous_reference, reference.terminal),
+            Stmt::Loop {
+                kind: LoopKind::Forever,
+                init: Vec::new(),
+                condition: None,
+                step: Vec::new(),
+                body: cycle,
+            },
+        ],
         kind: celox_design::ProcessKind::Regular,
         validation_body: Vec::new(),
         synthetic: true,
         repeats: true,
         assertion_clock_uses: AssertionClockUses::default(),
         assertion_actions: false,
+        arms_before_initial: true,
         deadline: None,
     }
 }
