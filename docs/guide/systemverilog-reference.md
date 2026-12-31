@@ -170,7 +170,7 @@ Forcing an instance's input port forces that port rather than the connected net;
 The standard prohibits `fork` in `always_comb` (9.2.2.2).
 When a declaration initializer calls a function containing `fork … join_none`,
 Celox reports a run-time error only if the call reaches the fork (13.4.4).
-A `fork … join_none` in a [`final` procedure](#final-procedures) initializes
+A `fork … join_none` in a [`final` procedure](./systemverilog-execution#final-procedures) initializes
 its child processes, but they never start.
 
 Use `process::self()` to get a handle to the current process. SystemVerilog
@@ -255,7 +255,7 @@ The extension excludes structures with member initializers.
 | **Inline `randomize() with { .. }` (18.7)** | Aggregate caller-scope inputs; typed parameter inputs; `local::` naming a property of the caller's class; caller expressions computed from a random variable (`memory[h.addr]` with `rand addr`); unqualified receiver `static` properties (rejected rather than falling back to a caller variable of the same name) |
 | **`randsequence` (18.17)** | Recursive productions; non-`input` formals; formals or values of unpacked, dynamically sized, or `event` types |
 
-See [Random numbers](#random-numbers) for the solver policy, `soft`, `dist`, `solve before`, 4-state constraint semantics, constraint function calls, and the `rand join` bias formula.
+See [Random numbers](#random-numbers) for solver choices and `rand join` probabilities.
 
 ### Dynamic containers {#dynamic-containers}
 
@@ -304,16 +304,16 @@ See [Random numbers](#random-numbers) for the solver policy, `soft`, `dist`, `so
 | **Coverpoints (19.5)** | Enums with X/Z enumerators, and clockvars read through an interface instance. |
 | **Bins (19.5)** | Constant transition repetition counts above 65,535. Ignored or illegal transitions cannot coexist with wildcard transitions spanning more than 65,536 ranges. Bin arrays and filtered bins have the same wildcard range limit. A `with` filter on bin arrays, `ignore_bins`, or `illegal_bins` cannot enumerate more than 1,048,576 constant values. Set expressions are limited to constant/class/fixed-size 1D integral or real arrays, integral or real dynamic arrays and queues, assignment patterns (`'{...}`), and conditional (`? :`) expressions over them. |
 | **Crosses (19.6)** | `&&` and `\|\|` that alternate through more than 32 levels of parentheses; an `intersect` list that includes [values tested at sample time](#deviations-standard-code) |
-| **Options (19.7, 19.7.1)** | `type_option.strobe` read in a procedure; `type_option.strobe = 1` on spawned covergroup samplers (embedded class covergroups, package/compilation-unit clocked covergroups, or dynamically constructed clocked instances); a member assigned with `<=` or read in the select of a place that an increment or a compound assignment writes (`arr[c.cp.option.weight]++`); `option` or `type_option` used as a whole structure |
-| **Sampling (19.3, 19.8.1)** | Clocked instances cannot be constructed from package or compilation-unit initializers. Class-embedded, package and compilation-unit clocked instances cannot be constructed from `always_comb`, `always_latch`, `always_ff`, continuous assignments or `final`, including through calls. Interface clocked instances cannot be constructed by functions called through interface ports. No embedded-group events or `iff` on value members reached through handle properties, events naming group arguments, block events, clocked sampling under [`Simulator`](#celox-execution-model), or `sample()` in sequence match items. |
+| **Options (19.7, 19.7.1)** | `type_option.strobe = 1` for clocked covergroups embedded in a class or declared in a package or compilation unit. Nonblocking assignments to members. Using `option` or `type_option` as a whole structure |
+| **Sampling (19.3, 19.8.1)** | Clocked instances cannot be constructed from package or compilation-unit initializers. Class-embedded, package and compilation-unit clocked instances cannot be constructed from `always_comb`, `always_latch`, `always_ff`, continuous assignments or `final`, including through calls. Interface clocked instances cannot be constructed by functions called through interface ports. No embedded-group events or `iff` on value members reached through handle properties, events naming group arguments, block events, clocked sampling under [`Simulator`](./systemverilog-execution#covergroups), or `sample()` in sequence match items. |
 | **Arguments (19.3, 19.8.1)** | Group `ref` arguments require a module, interface or program declaration initializer, including in generate blocks. The instance variable cannot be reassigned or sampled through an alias. A `ref` actual must be explicit and integral or a fixed integral array. Hierarchical names, nonstatic class properties, members other than those of unpacked struct variables, variable indices and dynamic-container elements are unsupported. No unpacked input arguments. Inputs read at sample time must be integral, `real`, `shortreal`, strings, or class handles. |
 | **Construction (19.4)** | Constructing an embedded covergroup through another handle in the parent class constructor (`other.cg = new;`) |
-| **Type names (20.6.1)** | `$typename` of a covergroup type, of a variable of one, or of an array or structure that holds one (20.6.1 has no rule for the name) |
+| **Type names (20.6.1)** | `$typename` of a covergroup type, of a variable of one, or of an array or structure that holds one |
 | **Results (19.9)** | Assertion coverage, including immediate `cover`, and clause 40 code coverage |
 
 ### I/O, formatting, and system tasks {#formatted-output-to-strings}
 
-Runtime I/O (`$fopen`, file `$display`/`$write`, `$system`, plusargs, `$sformatf` family, etc.) requires a timed `Simulation` process — calls from combinational processes and continuous assignments are rejected. `$system` is unsupported on WebAssembly hosts. For `$readmemh` and `$readmemb`, see [Memory files](#memory-files).
+Runtime I/O (`$fopen`, file `$display`/`$write`, `$system`, plusargs, `$sformatf` family, etc.) requires a timed `Simulation` process — calls from combinational processes and continuous assignments are rejected. `$system` is unsupported on WebAssembly hosts. For `$readmemh` and `$readmemb`, see [Memory files](./systemverilog-execution#memory-files).
 
 | Feature | Not supported |
 | --- | --- |
@@ -325,7 +325,7 @@ Runtime I/O (`$fopen`, file `$display`/`$write`, `$system`, plusargs, `$sformatf
 | **Unformatted binary output (21.2.1.1)** | Unpacked structs and unions |
 | **`%p` formatted output (21.2.1.6)** | Enum values returned by function calls (or calls with effects) or popped from queues; packed unions; packed structs returned by a function call or computed by a side-effecting call; packed arrays of enums; fixed-size unpacked arrays; structs with dynamic-container members; aggregate function results; containers with elements > 64 bits, other aggregates, or packed-enum/class-handle keys *(for run-time format `%p`, see [Deviations affecting standard-conforming code](#deviations-standard-code))* |
 | **`$test$plusargs` / `$value$plusargs`** | Non-`%s` conversions into a `string` destination |
-| **Time queries, `$timeformat`, and `%t`** | `%t` of a `string` value; `$timeunit`/`$timeprecision`/`$printtimescale` on selected instance array elements or generate paths. `$timeformat` precision and field width are limited to 4096. See [Time and precision](#time-and-precision). |
+| **Time queries, `$timeformat`, and `%t`** | `%t` of a `string` value; `$timeunit`/`$timeprecision`/`$printtimescale` on selected instance array elements or generate paths. `$timeformat` accepts units −15 to 2, precision and field width 0 to 4,096, and suffixes of at most 32 bytes after packed-value padding is removed. See [Time and precision](#time-and-precision). |
 
 ## Narrow limitations in otherwise supported features {#narrow-limitations}
 
@@ -468,287 +468,81 @@ Portable code must not depend on these choices.
 
 ### Constant widths {#constant-widths}
 
-IEEE 1800-2023 lets an implementation limit the width of a vector to no
-less than 65,536 bits (6.9.1, 7.4.1). A constant value, such as a parameter,
-the concatenation that gives it or a part-select of it, may have up to
-1,048,576 bits. A replication, a constant built bit by bit, and a value inside
-a constant function call may have up to 65,536 bits. A wider constant is
-rejected before it is built.
+Celox accepts up to 1,048,576 bits for parameters, constant concatenations
+and part-selects. Replications, constants built bit by bit and values in
+constant functions have a 65,536-bit limit (6.9.1, 7.4.1).
 
 ### Event scheduling {#timing-semantics}
 
-Clause 4.7 permits either order in the cases below; Celox is deterministic:
-
-- Continuous assignments, combinational processes, and event expressions
-  see a timed process's writes when that process reaches a timing control
-  or ends. After `b = 1; a = 1;`, `a ^ b` has not changed, and a pulse
-  `a = 1; a = 0;` wakes `@(a)` but not `@(a ^ b)`; write `#0` between the
-  writes to make the pulse visible to an expression wait. Compound waits
-  on fork-shared automatic locals instead observe each supported blocking
-  assignment and statement-call copy-out.
-- A wait such as `@(posedge vif.pulse)` observes the member of the
-  interface selected at each blocking assignment (9.4.2, 25.9). A pulse
-  on another instance does not count if the handle selects that instance
-  after the pulse. Changing the handle can itself produce an edge.
-- A waiter sees every value one evaluation of `always_comb`, `always @*`,
-  or an edge-triggered process writes, including one a later write
-  overwrites (4.3, 9.4.2). Through a child instance's output port — a
-  continuous assignment (23.3.3) — a waiter in the parent sees only the
-  settled value.
-- An `expr iff condition` item (9.4.2.3) is judged at each write of `expr`
-  when both are variables, so in one process `clk = 1; en = 0;` is an event
-  and `en = 0; clk = 1;` is none. When `expr` or the condition is a general
-  expression or a net, or `expr` is written by a flip-flop domain
-  ([#1830](https://github.com/celox-sim/celox/issues/1830)), the condition
-  is judged when the occurrence is detected, after combinational logic
-  settles.
-- A `wait` condition reading class properties is re-checked after any store
-  of a property it reads — through any handle and after every `randomize()`
-  call — including stores of the same property of another object or of the
-  value already held, so it may be checked more often than the minimum
-  (9.4.3).
-- With an asynchronous reset, a `$past` history tick is a run in which the
-  clock has left the level it had before the time slot; a clock that
-  returns to that level within the slot does not move the history.
-  Multiple clocking-event transitions within one time step are undefined in
-  concurrent assertions (16.5).
+- Celox normally evaluates continuous assignments, combinational logic
+  and compound event expressions when a timed process suspends or ends.
+  A pulse `a = 1; a = 0;` wakes `@(a)` but can go unseen by `@(a ^ b)`.
+  A `#0` between writes makes both visible. Compound waits on fork-shared
+  automatic locals observe each supported blocking write and call copy-out.
+- Waiters see intermediate writes within `always_comb`, `always @*` and
+  edge-triggered procedures. Across a child's output port the parent sees
+  only the settled value.
+- For `expr iff condition` with two variables, Celox tests the condition
+  at each write of `expr`. For nets, compound expressions and writes by
+  flip-flop domains ([#1830](https://github.com/celox-sim/celox/issues/1830)),
+  it tests after combinational logic settles.
+- A `wait` on a class property can be re-evaluated on a same-value write,
+  a write to that property on another object or a `randomize()` call.
+- With asynchronous reset, a clock that returns to its starting level
+  within a time slot does not advance `$past` history (16.5).
+- The order of `final` procedures is repeatable. Celox makes no ordering
+  guarantee for package and module initializers that call functions or
+  constructors.
 
 ### Time and precision {#time-and-precision}
 
-- The implementation default time scale is 1 ns / 1 ps. A `Simulation`
-  counts time in the design's global time precision (3.14.3), 1 ps by
-  default, so `%t` reports picoseconds in a design without time scales.
-- `$timeformat` (20.4.3) sets the units, decimal places, suffix and
-  minimum field width of the `%t` conversions after it, in every output and
-  in `$sformatf`; the time rounds half away from zero, and the width of a
-  conversion such as `%0t` replaces the minimum field width. A suffix can be a string or a packed integral expression of up to
-  32 significant bytes. The call captures its value. Leading zero bytes in
-  packed values are padding. String literals retain their NUL characters. An `always_comb`,
-  `always_latch` or `always @*` that calls it, also through a subroutine,
-  runs as a process: once at time zero (except `always @*`), then after
-  each change of what it reads. A units number outside 2 to -15 or a negative
-  precision or field width computed at run time ends the simulation with an
-  error, as a constant one fails the analysis; Celox prints at most 4,096
-  decimal places and pads to at most 4,096 characters, and a larger
-  precision or field width is an error.
-- A class or subroutine declared in the compilation unit (`$unit`) uses
-  the compilation unit's time unit and precision. A `` `timescale ``
-  directive does not set those (3.14.2.3), so they are the default 1 ns /
-  1 ps unless `$unit` declares `timeunit`/`timeprecision`. Verilator
-  applies the last `` `timescale `` instead. For portable code, declare
-  `timeunit` in `$unit`. A precision finer than the global precision
-  rounds to whole simulation steps.
-- `final` procedures run sequentially in a deterministic but unspecified
-  order. Relative order of package and module variable initializers that
-  call constructors or functions is likewise unspecified (6.8, 10.5); do
-  not rely on it.
+The default time unit and precision are 1 ns / 1 ps (3.14.2.3).
+`Simulation` counts global precision steps. Without a declared time scale
+or a `$timeformat` override, `%t` displays picoseconds.
+
+Celox rounds `%t` ties away from zero. A packed `$timeformat` suffix
+ignores leading zero bytes, while a string literal retains embedded NULs.
+Invalid constant arguments fail analysis. Values outside the
+[accepted ranges](#formatted-output-to-strings) at run time stop simulation.
 
 ### Random numbers {#random-numbers}
 
-- `$urandom` uses a deterministic 32-bit linear congruential generator
-  (18.13.1, 18.14); its default seed and sequence are
-  implementation-defined and need not match other simulators. `$random`
-  and the `$dist_*` functions follow Annex N, so their sequences match
-  other implementations of that annex. The random-state strings of
-  `process` and of class objects (`get_randstate`, 18.13.4) are opaque and
-  specific to Celox; `set_randstate` (18.13.5) accepts only a string that
-  `get_randstate` returned and otherwise ends the simulation with an error.
-- In combinational procedures, random draws occur when the process
-  activates; repeated evaluation with unchanged inputs does not advance
-  the stream.
-- Constrained class `randomize()` uses [Aplite](./aplite) with the object's
-  pseudorandom stream. For ordinary constraints, each legal tuple of selected
-  properties is equally likely given independent uniform random words.
-  `solve before`, `dist` and `randc` apply their own sampling policies.
-  Selected properties update together. Proved infeasibility returns `0`,
-  preserves the properties and skips the post-hook (18.6.3). Resource
-  exhaustion is a runtime error.
-- Soft constraints (18.5.13) are tried from the highest priority down
-  (18.5.13.1): each is kept when the hard constraints and the soft ones
-  kept before it allow it, and is otherwise discarded; a `disable soft`
-  discards the lower soft constraints that name its variable (18.5.13.2).
-  The search for each keeps the seed, so the choice is reproducible. A
-  soft `dist` constrains its operand to its items of nonzero weight; while
-  it is kept, its weights shape the choice as those of a hard one do
-  (18.5.3), and a discarded one has no effect on it.
-- A 4-state `rand` property takes a 2-state value. The X and Z bits of a
-  4-state state property, of the value of a function a constraint calls
-  whose type is 4-state, and of a 4-state caller-scope input of inline
-  constraints or of `std::randomize() with`, follow the 4-state semantics
-  of each operation (11.4): a constraint or guard whose truth they decide
-  ends the simulation with an error (18.3), one they do not decide, as
-  through a mask, a select or an `&&` a known 0 decides, takes its value,
-  and such a guard is evaluated before solving (18.5.13). Where the truth
-  also depends on random variables, the solution found decides whether
-  they reach it.
-- `solve before` (18.5.9) preserves the set of legal solutions. For example,
-  with `solve a before b;` and no other random variables, Celox first samples uniformly from the values
-  of `a` that allow a solution, then fixes `a` and samples `b` from the
-  remaining choices. Celox reports an ordering cycle at run time if it
-  remains after removing variables fixed by the constraints.
-- A function a constraint calls (18.5.11) runs as any call of it does,
-  the override of the object's class included, after the random variables
-  in its arguments are solved by the constraints that name only them; its
-  value is state to the other constraints, so they can leave the call no
-  solution, and a random variable it reads that is no argument has its
-  value before the call.
-- `randsequence` (18.17): a production of several rules picks one by their
-  weights, 1 unless given, from the thread's random number generator
-  (18.14.2). `rand join` interleaves its productions' items at random from
-  the same generator; 18.17.5 gives the bias no formula, so Celox evaluates
-  it once and, at each step, with probability |2 × bias − 1| advances a
-  production with the fewest items left (bias below 0.5) or the most (above
-  0.5), and otherwise any production with items left, each as likely (0.5
-  prefers no length; 0.0 and 1.0 always prefer the shortest and longest).
-- Array `shuffle` draws from the calling process's random stream.
+- `$urandom` uses a deterministic 32-bit linear congruential generator.
+  The state strings returned by `get_randstate` are specific to Celox.
+  An invalid `set_randstate` string stops simulation (18.13.4, 18.13.5).
+- Re-evaluating combinational logic with unchanged inputs consumes no
+  additional random numbers.
+- [Aplite](./aplite) samples ordinary constraint solutions uniformly,
+  assuming independent uniform random words. Testing a `soft` constraint
+  preserves the seed. Resource exhaustion is a runtime error.
+- Celox diagnoses `solve before` cycles at run time after removing
+  variables fixed by constraints. When the result of a four-state
+  constraint depends on the chosen solution, Celox checks that solution
+  for an indeterminate truth value.
+- For `rand join` (18.17.5), Celox evaluates the bias once. At each step
+  it chooses a production with the fewest remaining items (bias below 0.5)
+  or the most (above 0.5) with probability |2 × bias − 1|. Otherwise it
+  chooses uniformly among all unfinished productions.
 
 ### Host-dependent results
 
-- `$ferror` codes and wording are host dependent; Celox also exposes a
-  failed `$fopen`'s details through FD 0.
-- `$system` returns the C `system()` value, including the host platform's
-  exit-status encoding (20.17.1). Relative file paths use the host
-  process's working directory.
-- `$fgets` with no bytes read leaves the destination unchanged; 21.3.4.2
-  specifies the returned count but not that destination value.
+- `$ferror` codes and messages depend on the host. FD 0 also reports the
+  last `$fopen` failure.
+- `$system` uses the host's exit-status encoding. Relative paths resolve
+  from the host process's working directory.
+- `$fgets` leaves its destination unchanged when it reads no bytes (21.3.4.2).
 
 ## Celox execution model {#celox-execution-model}
 
-These choices belong to Celox's API, not to SystemVerilog; they decide
-which designs need the timed `Simulation` API and what the host can observe.
+Use [`Simulation` for timed processes](./systemverilog-execution#processes).
+`Simulator` can drive clocked logic and combinational logic. Building it for
+a design that requires a process returns `ProcessRequiresSimulation`.
 
-- **`Simulator` runs no processes.** Constant initialization applies to
-  both APIs. `final` procedures, `initial` blocks that read design state or
-  call system tasks, processes with timing controls, and `always` blocks
-  whose sensitivity list is neither `@*` nor exactly the variables the
-  statement reads run as processes and need `Simulation`. Building a
-  `Simulator` for such a design fails with
-  `SimulatorErrorKind::ProcessRequiresSimulation`, naming the first process
-  and its source location. An `always` whose list (or part-selects) covers
-  exactly what the statement reads, with no timing control, nonblocking
-  assignment, subroutine or system task call, self-read, or repeated store,
-  simulates like `always @*` in both APIs; so does a flip-flop-shaped
-  edge-sensitive `always`. `Simulator::tick` drives the rising edge of its
-  event only; a `Simulation` runs every edge. A `Simulator` call is one
-  time slot for `$sampled` and deferred assertions, and `$time` returns 0.
-- **Covergroups.** Use `Simulation` for declaration initializers such as
-  `cg c = new;` and for clocked sampling. In `Simulator`, construct the
-  instance and call `sample()` in a clocked procedure. The browser build
-  (WASI) cannot run covergroups. Checkpoints restore coverage, loaded
-  databases and the output path. After the first instance is constructed,
-  saving or loading a state file fails with `StateError::Coverage`.
-- **Host clocks.** `Simulation::add_clock` and `Simulation::schedule` move
-  an event signal: a clock or asynchronous reset of an edge-sensitive
-  `always`, or a one-bit input of a top-level module that a process waits
-  for. A process waits for the input its event control names
-  (`@(posedge clk)`, `@(clk)`) or its `wait` condition reads: in the top
-  module itself, by a hierarchical name, or through port connections and
-  continuous assignments that copy the whole signal unchanged. For any other
-  signal `schedule` returns `NotAnEvent` and `add_clock` does nothing: an
-  input read only as data, an `iff` condition, a multi-bit input, and the
-  operands of an event expression such as `@(posedge (clk & en))` are driven
-  with `modify` between the runs. With several top-level modules,
-  `named_events()` names the events of each top from it (`hdl_top.clk`), and
-  `add_clock_by_id` and `schedule_by_id` move them. An event signal cannot
-  be forced from the host: `force_signals` rejects a waited input as it
-  rejects a clock. A clock on a waited input that another event is computed
-  from (a gated clock, an inverted reset) is not compiled into the
-  scheduler's time slots, so each of its edges is a step of the host.
-- **Termination.** <a id="final-procedures"></a> A `final` procedure follows
-  the statement rules for functions (9.2.3). Its own thread cannot use
-  timing controls or call user tasks. It cannot call a function that
-  schedules an event that can only become active after the function
-  returns (13.4.4).
-  `final` procedures run once on `$finish`, `$fatal`, or an
-  explicit `Simulation::finish()`; an idle `step()` or the end of
-  `run_until()` does not terminate the reusable Rust simulation. No
-  scheduled events run afterwards, so a nonblocking assignment made
-  directly in a `final` procedure never applies its queued update, and
-  detached `fork … join_none` children declared in a `final` procedure are
-  initialized but never start. `$stop` in an `initial` block suspends the
-  simulation (`is_stopped()` is set and the next call continues); in an
-  `always` process it is reported as `RuntimeEvent::Stop`, as `$finish` is
-  `RuntimeEvent::Finish`. Batch hosts without an interactive mode, such as
-  the VPI host, end the run at `$stop`. A checkpoint cannot be taken while
-  suspended (`CheckpointError::Stopped`).
-- **Reports.** `$info`, `$warning`, `$error`, and `$fatal` — including the
-  default `$error` of an assertion without a fail action — are delivered to
-  the host as `RuntimeEvent::Report` with severity, message, file, line,
-  scope, and simulation time. Only `$error` and `$fatal` fail a `celox`
-  run; `$fatal` also ends the simulation.
-- **Top-level modules.** A simulation runs the top module it names. A design
-  with several top-level modules (23.3.1), such as a testbench's `hdl_top` and
-  `hvl_top`, runs them together when Rust's `SimulatorBuilder::tops` or a
-  repeated `celox run --top` names them, each as an instance of its own name
-  under `$root`, with its ports unconnected. Hierarchical names, `%m`,
-  waveform scopes and the VPI and reflection hierarchy then start at a top
-  (`hdl_top.dut`, `$root.hdl_top.dut`): each top is a root scope, as
-  `vpi_iterate(vpiModule, NULL)` returns them. Signals are named from a top,
-  as `signal("hdl_top.clk")` or `child_signal(&[("hdl_top", 0)], "clk")`,
-  and so are forced and live signals. The design's tops are the selected
-  modules: `PreserveTopPorts` keeps the ports of each, `named_signals()`
-  names each top's signals from it (`hdl_top.clk`), `named_hierarchies()`
-  gives each top's hierarchy, and `named_hierarchy()` is `$root` with the
-  tops as its children. Several tops require SystemVerilog sources only and
-  take no parameter overrides.
-- **Observable names.** Interfaces are expanded into the modules that use
-  them: a member `m` of interface instance `h` becomes the signal `h$m`, an
-  interface port at the top becomes ports such as `bus$data`, and a module
-  with a generic `interface` port is copied per connected interface as
-  `M$I`. Instance array elements are addressed by their declared index
-  (`dut.u[3]`, `child_signal(&[("u", 3)], "y")`). A package variable is
-  named `p::v` and a compilation-unit variable `$unit::v` in
-  `sim.signal(…)`. When several compilation units own variables, use
-  `$unit[i]::v` in the host API, where `i` is the zero-based index of
-  the source file. In SV each file still uses `$unit::v` for its own
-  variable. Hierarchical names can address signals, including
-  `string` variables, in both SystemVerilog code and the host API.
-- **Heap and checkpoints.** Strings, class objects, containers, and the
-  objects `process::self()` returns live in a heap collected between time
-  slots and after each `tick`; a `string`, class handle, `process` handle,
-  or virtual interface is stored like a 32-bit integer. A process that
-  ended keeps its status for as long as a `process` handle names it, and
-  its storage is reused once the heap has collected every such handle.
-  Core checkpoints (`checkpoint()` / `restore()`) preserve
-  heap objects, fork children, process handles, random streams, pending
-  strobe/monitor state, and deferred assertion queues. Portable state
-  files are narrower: saving fails while any variable holds a class
-  object, semaphore, mailbox, or exposed `process` handle, while a process
-  waits for a named event or a current-slot trigger is still visible to
-  `triggered`, while strobe output is pending, and for designs with file
-  I/O, source VCD controls, or monitor tasks. Non-null class objects or
-  dynamic containers, and nonempty string/object values in pending NBA
-  writes, host writes, or event-wait baselines, likewise require a core
-  checkpoint. Native images and serialized checkpoints from earlier heap
-  or container layouts must be regenerated.
-- **Loop progress.** A run-time loop in `always_ff` that stops making
-  progress reports a runtime error naming its loop variable.
-- **Memory files.** <a id="memory-files"></a> `$readmemh` and `$readmemb`
-  read their file when they execute (21.4), never when the design is
-  compiled, so compiled code, a JIT cache, and native images see the file
-  as it is then. A load in an `initial` block that neither waits nor reads
-  design state before it runs when each `Simulator` or `Simulation`
-  instance is created, in both APIs; any other load runs at its statement,
-  in `always_ff` at every activation and in `always_comb` whenever the
-  block runs. A relative name is looked up in the working directory of the
-  simulating process. The word-count warning and the errors of a load are
-  `RuntimeEvent::Report`s; an error terminates the load, keeping the words
-  loaded before it, and the simulation continues. An `initial` block that
-  reads loaded words afterwards runs as a process. For the inferred-latch
-  check of `always_comb`, a load assigns all the words it may load.
-  An associative array is loaded when its indices are integral values of
-  at most 64 bits and its elements packed values of at most 64 bits (21.4.1),
-  always at its statement: each word creates or replaces the element of
-  its address, which is the index's bit pattern (`@fffffffe` is the `int`
-  index -2, as in Verilator). Without addresses in the call, a file address
-  may name any index; an address or word that is no member of an
-  enumerated index or element type is an error. An index that selects the
-  array, as in `banks[i++]`, must have no effect. Dynamic arrays and queues
-  of packed integral words up to 64 bits are loaded within their current size.
-  Fixed-size array properties of classes use their declared indices.
-  For fixed unpacked arrays of enumerated words, a value outside the resolved
-  set of enum members terminates the load at that word (21.4.2). The check
-  compares the full element width and distinguishes X and Z in four-state members.
+- [Host clocks and resets](./systemverilog-execution#clocks), [top-level modules](./systemverilog-execution#tops) and [signal names](./systemverilog-execution#names)
+- <a id="final-procedures"></a> [Termination and `final`](./systemverilog-execution#final-procedures). Reaching the end of `run_until()` does not run `final` procedures.
+- [Reports](./systemverilog-execution#reports) and [loop errors](./systemverilog-execution#loop-progress)
+- [Covergroup scheduling](./systemverilog-execution#covergroups) and [what checkpoints preserve](./systemverilog-execution#checkpoints)
+- <a id="memory-files"></a> [Memory files](./systemverilog-execution#memory-files). `$readmemh` and `$readmemb` look up relative paths in the working directory of the running simulation.
 
 ## Mixing Veryl and SystemVerilog {#mixed-language}
 
