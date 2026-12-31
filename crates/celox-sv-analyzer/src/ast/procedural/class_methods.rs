@@ -215,7 +215,21 @@ impl BodyBuilder<'_, '_, '_> {
         result: &str,
         arguments: &[celox_sv_syntax::Argument],
     ) -> Converted<Vec<Stmt>> {
-        let native = self.syntax().declarations();
+        let mut body = self.constructor_setup(class, this, result);
+        body.extend(self.constructor_super_new(class, this, arguments)?);
+        body.extend(self.constructor_property_initializers(class, this)?);
+        Ok(body)
+    }
+
+    /// Initial constructor bookkeeping before any base call or formal unpacking:
+    /// return `this` as `result`, register constraint programs, and record the
+    /// enclosing module instance before a base constructor may call an override.
+    pub(super) fn constructor_setup(
+        &mut self,
+        class: &classes::Class,
+        this: &str,
+        result: &str,
+    ) -> Vec<Stmt> {
         let mut body = vec![Stmt::Assign {
             lhs: LValue::Ident(result.to_owned()),
             rhs: Expr::Ident(this.to_owned()),
@@ -242,56 +256,104 @@ impl BodyBuilder<'_, '_, '_> {
                 ],
             )));
         }
-        if let Some(base) = &class.base {
-            let base = classes::class(
+        body
+    }
+
+    /// Call the base class constructor with `arguments`, evaluated in the
+    /// constructor's current scope (IEEE 1800-2023 8.15, 8.17).
+    pub(super) fn constructor_super_new(
+        &mut self,
+        class: &classes::Class,
+        this: &str,
+        arguments: &[celox_sv_syntax::Argument],
+    ) -> Converted<Vec<Stmt>> {
+        let native = self.syntax().declarations();
+        let Some(base) = &class.base else {
+            return Ok(Vec::new());
+        };
+        let base = classes::class(
+            &self.tree,
+            self.session,
+            base,
+            &self.dims.const_env,
+            &self.dims.type_aliases,
+        )?;
+        if let Some(method) = base.method("new") {
+            expression_binding::check_member_access(
                 &self.tree,
                 self.session,
-                base,
-                &self.dims.const_env,
-                &self.dims.type_aliases,
+                &self.dims,
+                &method.owner,
+                &method.name,
+                method.qualifiers.local,
+                method.qualifiers.protected,
             )?;
-            if let Some(method) = base.method("new") {
-                expression_binding::check_member_access(
-                    &self.tree,
-                    self.session,
-                    &self.dims,
-                    &method.owner,
-                    &method.name,
-                    method.qualifiers.local,
-                    method.qualifiers.protected,
-                )?;
-            }
-            let mut args = vec![Some(Expr::Ident(this.to_owned()))];
-            let (actuals, order) = base.constructor_arguments(arguments)?;
-            let name = classes::Class::subroutine_name(&base.name, "new");
-            for (index, actual) in actuals.into_iter().enumerate() {
-                args.push(
-                    actual
-                        .map(|value| {
-                            // The formals start with the object's handle.
-                            let mut value = expression_binding::bind_argument(
-                                &name,
-                                index + 1,
-                                value,
-                                native,
-                                &self.tree,
-                                &self.dims,
-                                self.session,
-                            )?;
-                            self.rename_expr(&mut value);
-                            Ok::<_, AnalyzerError>(value)
-                        })
-                        .transpose()?,
-                );
-            }
-            body.push(Stmt::Call {
-                name,
-                args,
-                arg_order: std::iter::once(0)
-                    .chain(order.into_iter().map(|index| index + 1))
-                    .collect(),
-            });
         }
+        let mut args = vec![Some(Expr::Ident(this.to_owned()))];
+        let (actuals, order) = base.constructor_arguments(arguments)?;
+        let name = classes::Class::subroutine_name(&base.name, "new");
+        for (index, actual) in actuals.into_iter().enumerate() {
+            args.push(
+                actual
+                    .map(|value| {
+                        // The formals start with the object's handle.
+                        let mut value = expression_binding::bind_argument(
+                            &name,
+                            index + 1,
+                            value,
+                            native,
+                            &self.tree,
+                            &self.dims,
+                            self.session,
+                        )?;
+                        self.rename_expr(&mut value);
+                        Ok::<_, AnalyzerError>(value)
+                    })
+                    .transpose()?,
+            );
+        }
+        Ok(vec![Stmt::Call {
+            name,
+            args,
+            arg_order: std::iter::once(0)
+                .chain(order.into_iter().map(|index| index + 1))
+                .collect(),
+        }])
+    }
+
+    /// Initialize `class`'s own properties in class scope + `this`, temporarily
+    /// popping the constructor's formal/local scope so `new()`'s formal
+    /// parameters and leading declarations do not shadow class or enclosing
+    /// scope names (IEEE 1800-2023 8.7, 8.17, 23.9).
+    pub(super) fn constructor_property_initializers_in_class_scope(
+        &mut self,
+        class: &classes::Class,
+        this: &str,
+    ) -> Converted<Vec<Stmt>> {
+        let dims = self.dims.clone();
+        let type_aliases = self.type_aliases.clone();
+        let names = self.names.clone();
+        let tree = self.tree.clone();
+        let outer_contexts = self.outer_contexts.clone();
+        self.pop_scope();
+        let result = self.constructor_property_initializers(class, this);
+        self.dims = dims;
+        self.type_aliases = type_aliases;
+        self.names = names;
+        self.tree = tree;
+        self.outer_contexts = outer_contexts;
+        result
+    }
+
+    /// Initialize the properties declared by `class` itself (IEEE 1800-2023
+    /// 8.7, 8.17).
+    pub(super) fn constructor_property_initializers(
+        &mut self,
+        class: &classes::Class,
+        this: &str,
+    ) -> Converted<Vec<Stmt>> {
+        let native = self.syntax().declarations();
+        let mut body = Vec::new();
         let own = class.base_properties..class.properties.len();
         for (index, property) in own.clone().zip(class.own_properties()) {
             body.extend(self.aggregate_initializers(class, this, index)?);
@@ -405,7 +467,510 @@ impl BodyBuilder<'_, '_, '_> {
         body.extend(self.aggregate_initializers(class, this, own.end)?);
         Ok(body)
     }
+}
 
+/// Enforce IEEE 1800-2023 8.19 for uninitialized instance `const` properties
+/// inside `class`'s constructor: each such property may be assigned only on
+/// `this` (never on another object handle) and at most once on any execution
+/// path.
+pub(super) fn check_constructor_const_assignments(
+    class: &classes::Class,
+    this: &str,
+    sections: &[&[Stmt]],
+) -> Converted<()> {
+    let const_fields: HashMap<system_functions::ObjectField, (&classes::Property, usize)> = class
+        .own_properties()
+        .iter()
+        .filter(|property| property.constant && property.initializer.is_none())
+        .enumerate()
+        .map(|(index, property)| (property.field, (property, index)))
+        .collect();
+    if const_fields.is_empty() {
+        return Ok(());
+    }
+    let checker = ConstChecker { this, const_fields };
+    let mut state = ConstFlowState::empty();
+    let mut exits = ConstExits::default();
+    for section in sections {
+        checker.check_stmts(section, &mut state, &mut exits)?;
+    }
+    Ok(())
+}
+
+#[derive(Clone)]
+struct ConstFlowState {
+    /// Indices of own uninitialized `const` properties that may already have
+    /// been assigned along some control-flow path reaching this point.
+    assigned: HashSet<usize>,
+    /// Synthetic saved-operand temporaries (`update%...`) known to hold `this`.
+    this_temps: HashSet<String>,
+    reachable: bool,
+}
+
+impl ConstFlowState {
+    fn empty() -> Self {
+        Self {
+            assigned: HashSet::default(),
+            this_temps: HashSet::default(),
+            reachable: true,
+        }
+    }
+
+    fn unreachable() -> Self {
+        Self {
+            assigned: HashSet::default(),
+            this_temps: HashSet::default(),
+            reachable: false,
+        }
+    }
+
+    fn merge_from(&mut self, other: &Self) {
+        if !other.reachable {
+            return;
+        }
+        if !self.reachable {
+            *self = other.clone();
+            return;
+        }
+        self.assigned.extend(other.assigned.iter().copied());
+        self.this_temps
+            .retain(|name| other.this_temps.contains(name));
+    }
+}
+
+#[derive(Default)]
+struct ConstExits {
+    breaks: Vec<HashSet<usize>>,
+    continues: Vec<HashSet<usize>>,
+    disables: HashMap<u64, Vec<HashSet<usize>>>,
+}
+
+struct ConstChecker<'a> {
+    this: &'a str,
+    const_fields: HashMap<system_functions::ObjectField, (&'a classes::Property, usize)>,
+}
+
+impl ConstChecker<'_> {
+    fn is_this(&self, receiver: Option<&Expr>, state: &ConstFlowState) -> bool {
+        matches!(
+            receiver,
+            Some(Expr::Ident(name)) if name == self.this || state.this_temps.contains(name)
+        )
+    }
+
+    fn record_write(
+        &self,
+        field: &system_functions::ObjectField,
+        receiver: Option<&Expr>,
+        state: &mut ConstFlowState,
+    ) -> Converted<()> {
+        if let Some(&(property, index)) = self.const_fields.get(field)
+            && (!self.is_this(receiver, state) || !state.assigned.insert(index))
+        {
+            return Err(AnalyzerError::ConstPropertyAssignment {
+                owner: property.owner.clone(),
+                name: property.name.clone(),
+            });
+        }
+        Ok(())
+    }
+
+    fn check_stmts(
+        &self,
+        stmts: &[Stmt],
+        state: &mut ConstFlowState,
+        exits: &mut ConstExits,
+    ) -> Converted<()> {
+        let mut dead: Option<(ConstFlowState, ConstExits)> = None;
+        for stmt in stmts {
+            if !state.reachable {
+                let (dead_state, dead_exits) =
+                    dead.get_or_insert_with(|| (ConstFlowState::empty(), ConstExits::default()));
+                self.check_stmt(stmt, dead_state, dead_exits)?;
+                continue;
+            }
+            self.check_stmt(stmt, state, exits)?;
+        }
+        Ok(())
+    }
+
+    fn check_loop_iteration(
+        &self,
+        kind: &LoopKind<Expr>,
+        condition: Option<&Expr>,
+        step: &[Stmt],
+        body: &[Stmt],
+        start: &ConstFlowState,
+        exits: &mut ConstExits,
+    ) -> Converted<ConstFlowState> {
+        let mut iter = start.clone();
+        if !matches!(kind, LoopKind::DoWhile)
+            && let Some(cond) = condition
+        {
+            self.check_expr(cond, &mut iter)?;
+        }
+        self.check_stmts(body, &mut iter, exits)?;
+        for continued in std::mem::take(&mut exits.continues) {
+            iter.merge_from(&ConstFlowState {
+                assigned: continued,
+                this_temps: HashSet::default(),
+                reachable: true,
+            });
+        }
+        if iter.reachable {
+            self.check_stmts(step, &mut iter, exits)?;
+            if matches!(kind, LoopKind::DoWhile)
+                && let Some(cond) = condition
+            {
+                self.check_expr(cond, &mut iter)?;
+            }
+        }
+        Ok(iter)
+    }
+
+    fn check_stmt(
+        &self,
+        stmt: &Stmt,
+        state: &mut ConstFlowState,
+        exits: &mut ConstExits,
+    ) -> Converted<()> {
+        match stmt {
+            Stmt::Assign { lhs, rhs, .. } => {
+                self.check_expr(rhs, state)?;
+                if let LValue::Ident(name) = lhs {
+                    if name.starts_with("update%")
+                        && matches!(
+                            rhs,
+                            Expr::Ident(src) if src == self.this || state.this_temps.contains(src)
+                        )
+                    {
+                        state.this_temps.insert(name.clone());
+                    } else {
+                        state.this_temps.remove(name);
+                    }
+                } else {
+                    state.this_temps.remove(lhs.name());
+                }
+            }
+            Stmt::AssignConcat { parts, rhs, .. } => {
+                self.check_expr(rhs, state)?;
+                for part in parts {
+                    state.this_temps.remove(part.name());
+                }
+            }
+            Stmt::ProceduralAssign { lhs, rhs }
+            | Stmt::Force { lhs, rhs, .. }
+            | Stmt::ForceStore { lhs, rhs } => {
+                self.check_expr(rhs, state)?;
+                state.this_temps.remove(lhs.name());
+            }
+            Stmt::Deassign { lhs } | Stmt::Release { lhs, .. } => {
+                state.this_temps.remove(lhs.name());
+            }
+            Stmt::Local { name, init } => {
+                if let Some(expr) = init {
+                    self.check_expr(expr, state)?;
+                }
+                state.this_temps.remove(name);
+            }
+            Stmt::Eval(expr) => self.check_expr(expr, state)?,
+            Stmt::Call {
+                args, arg_order, ..
+            } => self.check_call_args(args, arg_order, state)?,
+            Stmt::SystemTask { args, .. } => {
+                for arg in args {
+                    if let SystemTaskArg::Expr(expr) = arg {
+                        self.check_expr(expr, state)?;
+                    }
+                }
+            }
+            Stmt::Return(expr) => {
+                if let Some(expr) = expr {
+                    self.check_expr(expr, state)?;
+                }
+                state.reachable = false;
+            }
+            Stmt::Break => {
+                if state.reachable {
+                    exits.breaks.push(state.assigned.clone());
+                }
+                state.reachable = false;
+            }
+            Stmt::Continue => {
+                if state.reachable {
+                    exits.continues.push(state.assigned.clone());
+                }
+                state.reachable = false;
+            }
+            Stmt::DisableBlock(id) => {
+                if state.reachable {
+                    exits
+                        .disables
+                        .entry(*id)
+                        .or_default()
+                        .push(state.assigned.clone());
+                }
+                state.reachable = false;
+            }
+            Stmt::Block { id, body } => {
+                let outer = exits.disables.remove(id);
+                self.check_stmts(body, state, exits)?;
+                if let Some(escaped) = exits.disables.remove(id) {
+                    for assigned in escaped {
+                        state.merge_from(&ConstFlowState {
+                            assigned,
+                            this_temps: HashSet::default(),
+                            reachable: true,
+                        });
+                    }
+                }
+                if let Some(outer) = outer {
+                    exits.disables.insert(*id, outer);
+                }
+            }
+            Stmt::If {
+                condition,
+                then_body,
+                else_body,
+            } => {
+                self.check_expr(condition, state)?;
+                let mut then_state = state.clone();
+                self.check_stmts(then_body, &mut then_state, exits)?;
+                let mut else_state = state.clone();
+                self.check_stmts(else_body, &mut else_state, exits)?;
+                let mut merged = ConstFlowState::unreachable();
+                merged.merge_from(&then_state);
+                merged.merge_from(&else_state);
+                *state = merged;
+            }
+            Stmt::Case {
+                selector,
+                items,
+                default,
+                ..
+            } => {
+                self.check_expr(selector, state)?;
+                for item in items {
+                    for label in &item.labels {
+                        match label {
+                            CaseLabel::Value(expr) => self.check_expr(expr, state)?,
+                            CaseLabel::Range { low, high } => {
+                                self.check_expr(low, state)?;
+                                self.check_expr(high, state)?;
+                            }
+                        }
+                    }
+                }
+                let mut merged = ConstFlowState::unreachable();
+                for item in items {
+                    let mut arm = state.clone();
+                    self.check_stmts(&item.body, &mut arm, exits)?;
+                    merged.merge_from(&arm);
+                }
+                if let Some(default) = default {
+                    let mut arm = state.clone();
+                    self.check_stmts(default, &mut arm, exits)?;
+                    merged.merge_from(&arm);
+                } else {
+                    merged.merge_from(state);
+                }
+                *state = merged;
+            }
+            Stmt::Loop {
+                kind,
+                init,
+                condition,
+                step,
+                body,
+            } => {
+                self.check_stmts(init, state, exits)?;
+                if let LoopKind::Repeat(count) = kind {
+                    self.check_expr(count, state)?;
+                }
+                let outer_breaks = std::mem::take(&mut exits.breaks);
+                let outer_continues = std::mem::take(&mut exits.continues);
+                let mut back =
+                    self.check_loop_iteration(kind, condition.as_ref(), step, body, state, exits)?;
+                // A second iteration is reachable whenever the loop body can
+                // reach its back-edge; re-check with all assignments made in
+                // the first iteration so assignments inside loops are rejected.
+                if back.reachable && back.assigned != state.assigned {
+                    let mut second_start = state.clone();
+                    second_start.merge_from(&back);
+                    back = self.check_loop_iteration(
+                        kind,
+                        condition.as_ref(),
+                        step,
+                        body,
+                        &second_start,
+                        exits,
+                    )?;
+                }
+                let mut after = ConstFlowState::unreachable();
+                match kind {
+                    LoopKind::Forever | LoopKind::EventBlock => {}
+                    LoopKind::DoWhile => after.merge_from(&back),
+                    LoopKind::For | LoopKind::While | LoopKind::Repeat(_) => {
+                        after.merge_from(state);
+                        after.merge_from(&back);
+                    }
+                }
+                for broke in std::mem::take(&mut exits.breaks) {
+                    after.merge_from(&ConstFlowState {
+                        assigned: broke,
+                        this_temps: HashSet::default(),
+                        reachable: true,
+                    });
+                }
+                exits.breaks = outer_breaks;
+                exits.continues = outer_continues;
+                *state = after;
+            }
+            Stmt::Fork { branches, .. } => {
+                for branch in branches {
+                    let mut branch_state = ConstFlowState {
+                        assigned: state.assigned.clone(),
+                        this_temps: state.this_temps.clone(),
+                        reachable: true,
+                    };
+                    self.check_stmts(branch, &mut branch_state, exits)?;
+                    state.assigned.extend(branch_state.assigned);
+                    state
+                        .this_temps
+                        .retain(|name| branch_state.this_temps.contains(name));
+                }
+            }
+            Stmt::DelayedNonblocking {
+                control,
+                assignment,
+                ..
+            } => {
+                self.check_stmt(control, state, exits)?;
+                self.check_stmt(assignment, state, exits)?;
+            }
+            Stmt::Postponed(stmts) => self.check_stmts(stmts, state, exits)?,
+            Stmt::Delay { amount, .. } | Stmt::Wait(amount) => self.check_expr(amount, state)?,
+            Stmt::WaitEvent(items) => {
+                for item in items {
+                    self.check_expr(&item.expr, state)?;
+                    if let Some(iff) = &item.iff {
+                        self.check_expr(iff, state)?;
+                    }
+                }
+            }
+            Stmt::WaitImplicit { .. }
+            | Stmt::WaitFork
+            | Stmt::DisableFork
+            | Stmt::DeferActive
+            | Stmt::AssertionRegion { .. } => {}
+        }
+        Ok(())
+    }
+
+    fn check_call_args(
+        &self,
+        args: &[Option<Expr>],
+        arg_order: &[usize],
+        state: &mut ConstFlowState,
+    ) -> Converted<()> {
+        if arg_order.is_empty() {
+            for arg in args.iter().flatten() {
+                self.check_expr(arg, state)?;
+            }
+        } else {
+            for &index in arg_order {
+                if let Some(Some(arg)) = args.get(index) {
+                    self.check_expr(arg, state)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn check_expr(&self, expr: &Expr, state: &mut ConstFlowState) -> Converted<()> {
+        match expr {
+            Expr::Ident(_) | Expr::Literal(_) => {}
+            Expr::Select { expr, .. } | Expr::Resize { expr, .. } | Expr::Unary { expr, .. } => {
+                self.check_expr(expr, state)?;
+            }
+            Expr::Concat(parts) | Expr::RepeatConcat { parts, .. } => {
+                for part in parts {
+                    self.check_expr(part, state)?;
+                }
+            }
+            Expr::Binary { left, op, right } => {
+                self.check_expr(left, state)?;
+                if matches!(op, BinaryOp::LogicAnd | BinaryOp::LogicOr) {
+                    let mut right_state = state.clone();
+                    self.check_expr(right, &mut right_state)?;
+                    state.merge_from(&right_state);
+                } else {
+                    self.check_expr(right, state)?;
+                }
+            }
+            Expr::Mux {
+                condition,
+                then_expr,
+                else_expr,
+            } => {
+                self.check_expr(condition, state)?;
+                let mut then_state = state.clone();
+                self.check_expr(then_expr, &mut then_state)?;
+                let mut else_state = state.clone();
+                self.check_expr(else_expr, &mut else_state)?;
+                let mut merged = ConstFlowState::unreachable();
+                merged.merge_from(&then_state);
+                merged.merge_from(&else_state);
+                *state = merged;
+            }
+            Expr::Inside { expr, items } => {
+                self.check_expr(expr, state)?;
+                for item in items {
+                    match item {
+                        InsideItem::Value(value) => self.check_expr(value, state)?,
+                        InsideItem::Range { low, high } => {
+                            self.check_expr(low, state)?;
+                            self.check_expr(high, state)?;
+                        }
+                    }
+                }
+            }
+            Expr::Call {
+                callee,
+                args,
+                arg_order,
+            } => {
+                self.check_call_args(args, arg_order, state)?;
+                if let Callee::Object(op) = callee {
+                    match op.as_ref() {
+                        system_functions::ObjectOp::Store(field) => {
+                            self.record_write(field, args.first().and_then(Option::as_ref), state)?;
+                        }
+                        system_functions::ObjectOp::Container { op, .. } if op.mutates() => {
+                            if let Some(Some(Expr::Call {
+                                callee: Callee::Object(load_op),
+                                args: load_args,
+                                ..
+                            })) = args.first()
+                                && let system_functions::ObjectOp::Load(field) = load_op.as_ref()
+                            {
+                                self.record_write(
+                                    field,
+                                    load_args.first().and_then(Option::as_ref),
+                                    state,
+                                )?;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl BodyBuilder<'_, '_, '_> {
     /// The initializers of the properties of unpacked structure type that
     /// `class` declares before its property `position`.
     pub(super) fn aggregate_initializers(

@@ -607,14 +607,13 @@ impl<'a, 'b, 'c> BodyBuilder<'a, 'b, 'c> {
             ty
         };
         let hidden = self.hidden(storage).1;
-        statements.push(Stmt::Assign {
-            lhs: LValue::Ident(hidden.clone()),
-            rhs: Expr::Resize {
+        statements.push(Stmt::Local {
+            name: hidden.clone(),
+            init: Some(Expr::Resize {
                 expr: Box::new(value),
                 width: layout.width(),
                 signed: layout.signed(),
-            },
-            nonblocking: false,
+            }),
         });
         Ok((statements, Expr::Ident(hidden), layout))
     }
@@ -640,10 +639,9 @@ impl<'a, 'b, 'c> BodyBuilder<'a, 'b, 'c> {
             if let Some(shape) = self.dims.get(&binding.name).cloned() {
                 self.dims.insert(unique.clone(), shape);
             }
-            statements.push(Stmt::Assign {
-                lhs: LValue::Ident(unique),
-                rhs: binding.typed_value(),
-                nonblocking: false,
+            statements.push(Stmt::Local {
+                name: unique,
+                init: Some(binding.typed_value()),
             });
         }
         Ok(statements)
@@ -1099,10 +1097,9 @@ impl<'a, 'b, 'c> BodyBuilder<'a, 'b, 'c> {
                         let element =
                             (!binding.ty.unpacked_ranges.is_empty()).then_some(binding.ty.kind());
                         substitutions.insert(unique.clone(), (value.clone(), element));
-                        bindings.push(Stmt::Assign {
-                            lhs: LValue::Ident(unique),
-                            rhs: value,
-                            nonblocking: false,
+                        bindings.push(Stmt::Local {
+                            name: unique,
+                            init: Some(value),
                         });
                     }
                 }
@@ -1303,9 +1300,14 @@ pub(super) fn pattern_read_names(statements: &[Stmt], condition: &Expr) -> Vec<S
             Stmt::If { condition, .. } | Stmt::Wait(condition) | Stmt::Eval(condition) => {
                 expr_names(condition, &mut read)
             }
-            Stmt::Local {
-                init: Some(init), ..
-            } => expr_names(init, &mut read),
+            Stmt::Local { name, init } => {
+                if !written.contains(name) {
+                    written.push(name.clone());
+                }
+                if let Some(init) = init {
+                    expr_names(init, &mut read);
+                }
+            }
             _ => {}
         });
     }

@@ -194,12 +194,28 @@ impl Lowering<'_> {
                         lowered.push(set_select(select, 0));
                     }
                 }
-                Stmt::Assign { ref lhs, .. } if self.targets.contains_key(lhs.name()) => {
+                Stmt::Assign {
+                    ref lhs, ref rhs, ..
+                } if self.targets.contains_key(lhs.name()) => {
                     let (select, _) = &self.targets[lhs.name()];
+                    // Overriding a procedural assignment suppresses the store
+                    // to the target, not the side effects of evaluating the
+                    // RHS or dynamic select indices (IEEE 1800-2023 10.6.1).
+                    let mut else_body = Vec::new();
+                    if let LValue::Select { msb, lsb, .. } = lhs {
+                        if inlining::effectful_position(lsb) {
+                            else_body.push(Stmt::Eval(parameters::const_expr_to_expr(lsb.clone())));
+                        } else if inlining::effectful_position(msb) {
+                            else_body.push(Stmt::Eval(parameters::const_expr_to_expr(msb.clone())));
+                        }
+                    }
+                    if inlining::effectful(rhs) {
+                        else_body.push(Stmt::Eval(rhs.clone()));
+                    }
                     lowered.push(Stmt::If {
                         condition: select_is(select, 0),
                         then_body: vec![stmt],
-                        else_body: Vec::new(),
+                        else_body,
                     });
                 }
                 _ => {

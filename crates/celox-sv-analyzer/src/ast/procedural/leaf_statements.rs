@@ -567,33 +567,69 @@ impl BodyBuilder<'_, '_, '_> {
                     // for the enclosing block first.
                     *targeted = true;
                     Ok(vec![Stmt::DisableBlock(*id)])
-                } else if let Some((_, handle, armed, targeted)) = self
+                } else if let Some(position) = self
                     .fork_blocks
-                    .iter_mut()
-                    .rev()
-                    .find(|(label, _, _, _)| *label == name)
+                    .iter()
+                    .rposition(|(label, _, _, _)| *label == name)
                 {
-                    *targeted = true;
-                    let (handle, armed) = (handle.clone(), armed.clone());
-                    Ok(vec![Stmt::If {
-                        condition: Expr::Ident(armed.clone()),
-                        then_body: vec![
-                            Stmt::Eval(events::call(
-                                celox_design::ProcessOp::Kill,
-                                vec![Expr::Ident(handle.clone())],
+                    let queue_ty = self.fork_handle_queue_type()?;
+                    let layout = queue_ty
+                        .container()
+                        .expect("a queue of process handles")
+                        .layout
+                        .clone();
+                    let handles_var = if self.fork_blocks[position].1.is_empty() {
+                        let queue = self.hidden(queue_ty).1;
+                        self.fork_blocks[position].1 = queue.clone();
+                        queue
+                    } else {
+                        self.fork_blocks[position].1.clone()
+                    };
+                    self.fork_blocks[position].3 = true;
+                    let process_ty = classes::handle(&mut self.session.types, processes::CLASS);
+                    let target_handle = self.hidden(process_ty).1;
+                    Ok(vec![Stmt::Loop {
+                        kind: LoopKind::While,
+                        init: Vec::new(),
+                        condition: Some(Expr::Binary {
+                            left: Box::new(containers::call(
+                                ContainerOp::Size,
+                                layout.clone(),
+                                vec![Expr::Ident(handles_var.clone())],
                             )),
-                            Stmt::Assign {
-                                lhs: LValue::Ident(armed),
-                                rhs: Expr::Literal("1'b0".into()),
-                                nonblocking: false,
+                            op: BinaryOp::Gt,
+                            right: Box::new(Expr::Literal("0".into())),
+                        }),
+                        step: Vec::new(),
+                        body: vec![
+                            Stmt::Local {
+                                name: target_handle.clone(),
+                                init: Some(containers::call(
+                                    ContainerOp::PopBack,
+                                    layout,
+                                    vec![Expr::Ident(handles_var)],
+                                )),
                             },
-                            Stmt::Assign {
-                                lhs: LValue::Ident(handle),
-                                rhs: Expr::Literal("32'b0".into()),
-                                nonblocking: false,
+                            Stmt::If {
+                                condition: Expr::Binary {
+                                    left: Box::new(Expr::Ident(target_handle.clone())),
+                                    op: BinaryOp::Ne,
+                                    right: Box::new(Expr::Literal("32'b0".into())),
+                                },
+                                then_body: vec![
+                                    Stmt::Eval(events::call(
+                                        celox_design::ProcessOp::Kill,
+                                        vec![Expr::Ident(target_handle.clone())],
+                                    )),
+                                    Stmt::Assign {
+                                        lhs: LValue::Ident(target_handle),
+                                        rhs: Expr::Literal("32'b0".into()),
+                                        nonblocking: false,
+                                    },
+                                ],
+                                else_body: Vec::new(),
                             },
                         ],
-                        else_body: Vec::new(),
                     }])
                 } else {
                     // A block outside the statement, which the

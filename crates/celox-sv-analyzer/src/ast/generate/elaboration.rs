@@ -6,6 +6,15 @@ use std::sync::Arc;
 /// far, which numbers its unnamed blocks (IEEE 1800-2023 27.6), in the
 /// counts of an elaboration.
 type Ordinal = usize;
+struct ScopeCounter {
+    ordinal: usize,
+    explicit_names: Arc<HashSet<String>>,
+}
+#[derive(Clone)]
+struct GenerateOrdinal {
+    number: usize,
+    explicit_names: Arc<HashSet<String>>,
+}
 enum Job {
     ExitScope,
     Item {
@@ -16,20 +25,20 @@ enum Job {
     Block {
         id: BodyItemId,
         parent: Arc<Scope>,
-        ordinal: usize,
+        ordinal: GenerateOrdinal,
         index: Option<(String, i128)>,
     },
     Loop {
         id: BodyItemId,
         parent: Arc<Scope>,
-        ordinal: usize,
+        ordinal: GenerateOrdinal,
         value: i128,
         control: LoopControl,
     },
     Update {
         id: BodyItemId,
         iteration: Arc<Scope>,
-        ordinal: usize,
+        ordinal: GenerateOrdinal,
         value: i128,
         control: LoopControl,
     },
@@ -181,7 +190,17 @@ impl<'a, 'b> Elaborator<'a, 'b> {
             pending.extend(nested);
         }
         let scope = Arc::new(scope);
-        let mut ordinals = vec![0];
+        let root_unit = self.tree.root_unit().ok();
+        let root_items = root_unit.map_or(ids.as_slice(), |unit| unit.items.as_slice());
+        let root_names = Arc::new(collect_scope_names(
+            self.tree.declarations(),
+            root_unit,
+            root_items,
+        ));
+        let mut ordinals = vec![ScopeCounter {
+            ordinal: 0,
+            explicit_names: root_names,
+        }];
         let ordinal = 0;
         let mut jobs = ids
             .into_iter()
@@ -225,7 +244,7 @@ impl<'a, 'b> Elaborator<'a, 'b> {
         job: Job,
         jobs: &mut Vec<Job>,
         contexts: &mut Contexts<'b>,
-        ordinals: &mut Vec<usize>,
+        ordinals: &mut Vec<ScopeCounter>,
     ) -> Result<(), AnalyzerError> {
         match job {
             Job::ExitScope => {
@@ -278,7 +297,7 @@ impl<'a, 'b> Elaborator<'a, 'b> {
         scope: Arc<Scope>,
         ordinal: Ordinal,
         jobs: &mut Vec<Job>,
-        ordinals: &mut [usize],
+        ordinals: &mut [ScopeCounter],
     ) -> Result<(), AnalyzerError> {
         let kind = &self.tree.syntax_tree.declarations().body_item(id).kind;
         if let BodyItemKind::Region(items) = kind {
@@ -300,8 +319,11 @@ impl<'a, 'b> Elaborator<'a, 'b> {
                 | BodyItemKind::Case { .. }
                 | BodyItemKind::Loop { .. }
         ) {
-            ordinals[ordinal] += 1;
-            let number = ordinals[ordinal];
+            ordinals[ordinal].ordinal += 1;
+            let gen_ordinal = GenerateOrdinal {
+                number: ordinals[ordinal].ordinal,
+                explicit_names: ordinals[ordinal].explicit_names.clone(),
+            };
             match kind {
                 BodyItemKind::Conditional {
                     condition,
@@ -321,7 +343,7 @@ impl<'a, 'b> Elaborator<'a, 'b> {
                         jobs.push(Job::Block {
                             id,
                             parent: scope,
-                            ordinal: number,
+                            ordinal: gen_ordinal,
                             index: None,
                         });
                     }
@@ -331,7 +353,7 @@ impl<'a, 'b> Elaborator<'a, 'b> {
                         jobs.push(Job::Block {
                             id,
                             parent: scope,
-                            ordinal: number,
+                            ordinal: gen_ordinal,
                             index: None,
                         });
                     }
@@ -365,7 +387,7 @@ impl<'a, 'b> Elaborator<'a, 'b> {
                     jobs.push(Job::Loop {
                         id,
                         parent: Self::loop_scope(scope, name),
-                        ordinal: number,
+                        ordinal: gen_ordinal,
                         value,
                         control: LoopControl::default(),
                     });
@@ -378,18 +400,24 @@ impl<'a, 'b> Elaborator<'a, 'b> {
             jobs.push(Job::Block {
                 id,
                 parent: scope,
-                ordinal: 0,
+                ordinal: GenerateOrdinal {
+                    number: 0,
+                    explicit_names: ordinals[ordinal].explicit_names.clone(),
+                },
                 index: None,
             });
             return Ok(());
         }
         if matches!(kind, BodyItemKind::Block { .. }) {
             // The standalone block has the scope and ordinal of `if (1)`.
-            ordinals[ordinal] += 1;
+            ordinals[ordinal].ordinal += 1;
             jobs.push(Job::Block {
                 id,
                 parent: scope,
-                ordinal: ordinals[ordinal],
+                ordinal: GenerateOrdinal {
+                    number: ordinals[ordinal].ordinal,
+                    explicit_names: ordinals[ordinal].explicit_names.clone(),
+                },
                 index: None,
             });
             return Ok(());
@@ -401,11 +429,11 @@ impl<'a, 'b> Elaborator<'a, 'b> {
         &mut self,
         id: BodyItemId,
         parent: Arc<Scope>,
-        ordinal: usize,
+        ordinal: GenerateOrdinal,
         index: Option<(String, i128)>,
         jobs: &mut Vec<Job>,
         contexts: &mut Contexts<'b>,
-        ordinals: &mut Vec<usize>,
+        ordinals: &mut Vec<ScopeCounter>,
     ) -> Result<(), AnalyzerError> {
         let kind = &self.tree.syntax_tree.declarations().body_item(id).kind;
         if index.is_none()
@@ -414,7 +442,10 @@ impl<'a, 'b> Elaborator<'a, 'b> {
                 BodyItemKind::Conditional { .. } | BodyItemKind::Case { .. }
             )
         {
-            ordinals.push(ordinal - 1);
+            ordinals.push(ScopeCounter {
+                ordinal: ordinal.number - 1,
+                explicit_names: ordinal.explicit_names,
+            });
             jobs.push(Job::Item {
                 id,
                 scope: parent,
@@ -451,7 +482,8 @@ impl<'a, 'b> Elaborator<'a, 'b> {
                 .insert(label.clone());
         }
         let unnamed = name.is_none();
-        let name = name.unwrap_or_else(|| format!("genblk{ordinal}"));
+        let name =
+            name.unwrap_or_else(|| unnamed_block_name(ordinal.number, &ordinal.explicit_names));
         if self.keep_parameters && parent.path.is_empty() {
             self.scopes.roots.insert(name.clone());
         }
@@ -520,7 +552,14 @@ impl<'a, 'b> Elaborator<'a, 'b> {
         self.tree.generate_scope = outer;
         let scope = Arc::new(prepared?);
         jobs.push(Job::ExitScope);
-        ordinals.push(0);
+        let mut child_names = collect_scope_names(self.tree.declarations(), None, &children);
+        if let Some((var, _)) = &index {
+            child_names.insert(var.clone());
+        }
+        ordinals.push(ScopeCounter {
+            ordinal: 0,
+            explicit_names: Arc::new(child_names),
+        });
         let counter = ordinals.len() - 1;
         for id in children.into_iter().rev() {
             jobs.push(Job::Item {
@@ -559,7 +598,7 @@ impl<'a, 'b> Elaborator<'a, 'b> {
         &mut self,
         id: BodyItemId,
         parent: Arc<Scope>,
-        ordinal: usize,
+        ordinal: GenerateOrdinal,
         value: i128,
         mut control: LoopControl,
         jobs: &mut Vec<Job>,
@@ -635,7 +674,7 @@ impl<'a, 'b> Elaborator<'a, 'b> {
         jobs.push(Job::Update {
             id,
             iteration: iteration.clone(),
-            ordinal,
+            ordinal: ordinal.clone(),
             value,
             control,
         });
@@ -798,6 +837,275 @@ struct LoopControl {
     checkpoint: i32,
     range: Option<std::ops::RangeInclusive<i32>>,
     delta: Option<i32>,
+}
+
+/// External name for an unnamed generate block (IEEE 1800-2023 27.6):
+/// `genblk<ordinal>`, inserting leading zeros before `<ordinal>` until the
+/// name does not conflict with any explicitly declared identifier in the
+/// enclosing scope.
+fn unnamed_block_name(ordinal: usize, explicit_names: &HashSet<String>) -> String {
+    let mut zeros = 0;
+    loop {
+        let candidate = format!("genblk{}{ordinal}", "0".repeat(zeros));
+        if !explicit_names.contains(&candidate) {
+            return candidate;
+        }
+        zeros += 1;
+    }
+}
+
+/// Collect explicitly declared identifiers directly in the enclosing scope
+/// (module/interface/program or outer generate block), including explicitly
+/// named generate blocks, for IEEE 1800-2023 27.6 `genblk` collision checks.
+fn collect_scope_names(
+    native: &celox_sv_syntax::Declarations,
+    unit: Option<&celox_sv_syntax::Unit>,
+    items: &[BodyItemId],
+) -> HashSet<String> {
+    use celox_sv_syntax::{
+        ClockingKind, DataDeclaration, ParameterKind, PortKind, StatementKind, TypeAliasTarget,
+    };
+    let mut names = HashSet::default();
+    if let Some(unit) = unit {
+        if let Some(parameters) = &unit.parameters {
+            for parameter in parameters {
+                names.insert(instances::normalize_identifier(&parameter.name.spelling));
+                if let ParameterKind::Value { data_type, .. } = &parameter.kind {
+                    collect_enum_names(native, *data_type, &mut names);
+                }
+            }
+        }
+        for port in &unit.ports {
+            match &port.kind {
+                PortKind::Named(name) | PortKind::Explicit { name, .. } => {
+                    names.insert(instances::normalize_identifier(&name.spelling));
+                }
+                PortKind::NonAnsi(Some(expr)) => {
+                    if let ExprKind::Name(name) = &native.expression(*expr).kind {
+                        names.insert(instances::normalize_identifier(&name.spelling));
+                    }
+                }
+                _ => {}
+            }
+            if let Some(data_type) = port.data_type {
+                collect_enum_names(native, data_type, &mut names);
+            }
+        }
+    }
+    let mut pending = items.to_vec();
+    while let Some(id) = pending.pop() {
+        let item = native.body_item(id);
+        match &item.kind {
+            BodyItemKind::Region(children) => pending.extend(children.iter().copied()),
+            BodyItemKind::Data(data) => match native.data_declaration(*data) {
+                DataDeclaration::Variables(decl) | DataDeclaration::Constructed(decl) => {
+                    collect_enum_names(native, decl.data_type, &mut names);
+                    for var in &decl.variables {
+                        names.insert(instances::normalize_identifier(&var.name.spelling));
+                    }
+                }
+                DataDeclaration::Unconverted(_) => {}
+            },
+            BodyItemKind::Net(net) => {
+                let net = native.net_declaration(*net);
+                collect_enum_names(native, net.data_type, &mut names);
+                for var in &net.variables {
+                    names.insert(instances::normalize_identifier(&var.name.spelling));
+                }
+            }
+            BodyItemKind::Parameter(param_decl) => {
+                for parameter in &native.parameter_declaration(*param_decl).parameters {
+                    names.insert(instances::normalize_identifier(&parameter.name.spelling));
+                    if let ParameterKind::Value { data_type, .. } = &parameter.kind {
+                        collect_enum_names(native, *data_type, &mut names);
+                    }
+                }
+            }
+            BodyItemKind::Instance(inst) => {
+                for instance in &native.instantiation(*inst).instances {
+                    names.insert(instances::normalize_identifier(&instance.name.spelling));
+                }
+            }
+            BodyItemKind::CheckerInstance { name, .. } => {
+                names.insert(instances::normalize_identifier(&name.spelling));
+            }
+            BodyItemKind::LogicGate(gate) => {
+                for instance in &gate.instances {
+                    if let Some(name) = &instance.name {
+                        names.insert(instances::normalize_identifier(&name.spelling));
+                    }
+                }
+            }
+            BodyItemKind::Subroutine(sub) => {
+                let sub = native.subroutine(*sub);
+                if sub.scope.is_empty() {
+                    names.insert(instances::normalize_identifier(&sub.name.spelling));
+                }
+            }
+            BodyItemKind::Dpi(dpi) => {
+                let dpi = native.dpi_declaration(*dpi);
+                if dpi.import {
+                    names.insert(instances::normalize_identifier(&dpi.name.spelling));
+                }
+            }
+            BodyItemKind::TypeAlias(alias) => {
+                let alias = native.type_alias(*alias);
+                names.insert(instances::normalize_identifier(&alias.name.spelling));
+                if let TypeAliasTarget::DataType(ty) = &alias.target {
+                    collect_enum_names(native, *ty, &mut names);
+                }
+            }
+            BodyItemKind::Modport(modports) => {
+                for modport in &native.modport_declaration(*modports).modports {
+                    names.insert(instances::normalize_identifier(&modport.name.spelling));
+                }
+            }
+            BodyItemKind::Unit(nested) => {
+                names.insert(instances::normalize_identifier(
+                    &native.unit(*nested).name.spelling,
+                ));
+            }
+            BodyItemKind::Assertion(assertion) => {
+                names.insert(instances::normalize_identifier(
+                    &native.assertion_declaration(*assertion).name.spelling,
+                ));
+            }
+            BodyItemKind::Covergroup(covergroup) => {
+                names.insert(instances::normalize_identifier(
+                    &native.covergroup(*covergroup).name.spelling,
+                ));
+            }
+            BodyItemKind::Clocking(clocking) => {
+                let decl = native.clocking(*clocking);
+                if decl.kind != ClockingKind::DefaultReference
+                    && let Some(name) = &decl.name
+                {
+                    names.insert(instances::normalize_identifier(&name.spelling));
+                }
+            }
+            BodyItemKind::Procedure(procedure) => {
+                let mut stmt = native.statement(native.procedure(*procedure).body);
+                while let StatementKind::Timing { body, .. } | StatementKind::Wait { body, .. } =
+                    &stmt.kind
+                {
+                    stmt = native.statement(*body);
+                }
+                if let Some(label) = stmt.block_name().or(stmt.label.as_ref()) {
+                    names.insert(instances::normalize_identifier(&label.spelling));
+                }
+            }
+            BodyItemKind::Block { .. }
+            | BodyItemKind::Conditional { .. }
+            | BodyItemKind::Case { .. }
+            | BodyItemKind::Loop { .. } => {
+                collect_generate_block_labels(native, id, &mut names);
+            }
+            BodyItemKind::Unconverted { category, .. } => {
+                let tokens = item.tokens;
+                match category.as_str() {
+                    "genvar" => {
+                        for token in native
+                            .token_slice()
+                            .range(tokens.range())
+                            .filter(|token| token.text != "genvar")
+                        {
+                            if let Some(ident) = token.identifier() {
+                                names.insert(instances::normalize_identifier(ident));
+                            }
+                        }
+                    }
+                    "class" => {
+                        if let Some(class) = native.classes.iter().find(|c| c.tokens == tokens) {
+                            names.insert(instances::normalize_identifier(&class.name.spelling));
+                        }
+                    }
+                    "nettype" => {
+                        if let Some(nettype) = native.nettypes.iter().find(|n| n.tokens == tokens) {
+                            names.insert(instances::normalize_identifier(&nettype.name.spelling));
+                        }
+                    }
+                    "let" => {
+                        if let Some(let_decl) = native.lets.iter().find(|l| l.tokens == tokens) {
+                            names.insert(instances::normalize_identifier(&let_decl.name.spelling));
+                        }
+                    }
+                    "checker" => {
+                        if let Some(ident) = native
+                            .token_slice()
+                            .range(tokens.range())
+                            .filter(|token| !token.is_trivia())
+                            .skip_while(|token| token.text != "checker")
+                            .nth(1)
+                            .and_then(|token| token.identifier())
+                        {
+                            names.insert(instances::normalize_identifier(ident));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            BodyItemKind::Assign(_)
+            | BodyItemKind::Defparam(_)
+            | BodyItemKind::Specify(_)
+            | BodyItemKind::PackageBinding(_)
+            | BodyItemKind::Time(_) => {}
+        }
+    }
+    names
+}
+
+fn collect_generate_block_labels(
+    native: &celox_sv_syntax::Declarations,
+    id: BodyItemId,
+    names: &mut HashSet<String>,
+) {
+    match &native.body_item(id).kind {
+        BodyItemKind::Block {
+            leading_label,
+            label,
+            ..
+        } => {
+            if let Some(label) = label.as_ref().or(leading_label.as_ref()) {
+                names.insert(instances::normalize_identifier(&label.spelling));
+            }
+        }
+        BodyItemKind::Conditional {
+            then_body,
+            otherwise,
+            ..
+        } => {
+            collect_generate_block_labels(native, *then_body, names);
+            if let Some(otherwise) = otherwise {
+                collect_generate_block_labels(native, *otherwise, names);
+            }
+        }
+        BodyItemKind::Case { arms, .. } => {
+            for arm in arms {
+                collect_generate_block_labels(native, arm.body, names);
+            }
+        }
+        BodyItemKind::Loop { body, .. } => {
+            collect_generate_block_labels(native, *body, names);
+        }
+        BodyItemKind::Region(items) => {
+            for &item in items {
+                collect_generate_block_labels(native, item, names);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_enum_names(
+    native: &celox_sv_syntax::Declarations,
+    id: celox_sv_syntax::TypeId,
+    names: &mut HashSet<String>,
+) {
+    if let celox_sv_syntax::DataTypeKind::Enum { items, .. } = &native.data_type(id).kind {
+        for item in items {
+            names.insert(instances::normalize_identifier(&item.name.spelling));
+        }
+    }
 }
 
 #[cfg(test)]

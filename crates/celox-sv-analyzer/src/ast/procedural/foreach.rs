@@ -1,6 +1,6 @@
 //! Native foreach slots feed the shared dimension and lexical declaration kernel.
 use super::*;
-use celox_sv_syntax::{ExprKind, ForeachHeader};
+use celox_sv_syntax::{DimensionKind, ExprKind, ForeachHeader};
 
 pub(super) enum ForeachLoop {
     Static(String, i128, i128),
@@ -143,36 +143,154 @@ impl BodyBuilder<'_, '_, '_> {
         }
         let dimensions = if let Some(ty) = container.and_then(|ty| ty.fixed_type()) {
             dimensions_from_type(&ty)
-        } else if let Some((property, _)) = expression_binding::object_property(
-            &self.tree,
-            self.session,
-            header.array,
-            native,
-            &self.dims,
-        )? {
-            dimensions_from_type(&property.r#type)
         } else {
-            // Keep the package qualifier when looking up the declared bounds
-            // (12.7.3, 26.3). Inside the package its own name is implicit.
-            let mut id = header.array;
-            let array = loop {
-                if let Some(name) = containers::array_variable_name(id, &self.tree) {
-                    break name;
-                }
-                match &native.expression(id).kind {
-                    ExprKind::Member { expression, .. } | ExprKind::Select { expression, .. } => {
-                        id = *expression;
-                    }
-                    _ => return Err(unsupported("foreach array")),
-                }
-            };
-            let array = array.strip_prefix("$unit::").unwrap_or(&array);
-            self.dims
-                .get(array)
-                .cloned()
-                .ok_or_else(|| unsupported(format!("foreach over `{array}`")))?
+            self.foreach_dimensions(header.array)?
         };
         self.foreach_bound_indices(&dimensions, &variables)
+    }
+
+    /// Resolve the declared dimensions of a `foreach` target expression,
+    /// projecting through member accesses and element selects rather than
+    /// stripping back to the root variable (IEEE 1800-2023 12.7.3).
+    fn foreach_dimensions(
+        &mut self,
+        root: celox_sv_syntax::ExprId,
+    ) -> Result<VariableDimensions, AnalyzerError> {
+        enum Step {
+            Index,
+            Member(String),
+        }
+        let native = self.syntax().declarations();
+        let mut id = root;
+        let mut steps = Vec::new();
+        let mut dimensions = loop {
+            id = expression_binding::ungroup(id, native);
+            if !steps.is_empty()
+                && let Some(container) =
+                    containers::native_type(id, native, &self.tree, self.session, &self.dims)?
+            {
+                if let Some(fixed) = container.fixed_type() {
+                    break dimensions_from_type(&fixed);
+                }
+                let mut ty = container.as_ref();
+                break loop {
+                    if !matches!(steps.last(), Some(Step::Index)) {
+                        return Err(unsupported("foreach array"));
+                    }
+                    steps.pop();
+                    if let Some(inner) = ty.element.container() {
+                        if let Some(fixed) = inner.fixed_type() {
+                            break dimensions_from_type(&fixed);
+                        }
+                        ty = inner;
+                    } else {
+                        break dimensions_from_type(&ty.element);
+                    }
+                };
+            }
+            if let Some((property, _)) = expression_binding::object_property(
+                &self.tree,
+                self.session,
+                id,
+                native,
+                &self.dims,
+            )? {
+                break dimensions_from_type(&property.r#type);
+            }
+            if let Some(name) = expression_binding::object_static_property(
+                &self.tree,
+                self.session,
+                id,
+                native,
+                &self.dims,
+            )? && let Some(shape) = self.dims.get(&name)
+            {
+                break shape.clone();
+            }
+            if let Some(name) =
+                unpacked_structs::native_member(id, native, &self.session.types, &self.dims)
+                && let Some(shape) = self.dims.get(&name)
+            {
+                break shape.clone();
+            }
+            if let Some(name) =
+                expression_binding::path_signal(&self.tree, self.session, id, native, &self.dims)
+                && let Some(shape) = self.dims.get(&name)
+            {
+                break shape.clone();
+            }
+            // Keep the package qualifier when looking up the declared bounds
+            // (12.7.3, 26.3). Inside the package its own name is implicit.
+            if let Some(name) = containers::array_variable_name(id, &self.tree) {
+                let array = name.strip_prefix("$unit::").unwrap_or(&name);
+                break self
+                    .dims
+                    .get(array)
+                    .cloned()
+                    .ok_or_else(|| unsupported(format!("foreach over `{array}`")))?;
+            }
+            match &native.expression(id).kind {
+                ExprKind::Member {
+                    expression,
+                    separator,
+                    name,
+                } if separator == "." => {
+                    steps.push(Step::Member(instances::normalize_identifier(
+                        &name.spelling,
+                    )));
+                    id = *expression;
+                }
+                ExprKind::Select {
+                    expression,
+                    dimension,
+                } if matches!(dimension.kind, DimensionKind::Index(_)) => {
+                    steps.push(Step::Index);
+                    id = *expression;
+                }
+                _ => return Err(unsupported("foreach array")),
+            }
+        };
+        while let Some(step) = steps.pop() {
+            match step {
+                Step::Index => {
+                    if !dimensions.unpacked.is_empty() {
+                        dimensions.unpacked_mut().remove(0);
+                    } else if !dimensions.packed.is_empty() {
+                        dimensions.packed.remove(0);
+                        if dimensions.packed.is_empty() {
+                            dimensions.members = Default::default();
+                        }
+                    } else {
+                        return Err(unsupported("foreach array"));
+                    }
+                }
+                Step::Member(name) => {
+                    if !dimensions.unpacked.is_empty() {
+                        return Err(unsupported(format!(
+                            "foreach over member `{name}` of an array"
+                        )));
+                    }
+                    let next = if let Some(member) = dimensions
+                        .unpacked_struct_in(&self.session.types)
+                        .and_then(|record| record.member(&name))
+                    {
+                        Some(dimensions_from_type(&member.r#type))
+                    } else if dimensions.packed.len() == 1
+                        && let Some(member) = dimensions
+                            .members
+                            .iter()
+                            .find(|member| member.name() == name)
+                    {
+                        Some(dimensions_from_type(member.r#type()))
+                    } else {
+                        None
+                    };
+                    dimensions =
+                        next.ok_or_else(|| unsupported(format!("foreach over member `{name}`")))?;
+                }
+            }
+        }
+        Ok(dimensions)
     }
 
     /// The type of the loop variable that iterates `container`, and for an
