@@ -338,6 +338,232 @@ fn folding_true_and_a_to_reduction_or_preserves_mixed_known_and_unknown_bits() {
     }
 }
 
+#[test]
+fn sccp_ident_casts_payload_and_mask_to_the_result_width() {
+    for four in [false, true] {
+        for width in [8, 64, 65, 129, 2] {
+            let mut builder = SIRBuilder::new();
+            let neg = builder.alloc_bit(4, true);
+            let widened = builder.alloc_bit(width, false);
+            let mixed = builder.alloc_logic(4);
+            let cast = builder.alloc_logic(width);
+            builder.emit(SIRInstruction::Imm(neg, SIRValue::new(15u8)));
+            builder.emit(SIRInstruction::Unary(widened, UnaryOp::Ident, neg));
+            builder.emit(SIRInstruction::Imm(
+                mixed,
+                SIRValue::new_four_state(14u8, 9u8),
+            ));
+            builder.emit(SIRInstruction::Unary(cast, UnaryOp::Ident, mixed));
+            builder.emit(SIRInstruction::RuntimeEvent {
+                site_id: 1,
+                args: vec![widened, cast],
+            });
+            check(&mut finish(builder), four, &ControlFlowSimplifyPass);
+        }
+    }
+}
+
+#[test]
+fn sccp_truncation_precedes_branch_selection() {
+    for four in [false, true] {
+        let mut b = SIRBuilder::new();
+        let two = b.alloc_bit(2, false);
+        let low = b.alloc_bit(1, false);
+        let yes = b.new_block();
+        let no = b.new_block();
+        b.emit(SIRInstruction::Imm(two, SIRValue::new(2u8)));
+        b.emit(SIRInstruction::Unary(low, UnaryOp::Ident, two));
+        b.seal_block(SIRTerminator::Branch {
+            cond: low,
+            true_block: (yes, vec![]),
+            false_block: (no, vec![]),
+        });
+        b.switch_to_block(yes);
+        b.emit(SIRInstruction::RuntimeEvent {
+            site_id: 1,
+            args: vec![],
+        });
+        b.seal_block(SIRTerminator::Return);
+        b.switch_to_block(no);
+        b.emit(SIRInstruction::RuntimeEvent {
+            site_id: 0,
+            args: vec![],
+        });
+        let mut unit = finish(b);
+        check(&mut unit, four, &ControlFlowSimplifyPass);
+        assert!(!unit.blocks.contains_key(&yes));
+    }
+}
+
+#[test]
+fn sccp_binary_uses_the_declared_operand_and_result_widths() {
+    for four in [false, true] {
+        for width in [8, 32, 64, 65, 3] {
+            let mut b = SIRBuilder::new();
+            let neg = b.alloc_bit(4, true);
+            let one = b.alloc_bit(8, false);
+            b.emit(SIRInstruction::Imm(neg, SIRValue::new(15u8)));
+            b.emit(SIRInstruction::Imm(one, SIRValue::new(1u8)));
+            let mut args = vec![];
+            for op in [
+                BinaryOp::Add,
+                BinaryOp::Sub,
+                BinaryOp::Mul,
+                BinaryOp::And,
+                BinaryOp::Or,
+                BinaryOp::Xor,
+                BinaryOp::Shl,
+                BinaryOp::Shr,
+            ] {
+                let dst = b.alloc_bit(width, false);
+                b.emit(SIRInstruction::Binary(dst, neg, op, one));
+                args.push(dst);
+            }
+            for op in [BinaryOp::Sub, BinaryOp::Xor] {
+                let dst = b.alloc_bit(width, false);
+                b.emit(SIRInstruction::Binary(dst, neg, op, neg));
+                args.push(dst);
+            }
+            b.emit(SIRInstruction::RuntimeEvent { site_id: 0, args });
+            check(&mut finish(b), four, &ControlFlowSimplifyPass);
+        }
+    }
+}
+
+#[test]
+fn sccp_narrow_subtraction_wraps_before_materializing_the_constant() {
+    let mut b = SIRBuilder::new();
+    let lhs = b.alloc_bit(8, false);
+    let rhs = b.alloc_bit(8, false);
+    let result = b.alloc_bit(1, false);
+    b.emit(SIRInstruction::Imm(lhs, SIRValue::new(1u8)));
+    b.emit(SIRInstruction::Imm(rhs, SIRValue::new(255u8)));
+    b.emit(SIRInstruction::Binary(result, lhs, BinaryOp::Sub, rhs));
+    b.emit(SIRInstruction::RuntimeEvent {
+        site_id: 0,
+        args: vec![result],
+    });
+    check(&mut finish(b), false, &ControlFlowSimplifyPass);
+}
+
+#[test]
+fn sccp_uses_the_effective_input_planes_in_two_state_mode() {
+    for four in [false, true] {
+        let mut b = SIRBuilder::new();
+        let src = b.alloc_logic(1);
+        let two = b.alloc_bit(1, false);
+        b.emit(SIRInstruction::Imm(src, SIRValue::new_four_state(1u8, 1u8)));
+        b.emit(SIRInstruction::Unary(two, UnaryOp::ToTwoState, src));
+        b.emit(SIRInstruction::RuntimeEvent {
+            site_id: 0,
+            args: vec![two],
+        });
+        check(&mut finish(b), four, &ControlFlowSimplifyPass);
+    }
+}
+
+#[test]
+fn sccp_entry_arguments_are_external_even_with_a_constant_backedge() {
+    let cond = RegisterId(0);
+    let zero = RegisterId(1);
+    let mut unit = Unit {
+        entry_block_id: BlockId(0),
+        blocks: [
+            BasicBlock {
+                id: BlockId(0),
+                params: vec![cond],
+                instructions: vec![
+                    SIRInstruction::Imm(zero, SIRValue::new(0u8)),
+                    SIRInstruction::RuntimeEvent {
+                        site_id: 0,
+                        args: vec![cond],
+                    },
+                ],
+                terminator: SIRTerminator::Branch {
+                    cond,
+                    true_block: (BlockId(0), vec![zero]),
+                    false_block: (BlockId(1), vec![]),
+                },
+            },
+            BasicBlock {
+                id: BlockId(1),
+                params: vec![],
+                instructions: vec![],
+                terminator: SIRTerminator::Return,
+            },
+        ]
+        .into_iter()
+        .map(|block| (block.id, block))
+        .collect(),
+        register_map: [cond, zero]
+            .map(|r| {
+                (
+                    r,
+                    RegisterType::Bit {
+                        width: 1,
+                        signed: false,
+                    },
+                )
+            })
+            .into_iter()
+            .collect(),
+    };
+    let execute = |unit: &Unit| {
+        unit.verify_result().unwrap();
+        let mut state = Machine::default();
+        let exit = execute_unit(unit, &mut state, &[SIRValue::new(1u8)], false);
+        assert_eq!(exit, Ok(UnitExit::Return));
+        state.events
+    };
+    let expected = execute(&unit);
+    assert_eq!(expected.len(), 2);
+    ControlFlowSimplifyPass.run(&mut unit, &PassOptions::default());
+    assert_eq!(execute(&unit), expected);
+}
+
+#[test]
+fn sccp_self_cancellation_respects_signed_loads_and_unknown_storage_bits() {
+    for four in [false, true] {
+        let mut b = SIRBuilder::new();
+        let src = b.alloc_logic(4);
+        let x = b.alloc_bit(4, true);
+        let value =
+            SIRValue::new_four_state(if four { 14u8 } else { 15u8 }, if four { 1u8 } else { 0u8 });
+        b.emit(SIRInstruction::Imm(src, value));
+        b.emit(SIRInstruction::Store(
+            object(0),
+            SIROffset::Static(0),
+            4,
+            src,
+            vec![],
+            vec![],
+        ));
+        b.emit(SIRInstruction::Load(x, object(0), SIROffset::Static(0), 4));
+        let mut args = vec![];
+        for op in [BinaryOp::Sub, BinaryOp::Xor, BinaryOp::And, BinaryOp::Or] {
+            let dst = b.alloc_bit(if four { 4 } else { 8 }, true);
+            b.emit(SIRInstruction::Binary(dst, x, op, x));
+            args.push(dst);
+        }
+        b.emit(SIRInstruction::RuntimeEvent { site_id: 0, args });
+        check(&mut finish(b), four, &ControlFlowSimplifyPass);
+    }
+}
+
+#[test]
+fn sccp_does_not_emit_a_masked_bit_immediate() {
+    let mut b = SIRBuilder::new();
+    let src = b.alloc_logic(4);
+    let dst = b.alloc_bit(4, false);
+    b.emit(SIRInstruction::Imm(src, SIRValue::new_four_state(7u8, 8u8)));
+    b.emit(SIRInstruction::Unary(dst, UnaryOp::Ident, src));
+    b.emit(SIRInstruction::RuntimeEvent {
+        site_id: 0,
+        args: vec![dst],
+    });
+    check(&mut finish(b), true, &ControlFlowSimplifyPass);
+}
+
 /// A value that the interpreter knows, but SCCP sees as a runtime load.
 fn stored_value(b: &mut SIRBuilder<Addr>, dst: RegisterId, value: SIRValue) {
     let width = b.register(&dst).width();
@@ -357,6 +583,203 @@ fn stored_value(b: &mut SIRBuilder<Addr>, dst: RegisterId, value: SIRValue) {
         SIROffset::Static(0),
         width,
     ));
+}
+
+#[test]
+fn sccp_signed_one_bit_multiplier_is_negative_one() {
+    let mut b = SIRBuilder::new();
+    let one = b.alloc_bit(1, true);
+    let x = b.alloc_bit(8, false);
+    let y = b.alloc_bit(8, false);
+    b.emit(SIRInstruction::Imm(one, SIRValue::new(1u8)));
+    stored_value(&mut b, x, SIRValue::new(3u8));
+    b.emit(SIRInstruction::Binary(y, one, BinaryOp::Mul, x));
+    b.emit(SIRInstruction::RuntimeEvent {
+        site_id: 7,
+        args: vec![y],
+    });
+    check(&mut finish(b), false, &ControlFlowSimplifyPass);
+}
+
+fn emit_choice(b: &mut SIRBuilder<Addr>, cond: RegisterId) {
+    let one = b.alloc_bit(1, false);
+    let zero = b.alloc_bit(1, false);
+    let value = b.alloc_logic(1);
+    b.emit(SIRInstruction::Imm(zero, SIRValue::new(0u8)));
+    b.emit(SIRInstruction::Imm(one, SIRValue::new(1u8)));
+    b.emit(SIRInstruction::Mux(value, cond, one, zero));
+    b.emit(SIRInstruction::RuntimeEvent {
+        site_id: 17,
+        args: vec![value],
+    });
+}
+
+#[test]
+fn dominated_mux_still_merges_arms_on_a_masked_branch_condition() {
+    for param in [false, true] {
+        for bit in [1u8, 0] {
+            let mut b = SIRBuilder::new();
+            let cond = b.alloc_bit(1, false);
+            stored_value(&mut b, cond, SIRValue::new_four_state(bit, 1u8));
+            let input = if param { b.alloc_bit(1, false) } else { cond };
+            let selected = if param {
+                b.new_block_with(vec![input])
+            } else {
+                b.new_block()
+            };
+            let other = b.new_block();
+            let here = (selected, if param { vec![cond] } else { vec![] });
+            let there = (other, vec![]);
+            let (true_block, false_block) = if bit == 1 {
+                (here, there)
+            } else {
+                (there, here)
+            };
+            b.seal_block(SIRTerminator::Branch {
+                cond,
+                true_block,
+                false_block,
+            });
+            b.switch_to_block(other);
+            b.seal_block(SIRTerminator::Return);
+            b.switch_to_block(selected);
+            emit_choice(&mut b, input);
+            let mut unit = finish(b);
+            assert_eq!(
+                run(&unit, true).1.events,
+                [Event::Runtime(17, vec![SIRValue::new_four_state(1u8, 1u8)])]
+            );
+            check(&mut unit, true, &ControlFlowSimplifyPass);
+        }
+    }
+}
+
+#[test]
+fn entry_mux_cannot_infer_the_callers_argument_from_a_backedge() {
+    let mut b = SIRBuilder::new();
+    let input = b.alloc_bit(1, false);
+    emit_choice(&mut b, input);
+    let latch = b.new_block();
+    let exit = b.new_block();
+    b.seal_block(SIRTerminator::Branch {
+        cond: input,
+        true_block: (latch, vec![]),
+        false_block: (exit, vec![]),
+    });
+    b.switch_to_block(latch);
+    let zero = b.alloc_bit(1, false);
+    stored_value(&mut b, zero, SIRValue::new(0u8));
+    b.seal_block(SIRTerminator::Branch {
+        cond: zero,
+        true_block: (exit, vec![]),
+        false_block: (BlockId(0), vec![zero]),
+    });
+    b.switch_to_block(exit);
+    b.seal_block(SIRTerminator::Return);
+    let (mut blocks, register_map, _) = b.drain();
+    blocks.get_mut(&BlockId(0)).unwrap().params.push(input);
+    let mut unit = Unit {
+        entry_block_id: BlockId(0),
+        blocks,
+        register_map,
+    };
+    let execute = |unit: &Unit| {
+        unit.verify_result().unwrap();
+        let mut m = Machine::default();
+        let exit = execute_unit(unit, &mut m, &[SIRValue::new(1u8)], false);
+        assert_eq!(exit, Ok(UnitExit::Return));
+        m.events
+    };
+    let expected = execute(&unit);
+    assert_eq!(expected.len(), 2);
+    ControlFlowSimplifyPass.run(&mut unit, &PassOptions::default());
+    assert_eq!(execute(&unit), expected);
+}
+
+/// Both arms run for an X matching two wildcards, two X comparisons
+/// branching on their payloads, or a selector whose high bit was dropped.
+fn correlated_cases(masked: bool, op: BinaryOp) -> Unit {
+    let mut b = SIRBuilder::new();
+    let value = b.alloc_logic(2);
+    stored_value(
+        &mut b,
+        value,
+        if masked {
+            SIRValue::new_four_state(1u8, 1u8)
+        } else {
+            SIRValue::new(2u8)
+        },
+    );
+    let test2 = b.new_block();
+    let done = b.new_block();
+    for i in 0..2 {
+        let arm = b.new_block();
+        let next = if i == 0 { test2 } else { done };
+        let selector = if !masked && i == 1 {
+            let low = b.alloc_logic(1);
+            let wide = b.alloc_logic(2);
+            b.emit(SIRInstruction::Unary(low, UnaryOp::Ident, value));
+            b.emit(SIRInstruction::Unary(wide, UnaryOp::Ident, low));
+            wide
+        } else {
+            value
+        };
+        let k = b.alloc_bit(2, false);
+        let cond = b.alloc_bit(1, false);
+        b.emit(SIRInstruction::Imm(
+            k,
+            SIRValue::new(if masked {
+                i as u8
+            } else if i == 0 {
+                2
+            } else {
+                0
+            }),
+        ));
+        b.emit(SIRInstruction::Binary(cond, k, op, selector));
+        b.seal_block(SIRTerminator::Branch {
+            cond,
+            true_block: (arm, vec![]),
+            false_block: (next, vec![]),
+        });
+        b.switch_to_block(arm);
+        b.emit(SIRInstruction::RuntimeEvent {
+            site_id: i,
+            args: vec![],
+        });
+        b.seal_block(SIRTerminator::Jump(next, vec![]));
+        b.switch_to_block(next);
+    }
+    let unit = finish(b);
+    assert_eq!(run(&unit, masked).1.events.len(), 2);
+    unit
+}
+
+#[test]
+fn case_threading_requires_a_definite_equality() {
+    check(
+        &mut correlated_cases(true, BinaryOp::Eq),
+        true,
+        &ControlFlowSimplifyPass,
+    );
+}
+
+#[test]
+fn case_threading_distinguishes_right_hand_wildcards() {
+    check(
+        &mut correlated_cases(true, BinaryOp::EqWildcard),
+        true,
+        &ControlFlowSimplifyPass,
+    );
+}
+
+#[test]
+fn case_threading_preserves_narrowing_casts() {
+    check(
+        &mut correlated_cases(false, BinaryOp::Eq),
+        false,
+        &ControlFlowSimplifyPass,
+    );
 }
 
 fn sparse_ids() -> Unit {
@@ -567,5 +990,61 @@ fn forwarding_requires_evidence_for_algebraic_identities() {
                 [Event::Runtime(20, vec![x.clone(), x, SIRValue::new(0u8)])]
             );
         }
+    }
+}
+
+#[test]
+fn sccp_keeps_execution_mode_separate_from_mask_facts() {
+    let mut b = SIRBuilder::new();
+    let arg = b.alloc_bit(1, false);
+    let zero = b.alloc_bit(1, false);
+    let imm = b.alloc_logic(1);
+    let clear = b.alloc_bit(1, false);
+    let normalized = b.alloc_bit(1, false);
+    let eq = b.alloc_logic(1);
+    b.emit(SIRInstruction::Imm(zero, SIRValue::new(0u8)));
+    b.emit(SIRInstruction::Imm(imm, SIRValue::new_four_state(1u8, 1u8)));
+    b.emit(SIRInstruction::Unary(clear, UnaryOp::ToTwoState, imm));
+    b.emit(SIRInstruction::Binary(normalized, arg, BinaryOp::Xor, zero));
+    b.emit(SIRInstruction::Binary(eq, arg, BinaryOp::Eq, arg));
+    b.emit(SIRInstruction::RuntimeEvent {
+        site_id: 21,
+        args: vec![normalized, eq, clear],
+    });
+    let u = finish_with_params(b, vec![arg]);
+    for four in [false, true] {
+        let z = SIRValue::new_four_state(0u8, 1u8);
+        let actual = check_caller(&u, &z, four, &ControlFlowSimplifyPass);
+        let x = SIRValue::new_four_state(1u8, 1u8);
+        assert_eq!(
+            actual,
+            [Event::Runtime(
+                21,
+                vec![x.clone(), x, SIRValue::new(u8::from(!four))]
+            )]
+        );
+    }
+}
+
+#[test]
+fn sccp_does_not_treat_a_taken_edge_as_an_unmasked_caller_argument() {
+    let mut b = SIRBuilder::new();
+    let arg = b.alloc_bit(1, false);
+    let selected = b.new_block();
+    let other = b.new_block();
+    b.seal_block(SIRTerminator::Branch {
+        cond: arg,
+        true_block: (selected, vec![]),
+        false_block: (other, vec![]),
+    });
+    b.switch_to_block(other);
+    b.seal_block(SIRTerminator::Return);
+    b.switch_to_block(selected);
+    emit_choice(&mut b, arg);
+    let u = finish_with_params(b, vec![arg]);
+    for four in [false, true] {
+        let x = SIRValue::new_four_state(1u8, 1u8);
+        let actual = check_caller(&u, &x, four, &ControlFlowSimplifyPass);
+        assert_eq!(actual, [Event::Runtime(17, vec![x])]);
     }
 }

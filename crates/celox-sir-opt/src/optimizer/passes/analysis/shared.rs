@@ -2,6 +2,18 @@ use crate::HashMap;
 use crate::HashSet;
 use crate::ir::*;
 
+/// An identity cast can truncate or sign-extend when the widths differ.
+pub(in crate::optimizer) fn same_width(
+    types: &HashMap<RegisterId, RegisterType>,
+    x: RegisterId,
+    y: RegisterId,
+) -> bool {
+    types
+        .get(&x)
+        .zip(types.get(&y))
+        .is_some_and(|(a, b)| a.width() == b.width())
+}
+
 /// Block-local barriers to re-reading a previously loaded object. Use the
 /// central effect classification so commits, calls and native kernels count.
 /// Whole-object tracking is conservative for partial and dynamic writes.
