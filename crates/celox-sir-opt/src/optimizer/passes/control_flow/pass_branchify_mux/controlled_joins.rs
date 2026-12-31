@@ -18,7 +18,7 @@ pub(super) fn eliminate_controlled_join_muxes_with_filter(
     let Some(cfg) = CfgAnalysis::compute(eu, allowed_conditions) else {
         return;
     };
-    let def_blocks = all_def_blocks(eu);
+    let def_blocks = &cfg.path_facts.definitions;
     let def_locations = instruction_def_locations(eu);
     let use_counts = count_uses(eu);
     let first_effect = eu
@@ -85,7 +85,7 @@ pub(super) fn eliminate_controlled_join_muxes_with_filter(
                     plan_controlled_join_mux(
                         eu,
                         &cfg,
-                        &def_blocks,
+                        def_blocks,
                         &def_locations,
                         branch,
                         block_id,
@@ -100,19 +100,17 @@ pub(super) fn eliminate_controlled_join_muxes_with_filter(
                     )
                 })
                 .or_else(|| {
-                    if allowed_conditions.is_some() {
-                        return None;
-                    }
                     plan_path_conditioned_join_mux(
                         eu,
                         &cfg,
-                        &def_blocks,
+                        def_blocks,
                         &def_locations,
                         block_id,
                         mux_idx,
                         *dst,
                         *true_val,
                         *false_val,
+                        allowed_conditions,
                     )
                 });
             let Some(plan) = plan else {
@@ -476,6 +474,7 @@ fn plan_path_conditioned_join_mux(
     dst: RegisterId,
     true_val: RegisterId,
     false_val: RegisterId,
+    allowed_conditions: Option<&HashSet<RegisterId>>,
 ) -> Option<ControlledMuxPlan> {
     let block = eu.blocks.get(&join)?;
     if block.params.contains(&dst)
@@ -493,23 +492,23 @@ fn plan_path_conditioned_join_mux(
     let Some(SIRInstruction::Mux(_, condition, ..)) = block.instructions.get(mux_idx) else {
         return None;
     };
-    let (_, condition_inverted) = resolve_boolean_alias(eu, def_locations, *condition, None);
     let mut incoming = Vec::with_capacity(incoming_edges.len());
     let mut seen_predecessors = HashSet::default();
     for (predecessor, edge_truth) in incoming_edges {
         if !seen_predecessors.insert(predecessor) || predecessor == join {
             return None;
         }
-        let condition_truth = cfg.path_facts.known_condition_on_edge(
+        // Precomputation and lookup must use the same mask evidence.
+        // The lookup accounts for inversion along the full alias chain.
+        let select_true = cfg.path_facts.known_condition_on_edge(
             eu,
             def_locations,
             predecessor,
             join,
             edge_truth,
             *condition,
-            None,
+            allowed_conditions,
         )?;
-        let select_true = condition_truth ^ condition_inverted;
         let selected_value = if select_true { true_val } else { false_val };
         let def_block = def_blocks.get(&selected_value)?;
         if !cfg.graph.dominates(*def_block, predecessor) {

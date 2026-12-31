@@ -421,7 +421,7 @@ fn does_not_sink_load_across_aliasing_store() {
 
 #[test]
 fn sunk_arm_uses_dominating_live_in_directly() {
-    let mut instructions = vec![imm(1, 3), imm(4, 5)];
+    let mut instructions = vec![imm(0, 1), imm(1, 3), imm(4, 5)];
     append_mul_chain(&mut instructions, 7, 1, &[5, 6, 8, 2]);
     instructions.extend([
         SIRInstruction::Mux(RegisterId(3), RegisterId(0), RegisterId(2), RegisterId(4)),
@@ -498,7 +498,7 @@ fn branchifies_when_suffix_uses_dominating_live_in() {
 
 #[test]
 fn merge_uses_dominating_param_directly() {
-    let mut instructions = vec![imm(1, 3)];
+    let mut instructions = vec![imm(0, 1), imm(1, 3), imm(4, 5)];
     append_mul_chain(&mut instructions, 1, 1, &[8, 9, 10, 11, 12, 2]);
     instructions.extend([
         SIRInstruction::Mux(RegisterId(3), RegisterId(0), RegisterId(2), RegisterId(4)),
