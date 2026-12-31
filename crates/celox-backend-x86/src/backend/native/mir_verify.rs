@@ -414,8 +414,58 @@ fn verify_instruction_constraints(
             index,
             "zero-length memcpy must be eliminated before MIR",
         )),
+        // uses() selects the scalar input first, whereas emission tests
+        // the predicate first. A publication has exactly one condition.
+        MInst::BranchlessFlagPublish {
+            cond, predicate, ..
+        } if cond.is_some() == predicate.is_some() => Err(MirVerifyError::instruction(
+            "OPCODE.FLAG_CONDITION",
+            block,
+            index,
+            "flag publication requires exactly one condition",
+        )),
+        MInst::BranchlessFlagPublish { targets, .. }
+            if targets
+                .iter()
+                .any(|(offset, size)| *size == OpSize::S64 && offset.checked_add(4).is_none()) =>
+        {
+            Err(MirVerifyError::instruction(
+                "OPCODE.FLAG_TARGET",
+                block,
+                index,
+                "second flag-store displacement is not representable",
+            ))
+        }
+        MInst::BranchPred {
+            predicate:
+                BranchPredicate::MemoryRangeNonZero {
+                    offset, byte_len, ..
+                },
+            ..
+        }
+        | MInst::BranchlessFlagPublish {
+            predicate:
+                Some(BranchPredicate::MemoryRangeNonZero {
+                    offset, byte_len, ..
+                }),
+            ..
+        } if *byte_len < 16
+            || !byte_len.is_multiple_of(16)
+            || offset.checked_add(i32::from(*byte_len) - 16).is_none() =>
+        {
+            Err(MirVerifyError::instruction(
+                "OPCODE.MEMORY_TEST_RANGE",
+                block,
+                index,
+                "range predicate requires full 16-byte chunks with representable displacements",
+            ))
+        }
         MInst::BranchPred {
             predicate: BranchPredicate::BitTest { bit, .. },
+            ..
+        }
+        | MInst::BranchlessFlagPublish {
+            predicate: Some(BranchPredicate::BitTest { bit, .. }),
             ..
         } if *bit >= 64 => Err(MirVerifyError::instruction(
             "OPCODE.BIT_TEST_INDEX",
@@ -425,6 +475,10 @@ fn verify_instruction_constraints(
         )),
         MInst::BranchPred {
             predicate: BranchPredicate::TestImm { imm: 0, .. },
+            ..
+        }
+        | MInst::BranchlessFlagPublish {
+            predicate: Some(BranchPredicate::TestImm { imm: 0, .. }),
             ..
         } => Err(MirVerifyError::instruction(
             "OPCODE.TEST_IMM_NON_ZERO",
@@ -866,6 +920,115 @@ mod tests {
                 .unwrap_err()
                 .invariant,
             "SSA.DEFINITION_DOMINATES_USE"
+        );
+    }
+
+    #[test]
+    fn flag_publication_requires_exactly_one_condition() {
+        for has_cond in [false, true] {
+            for has_predicate in [false, true] {
+                let mut block = MBlock::new(BlockId(0));
+                block.push(MInst::LoadImm {
+                    dst: VReg(0),
+                    value: 1,
+                });
+                block.push(MInst::BranchlessFlagPublish {
+                    cond: has_cond.then_some(VReg(0)),
+                    predicate: has_predicate.then_some(BranchPredicate::BitTest {
+                        lhs: VReg(0),
+                        bit: 0,
+                        non_zero: true,
+                    }),
+                    invert: false,
+                    scratch: VReg(1),
+                    targets: Box::new([(0, OpSize::S8)]),
+                });
+                block.push(MInst::Return);
+                let result = function(2, vec![block]).verify_result();
+                if has_cond == has_predicate {
+                    assert_eq!(result.unwrap_err().invariant, "OPCODE.FLAG_CONDITION");
+                } else {
+                    result.unwrap();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn flag_publication_checks_folded_predicate_and_address_bounds() {
+        fn check(predicate: BranchPredicate, offset: i32) -> Result<(), MirVerifyError> {
+            let mut block = MBlock::new(BlockId(0));
+            block.push(MInst::LoadImm {
+                dst: VReg(0),
+                value: 1,
+            });
+            block.push(MInst::BranchlessFlagPublish {
+                cond: None,
+                predicate: Some(predicate),
+                invert: false,
+                scratch: VReg(1),
+                targets: Box::new([(offset, OpSize::S64)]),
+            });
+            block.push(MInst::Return);
+            function(2, vec![block]).verify_result()
+        }
+
+        let range = |offset, byte_len| BranchPredicate::MemoryRangeNonZero {
+            base: super::super::mir::BaseReg::StackFrame,
+            offset,
+            byte_len,
+        };
+        let branch = |predicate| {
+            let mut entry = MBlock::new(BlockId(0));
+            entry.push(MInst::BranchPred {
+                predicate,
+                true_bb: BlockId(1),
+                false_bb: BlockId(2),
+            });
+            let mut yes = MBlock::new(BlockId(1));
+            yes.push(MInst::Return);
+            let mut no = MBlock::new(BlockId(2));
+            no.push(MInst::Return);
+            function(0, vec![entry, yes, no]).verify_result()
+        };
+        branch(range(i32::MAX, 16)).unwrap();
+        check(range(i32::MAX - 16, 32), i32::MAX - 4).unwrap();
+        assert_eq!(
+            check(range(0, 16), i32::MAX - 3).unwrap_err().invariant,
+            "OPCODE.FLAG_TARGET"
+        );
+        for bad in [
+            range(0, 0),
+            range(0, 8),
+            range(0, 17),
+            range(i32::MAX - 15, 32),
+        ] {
+            assert_eq!(
+                branch(bad).unwrap_err().invariant,
+                "OPCODE.MEMORY_TEST_RANGE"
+            );
+            assert_eq!(
+                check(bad, 0).unwrap_err().invariant,
+                "OPCODE.MEMORY_TEST_RANGE"
+            );
+        }
+        let bit = BranchPredicate::BitTest {
+            lhs: VReg(0),
+            bit: 64,
+            non_zero: true,
+        };
+        assert_eq!(
+            check(bit, 0).unwrap_err().invariant,
+            "OPCODE.BIT_TEST_INDEX"
+        );
+        let test = BranchPredicate::TestImm {
+            lhs: VReg(0),
+            imm: 0,
+            non_zero: true,
+        };
+        assert_eq!(
+            check(test, 0).unwrap_err().invariant,
+            "OPCODE.TEST_IMM_NON_ZERO"
         );
     }
 
