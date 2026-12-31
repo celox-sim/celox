@@ -1,6 +1,1 @@
-Revision history for #7649:
-
-rev 2 (content) 2026-12-31 13:05 UTC — Match std::option::Option in celox-backend-x86 MIR in typed_rules.py after adding serde dependency
-rev 1 (initial) 2026-12-31 13:05 UTC
-
-<!-- mergify-revision-data: {"schema_version":1,"pull_number":7649,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"78a94076e824e52209ce85ab822cd4f18c2e12c6","timestamp_iso":"2026-12-31T13:05:27Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"78a94076e824e52209ce85ab822cd4f18c2e12c6","new_sha":"84e3747cbaf1da318737a3774cea00661fe14121","timestamp_iso":"2026-12-31T13:05:27Z","reason":"Match std::option::Option in celox-backend-x86 MIR in typed_rules.py after adding serde dependency","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/78a94076e824e52209ce85ab822cd4f18c2e12c6...84e3747cbaf1da318737a3774cea00661fe14121"}]} -->
+Gate serde derives behind an optional serde feature on celox-backend-x86 so default MIR output keeps Option unqualified for optimizer proofs
