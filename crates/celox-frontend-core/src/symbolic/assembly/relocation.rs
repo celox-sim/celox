@@ -257,6 +257,8 @@ pub(super) fn relocate_units(
         .collect();
     startup_statuses.sort();
     startup_statuses.dedup();
+    let startup_decl = (startup_ready.is_some() && !startup_statuses.is_empty())
+        .then(|| StartupDeclInfo::collect(bindings, instance_modules, modules));
     let mut gated_startup = false;
     let imported = imported_function_ids(expanded, instance_modules, modules)?;
 
@@ -341,10 +343,12 @@ pub(super) fn relocate_units(
             expanded,
             global_boundaries,
             unpacked_element_widths,
+            four_state,
             trace_opts,
             trace,
             startup_ready,
             &startup_statuses,
+            startup_decl.as_ref(),
             &mut global_arena,
             &mut comb_blocks,
             &mut comb_observers,
@@ -720,6 +724,208 @@ fn relocate_parallel_ff_parts(
     Ok(())
 }
 
+/// Static declaration values and variable metadata used to gate symbolic
+/// `always_comb`/`always_latch` paths behind `startup_ready` without turning
+/// pure combinational outputs into retained latches.
+struct StartupDeclInfo {
+    decl_map: HashMap<AbsoluteAddr, Vec<InitialStateData>>,
+    var_meta: HashMap<AbsoluteAddr, (bool, bool, bool)>,
+    runtime_or_initial_written: HashSet<AbsoluteAddr>,
+    has_opaque_initializer: bool,
+}
+
+impl StartupDeclInfo {
+    fn collect(
+        bindings: &PackageBindings,
+        instance_modules: &HashMap<InstanceId, ModuleId>,
+        modules: &HashMap<ModuleId, SimModule>,
+    ) -> Self {
+        let mut instances: Vec<_> = instance_modules.iter().collect();
+        instances.sort_unstable_by_key(|(instance_id, _)| instance_id.0);
+        let mut decl_map: HashMap<AbsoluteAddr, Vec<InitialStateData>> = HashMap::default();
+        let mut var_meta: HashMap<AbsoluteAddr, (bool, bool, bool)> = HashMap::default();
+        let mut runtime_or_initial_written: HashSet<AbsoluteAddr> = HashSet::default();
+        let mut has_opaque_initializer = false;
+
+        for &(&instance_id, module_id) in &instances {
+            let module = &modules[module_id];
+            for (&var_id, var) in &module.variables {
+                let local = AbsoluteAddr {
+                    instance_id,
+                    var_id,
+                };
+                if bindings.is_bound(&local) {
+                    continue;
+                }
+                let addr = bindings.locate(instance_id, var_id);
+                var_meta.insert(
+                    addr,
+                    (
+                        var.metadata.is_4state,
+                        var.signed,
+                        var.metadata.value_kind == celox_design::ValueKind::Bits,
+                    ),
+                );
+            }
+            for init in &module.declaration_initial_memory_values {
+                let local = AbsoluteAddr {
+                    instance_id,
+                    var_id: init.address,
+                };
+                if bindings.is_bound(&local) {
+                    continue;
+                }
+                let addr = bindings.locate(instance_id, init.address);
+                decl_map.entry(addr).or_default().push(init.data.clone());
+            }
+            for init in &module.folded_initial_memory_values {
+                runtime_or_initial_written.insert(bindings.locate(instance_id, init.address));
+            }
+            for process in &module.processes {
+                if !matches!(
+                    process.slots.kind,
+                    celox_design::ProcessKind::Initializer | celox_design::ProcessKind::Regular
+                ) {
+                    continue;
+                }
+                for block in process.kernel.blocks.values() {
+                    for inst in &block.instructions {
+                        match inst.state_writes().objects() {
+                            Some(objs) => {
+                                for written in objs {
+                                    runtime_or_initial_written
+                                        .insert(bindings.locate(instance_id, written.var_id));
+                                }
+                            }
+                            None => {
+                                has_opaque_initializer = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Self {
+            decl_map,
+            var_meta,
+            runtime_or_initial_written,
+            has_opaque_initializer,
+        }
+    }
+
+    fn var_signed(&self, addr: AbsoluteAddr) -> bool {
+        self.var_meta
+            .get(&addr)
+            .is_some_and(|&(_, signed, _)| signed)
+    }
+
+    /// Return the static declaration-time `(value, mask)` bits for `atom` when
+    /// it is provably unmutated by runtime initializers or `initial` blocks.
+    fn static_decl_slice(
+        &self,
+        atom: VarAtomBase<AbsoluteAddr>,
+        four_state: bool,
+    ) -> Option<(BigUint, BigUint)> {
+        if self.has_opaque_initializer || self.runtime_or_initial_written.contains(&atom.id) {
+            return None;
+        }
+        let &(is_4state, _, is_bits) = self.var_meta.get(&atom.id)?;
+        if !is_bits {
+            return None;
+        }
+        let source_four_state = four_state && is_4state;
+        if source_four_state && !self.decl_map.contains_key(&atom.id) {
+            return None;
+        }
+        let width = atom.access.msb - atom.access.lsb + 1;
+        let mask_bits = |w: usize| -> BigUint {
+            if w == 0 {
+                BigUint::default()
+            } else {
+                (BigUint::from(1u8) << w) - BigUint::from(1u8)
+            }
+        };
+        let all = mask_bits(width);
+        let mut value = BigUint::default();
+        let mut mask = BigUint::default();
+        for data in self.decl_map.get(&atom.id).into_iter().flatten() {
+            match data {
+                InitialStateData::Packed {
+                    value: incoming_value,
+                    mask: incoming_mask,
+                    written_mask,
+                } => {
+                    let written = (written_mask >> atom.access.lsb) & &all;
+                    let mut iv = (incoming_value >> atom.access.lsb) & &written;
+                    let mut im = (incoming_mask >> atom.access.lsb) & &written;
+                    if !source_four_state {
+                        iv &= &all ^ &im;
+                        im = BigUint::default();
+                    }
+                    value = (value & (&all ^ &written)) | iv;
+                    mask = (mask & (&all ^ &written)) | im;
+                }
+                InitialStateData::Writes(runs) => {
+                    for run in runs {
+                        let lo = atom.access.lsb.max(run.bit_offset);
+                        let hi = (atom.access.msb + 1).min(run.bit_offset + run.bit_width);
+                        if lo >= hi {
+                            continue;
+                        }
+                        let bits = mask_bits(hi - lo);
+                        let shift = lo - atom.access.lsb;
+                        let written = &bits << shift;
+                        let mut iv = (BigUint::from_bytes_le(&run.value_bytes)
+                            >> (lo - run.bit_offset))
+                            & &bits;
+                        let mut im = (BigUint::from_bytes_le(&run.mask_bytes)
+                            >> (lo - run.bit_offset))
+                            & &bits;
+                        if !source_four_state {
+                            iv &= &bits ^ &im;
+                            im = BigUint::default();
+                        }
+                        value = (value & (&all ^ &written)) | (iv << shift);
+                        mask = (mask & (&all ^ &written)) | (im << shift);
+                    }
+                }
+                InitialStateData::MemoryFile(_) | InitialStateData::String(_) => return None,
+            }
+        }
+        Some((value, mask))
+    }
+}
+
+/// Whether `path` is the zero-instruction marker emitted by the SV frontend to
+/// identify symbolic `always_comb`/`always_latch` outputs that must wait for
+/// time-zero `initial` startup (IEEE 1800-2023 9.2.2.2, 9.2.2.3).
+fn is_symbolic_after_initials_marker(path: &celox_slt::LogicPath<AbsoluteAddr>) -> bool {
+    let celox_slt::LogicPathTarget::Process {
+        process,
+        after_initials: true,
+        sensitivity_counters,
+        written_excluded_inputs,
+        startup: None,
+        target,
+        unit,
+    } = &path.target
+    else {
+        return false;
+    };
+    path.sources.is_empty()
+        && target.id == *process
+        && target.access == BitAccess::new(0, 0)
+        && sensitivity_counters.is_empty()
+        && !written_excluded_inputs.is_empty()
+        && written_excluded_inputs
+            .iter()
+            .all(|(_, saved)| saved == process)
+        && unit.blocks.len() == 1
+        && unit.blocks.get(&unit.entry_block_id).is_some_and(|block| {
+            block.instructions.is_empty() && matches!(block.terminator, SIRTerminator::Return)
+        })
+}
+
 /// Flatten the combinational logic of the instance into the arena of the
 /// design and relocate its paths, observers and process units, gating the
 /// units that wait for the initial processes.
@@ -729,10 +935,12 @@ fn relocate_comb_logic(
     expanded: &HashMap<InstancePath, InstanceId>,
     global_boundaries: &HashMap<AbsoluteAddr, std::collections::BTreeSet<usize>>,
     unpacked_element_widths: &HashMap<AbsoluteAddr, usize>,
+    four_state: bool,
     trace_opts: &crate::FrontendTraceOptions,
     trace: &mut Option<&mut crate::FrontendTrace>,
     startup_ready: Option<AbsoluteAddr>,
     startup_statuses: &[AbsoluteAddr],
+    startup_decl: Option<&StartupDeclInfo>,
     global_arena: &mut SLTNodeArena<AbsoluteAddr>,
     comb_blocks: &mut Vec<celox_slt::LogicPath<AbsoluteAddr>>,
     comb_observers: &mut Vec<CombObserver<AbsoluteAddr>>,
@@ -763,6 +971,110 @@ fn relocate_comb_logic(
     for observer in &mut relocated_module.comb_observers {
         observer.site_id = runtime_event_site_map[&observer.site_id];
         observer.activation_group = runtime_event_site_map[&observer.activation_group];
+    }
+    let mut symbolic_after_initials_targets: Vec<VarAtomBase<AbsoluteAddr>> = Vec::new();
+    relocated_module.comb_blocks.retain(|path| {
+        if is_symbolic_after_initials_marker(path) {
+            if let celox_slt::LogicPathTarget::Process {
+                written_excluded_inputs,
+                ..
+            } = &path.target
+            {
+                symbolic_after_initials_targets
+                    .extend(written_excluded_inputs.iter().map(|(target, _)| *target));
+            }
+            false
+        } else {
+            true
+        }
+    });
+    if !symbolic_after_initials_targets.is_empty()
+        && let Some(ready) = startup_ready
+        && !startup_statuses.is_empty()
+    {
+        let ready_atom = VarAtomBase::new(ready, 0, 0);
+        let ready_input = global_arena
+            .alloc(celox_slt::SLTNode::Input {
+                variable: ready,
+                signed: false,
+                index: Vec::new(),
+                access: BitAccess::new(0, 0),
+            })
+            .map_err(|error| {
+                ParserError::illegal_context("startup readiness gate", error.to_string(), None)
+            })?;
+        let ready_cond = global_arena
+            .alloc(celox_slt::SLTNode::Unary(
+                celox_design::UnaryOp::ToTwoState,
+                ready_input,
+            ))
+            .map_err(|error| {
+                ParserError::illegal_context("startup readiness gate", error.to_string(), None)
+            })?;
+        for path in &mut relocated_module.comb_blocks {
+            let celox_slt::LogicPathTarget::Var(target) = path.target else {
+                continue;
+            };
+            if !symbolic_after_initials_targets
+                .iter()
+                .any(|gated| gated.id == target.id && gated.access.overlaps(&target.access))
+            {
+                continue;
+            }
+            let width = target.access.msb - target.access.lsb + 1;
+            if global_arena.node_width(path.expr) != Some(width) {
+                continue;
+            }
+            let already_self_retained = path
+                .previous_sources
+                .iter()
+                .any(|source| source.id == target.id && source.access.overlaps(&target.access));
+            let else_expr = if !already_self_retained
+                && let Some((val, mask)) =
+                    startup_decl.and_then(|decl| decl.static_decl_slice(target, four_state))
+            {
+                global_arena
+                    .alloc(celox_slt::SLTNode::Constant(val, mask, width, false))
+                    .map_err(|error| {
+                        ParserError::illegal_context(
+                            "startup readiness gate",
+                            error.to_string(),
+                            None,
+                        )
+                    })?
+            } else {
+                let signed = startup_decl.is_some_and(|decl| decl.var_signed(target.id));
+                let hold = global_arena
+                    .alloc(celox_slt::SLTNode::Input {
+                        variable: target.id,
+                        signed,
+                        index: Vec::new(),
+                        access: target.access,
+                    })
+                    .map_err(|error| {
+                        ParserError::illegal_context(
+                            "startup readiness gate",
+                            error.to_string(),
+                            None,
+                        )
+                    })?;
+                path.sources.insert(target);
+                path.previous_sources.insert(target);
+                hold
+            };
+            path.expr = global_arena
+                .alloc(celox_slt::SLTNode::Mux {
+                    cond: ready_cond,
+                    then_expr: path.expr,
+                    else_expr,
+                })
+                .map_err(|error| {
+                    ParserError::illegal_context("startup readiness gate", error.to_string(), None)
+                })?;
+            path.sources.insert(ready_atom);
+            path.transparent_copy = false;
+            *gated_startup = true;
+        }
     }
     for path in &mut relocated_module.comb_blocks {
         if let celox_slt::LogicPathTarget::Process {

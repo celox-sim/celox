@@ -204,14 +204,10 @@ impl Comb<'_, '_> {
             }
             return Ok(conditions);
         }
+        let preserve_literals = matches!(kind, sv::ir::CaseKind::Exact | sv::ir::CaseKind::Z);
         let selector_signed = self.expr_signed(selector);
-        let (selector_node, selector_sources) = self.eval_mode(
-            store,
-            frames,
-            selector,
-            None,
-            kind == sv::ir::CaseKind::Exact,
-        )?;
+        let (selector_node, selector_sources) =
+            self.eval_mode(store, frames, selector, None, preserve_literals)?;
         let mut labels = Vec::with_capacity(items.len());
         let mut width = self.width(selector_node);
         let mut all_signed = selector_signed;
@@ -223,7 +219,7 @@ impl Comb<'_, '_> {
                 };
                 all_signed &= self.expr_signed(value);
                 let (node, sources) =
-                    self.eval_mode(store, frames, value, None, kind == sv::ir::CaseKind::Exact)?;
+                    self.eval_mode(store, frames, value, None, preserve_literals)?;
                 width = width.max(self.width(node));
                 item_labels.push((node, sources));
             }
@@ -239,7 +235,7 @@ impl Comb<'_, '_> {
                 frames,
                 selector,
                 Some((width, all_signed)),
-                kind == sv::ir::CaseKind::Exact,
+                preserve_literals,
             )?
             .0
         } else {
@@ -260,7 +256,7 @@ impl Comb<'_, '_> {
                             frames,
                             value,
                             Some((width, all_signed)),
-                            kind == sv::ir::CaseKind::Exact,
+                            preserve_literals,
                         )?
                         .0;
                 }
@@ -276,7 +272,16 @@ impl Comb<'_, '_> {
             for (node, mut sources) in item_labels {
                 let node = coerce_node_width(self.arena, node, Some(width), all_signed)
                     .map_err(slt_error)?;
-                let matched = if !self.m.four_state && kind == sv::ir::CaseKind::Exact {
+                let matched = if kind == sv::ir::CaseKind::Z {
+                    casez_match_slt(
+                        self.arena,
+                        &mut self.consts,
+                        selector_node,
+                        node,
+                        self.m.four_state,
+                    )
+                    .map_err(slt_error)?
+                } else if !self.m.four_state && kind == sv::ir::CaseKind::Exact {
                     super::super::case_equality::compare(self.arena, selector_node, op, node)
                         .map_err(slt_error)?
                 } else {
@@ -458,13 +463,9 @@ impl Comb<'_, '_> {
     ) -> Result<Vec<bool>, sv::AnalyzerError> {
         let none = vec![false; items.len()];
         let mut probe = store.fork();
-        let (selector_node, _) = self.eval_mode(
-            &mut probe,
-            frames,
-            selector,
-            None,
-            kind == sv::ir::CaseKind::Exact,
-        )?;
+        let preserve_literals = matches!(kind, sv::ir::CaseKind::Exact | sv::ir::CaseKind::Z);
+        let (selector_node, _) =
+            self.eval_mode(&mut probe, frames, selector, None, preserve_literals)?;
         let selector_width = self.width(selector_node);
         // A four-state selector also takes X and Z bits; only exact
         // comparisons of a narrow selector are enumerated.
@@ -488,13 +489,8 @@ impl Comb<'_, '_> {
                     sv::AnalyzerError,
                 > {
                     let signed = this.expr_signed(expr);
-                    let (node, _) = this.eval_mode(
-                        &mut probe,
-                        frames,
-                        expr,
-                        None,
-                        kind == sv::ir::CaseKind::Exact,
-                    )?;
+                    let (node, _) =
+                        this.eval_mode(&mut probe, frames, expr, None, preserve_literals)?;
                     Ok(slt_const4(this.arena, &mut this.consts, node)
                         .map(|(value, mask, width)| (value, mask, width, signed)))
                 };
@@ -546,6 +542,12 @@ impl Comb<'_, '_> {
                 let mask = extend(mask, *label_width);
                 if kind == sv::ir::CaseKind::Exact {
                     *value_mask == mask && *value == label_value
+                } else if kind == sv::ir::CaseKind::Z {
+                    let label_z = (&width_mask ^ &label_value) & &mask;
+                    let value_z = (&width_mask ^ value) & value_mask;
+                    let care = &width_mask ^ ((&label_z | &value_z) & &width_mask);
+                    ((value ^ &label_value) & &care).is_zero()
+                        && ((value_mask ^ &mask) & &care).is_zero()
                 } else {
                     let care = &width_mask ^ (&mask & &width_mask);
                     value_mask.is_zero() && (value & &care) == (&label_value & &care)
@@ -560,8 +562,10 @@ impl Comb<'_, '_> {
             for labels in &item_labels {
                 covered |= kind != sv::ir::CaseKind::Exact
                     && labels.iter().any(|label| {
-                        matches!(label, Label::Value((_, mask, label_width, _))
-                            if *label_width >= width && *mask == (BigUint::from(1u8) << *label_width) - BigUint::from(1u8))
+                        matches!(label, Label::Value((label_value, mask, label_width, _))
+                            if *label_width >= width
+                                && *mask == (BigUint::from(1u8) << *label_width) - BigUint::from(1u8)
+                                && (kind != sv::ir::CaseKind::Z || label_value.is_zero()))
                     });
                 coverage.push(covered);
             }

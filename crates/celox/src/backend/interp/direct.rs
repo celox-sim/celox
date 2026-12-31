@@ -578,6 +578,9 @@ pub(super) struct Program {
     startup: Vec<Vec<Action>>,
     initial_waits: Option<Box<observer::InitialWaits<SignalSlot>>>,
     comb: Arc<Vec<Stmt>>,
+    startup_statuses: Vec<SignalSlot>,
+    after_initials: Vec<bool>,
+    startup_released: bool,
     pub(super) cache: comb_cache::Cache,
     #[cfg(hotspot_jit)]
     comb_warmup: usize,
@@ -1649,6 +1652,56 @@ impl InterpBackend {
             }
         }
         let schema = &runtime.runtime_schema;
+        let startup_statuses: Vec<SignalSlot> = kernels
+            .iter()
+            .zip(&schema.processes)
+            .filter(|(kernel, slots)| {
+                let starts_at_time_zero = matches!(
+                    slots.kind,
+                    celox_design::ProcessKind::Initializer | celox_design::ProcessKind::Regular
+                ) && slots.program.is_none();
+                // A Regular process whose very first action is an immediate wait
+                // on signals outside `comb_writes` (e.g. `initial begin @(posedge clk); ... end`)
+                // neither reads nor writes state before suspending and cannot
+                // miss a time-zero `always_comb`/`always_latch` transition.
+                let immediate_external_wait = slots.kind == celox_design::ProcessKind::Regular
+                    && matches!(
+                        kernel.process.actions.first(),
+                        Some(Action::Wait(site))
+                            if kernel.process.waits.get(*site).is_some_and(|terms| {
+                                terms
+                                    .iter()
+                                    .all(|&(i, _)| !schema.comb_writes.contains(&addr(i)))
+                            })
+                    );
+                starts_at_time_zero && !immediate_external_wait
+            })
+            .map(|(kernel, _)| kernel.status)
+            .collect();
+        let after_initials = if !startup_statuses.is_empty() && !plan.after_initials.is_empty() {
+            let targets: crate::HashSet<usize> = plan.after_initials.into_iter().collect();
+            let flags: Vec<bool> = plan
+                .comb
+                .iter()
+                .map(|stmt| {
+                    let mut gated = matches!(
+                        stmt,
+                        Stmt::OnChange(_, _, Some(base)) if targets.contains(base)
+                    );
+                    if !gated {
+                        stmt.visit(&mut |_| {}, &mut |i| gated |= targets.contains(&i));
+                    }
+                    gated
+                })
+                .collect();
+            if flags.iter().any(|&gated| gated) {
+                flags
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        };
         backend.direct = Some(Box::new(Program {
             nba_forces,
             #[cfg(hotspot_jit)]
@@ -1664,6 +1717,9 @@ impl InterpBackend {
             #[cfg(hotspot_jit)]
             comb_warmup: jit::comb_warmup(plan.comb.len()),
             comb: Arc::new(plan.comb),
+            startup_statuses,
+            after_initials,
+            startup_released: false,
             reactive_comb: plan.reactive_comb,
             feedback: plan.feedback,
             domains,
@@ -3692,6 +3748,20 @@ impl Program {
     }
 
     fn comb_pass(&mut self, backend: &mut InterpBackend) -> Exec {
+        if !self.after_initials.is_empty() {
+            let ready = self
+                .startup_statuses
+                .iter()
+                .all(|&slot| backend.get_as::<u8>(slot) != 0);
+            if !ready {
+                self.startup_released = false;
+                return self.comb_pass_before_initials(backend);
+            }
+            if !self.startup_released {
+                self.startup_released = true;
+                self.cache.invalidate();
+            }
+        }
         #[cfg(hotspot_jit)]
         if let Some(result) = backend.dispatch_direct(self, EntryKey::Comb) {
             self.cache.invalidate();
@@ -3851,6 +3921,51 @@ impl Program {
         }
         #[cfg(hotspot_jit)]
         jit::account_comb_pass(&mut self.comb_warmup, self.comb.len(), evaluated);
+        Ok(())
+    }
+
+    #[cold]
+    fn comb_pass_before_initials(&mut self, backend: &mut InterpBackend) -> Exec {
+        let mut eval = Eval {
+            index_values: Vec::new(),
+            fixed_source: None,
+            depth: 0,
+            references: Vec::new(),
+            backend,
+            signals: &self.signals,
+            functions: &self.functions,
+            sites: &self.sites,
+            observer: &self.observer,
+            time: self.time,
+            working: None,
+            random: None,
+            signed_random: None,
+        };
+        let mut groups = self.feedback.iter().peekable();
+        let mut cursor = 0;
+        let end = self.comb.len();
+        while cursor < end {
+            while groups.next_if(|group| group.range.end <= cursor).is_some() {}
+            if let Some(group) = groups.next_if(|group| group.range.start <= cursor) {
+                if !self.after_initials[group.range.clone()]
+                    .iter()
+                    .any(|&gated| gated)
+                {
+                    eval.settle(
+                        &self.comb,
+                        group,
+                        #[cfg(target_endian = "little")]
+                        &mut self.cache.assignments,
+                    )?;
+                }
+                cursor = group.range.end;
+                continue;
+            }
+            if !self.after_initials[cursor] {
+                eval.combinational(cursor, &self.comb[cursor])?;
+            }
+            cursor += 1;
+        }
         Ok(())
     }
 }

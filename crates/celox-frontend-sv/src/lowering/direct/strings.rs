@@ -152,7 +152,12 @@ impl Context<'_> {
     ) -> Option<Expr> {
         let arg = |i: usize| args.get(i)?.as_ref();
         let handle = |this: &mut Self, i| this.expr(arg(i)?, Some(celox_design::HANDLE_WIDTH));
-        let index = |this: &mut Self, i| this.expr(arg(i)?, Some(64));
+        // String index methods take 32-bit signed `int` formals (6.16.2,
+        // 6.16.3, 6.16.8); convert to 32 bits first, then sign-extend to the
+        // 64-bit signed operand expected by the heap ops.
+        let index = |this: &mut Self, i| Some(resize(this.expr(arg(i)?, Some(32))?, 64, true));
+        let byte = |this: &mut Self, i| this.expr(arg(i)?, Some(8));
+        let count = |this: &mut Self, i| this.expr(arg(i)?, Some(64));
         let (width, signed) = op.result_type();
         let result = |method, values| Expr {
             width,
@@ -179,11 +184,11 @@ impl Context<'_> {
             }
             StringOp::Compare => (ops::COMPARE, vec![handle(self, 0)?, handle(self, 1)?]),
             StringOp::ICompare => (ops::ICOMPARE, vec![handle(self, 0)?, handle(self, 1)?]),
-            StringOp::Replicate => (ops::REPLICATE, vec![handle(self, 0)?, index(self, 1)?]),
+            StringOp::Replicate => (ops::REPLICATE, vec![handle(self, 0)?, count(self, 1)?]),
             StringOp::Getc => (ops::GETC, vec![handle(self, 0)?, index(self, 1)?]),
             StringOp::Putc => (
                 ops::PUTC,
-                vec![handle(self, 0)?, index(self, 1)?, index(self, 2)?],
+                vec![handle(self, 0)?, index(self, 1)?, byte(self, 2)?],
             ),
             StringOp::Substr => (
                 ops::SUBSTR,

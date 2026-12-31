@@ -649,8 +649,6 @@ pub(super) fn lower_with<'a>(
     // Concurrent monitors evaluate their operands in Observed, but read
     // the static variables captured at the beginning of the time slot.
     let mut sampled = HashMap::default();
-    let mut sample_shadows = Vec::new();
-    let mut initial_copies = Vec::new();
     let mut sampling = history::Sampling::default();
     if history::required(module) {
         let tables = procedural::ModuleTables::new(module, SharedAlways::default());
@@ -665,13 +663,7 @@ pub(super) fn lower_with<'a>(
             &mut warnings,
         );
         let mut names = HashSet::default();
-        sampling = history::Sampling::declare(
-            module,
-            &mut pm,
-            &mut initial_copies,
-            &mut sample_shadows,
-            &mut names,
-        )?;
+        sampling = history::Sampling::declare(module, &mut pm, &mut names)?;
         let mut names: Vec<_> = names.into_iter().collect();
         names.sort_unstable();
         for name in names {
@@ -684,21 +676,27 @@ pub(super) fn lower_with<'a>(
                 continue;
             }
             let copy = pm.sampled_copy(id)?;
-            sample_shadows.push((id.0 as usize, pm.id(&copy)?.0 as usize));
             sampled.insert(name, copy);
         }
         declarations.next_id = pm.next_id;
     }
-    // Initialize histories from declarations before taking either copy.
-    // Subsequent slots sample both the operand and its prior-edge register.
+    // Bind explicitly clocked continuous-assignment histories before
+    // collecting startup copies and slot-boundary shadows.
     for binding in clocked {
-        let [source, current, history, prior] = binding
+        binding
             .bind(&mut declarations.variables, &declarations.name_to_id)
-            .ok()?
-            .map(|id| id.0 as usize);
-        initial_copies.push((source, history));
-        sample_shadows.extend([(source, current), (history, prior)]);
+            .ok()?;
     }
+    let (sample_shadows, initial_copies) =
+        procedural::sampled_and_initial_copies(module, &declarations.variables);
+    let sample_shadows = sample_shadows
+        .into_iter()
+        .map(|(src, copy)| (src.0 as usize, copy.0 as usize))
+        .collect();
+    let initial_copies = initial_copies
+        .into_iter()
+        .map(|(src, copy)| (src.0 as usize, copy.0 as usize))
+        .collect();
     // Keep strength samples in the same image as logic signals so a
     // monitor sees changes of strength even if the logic value stays X.
     let mut ranges = Vec::new();
@@ -713,7 +711,18 @@ pub(super) fn lower_with<'a>(
                 })
     }) {
         let drivers = ModuleDrivers::new(module, &constants, &parameters);
-        if !module.initial_processes().is_empty() {
+        let inouts = if four_state {
+            HashSet::default()
+        } else {
+            inout_nets()?
+        };
+        let resolved = net_resolution::ResolvedNets::of(module, &drivers, four_state, |name| {
+            inouts.contains(name)
+        });
+        let has_resolved_mos = module.comb_processes().iter().enumerate().any(|(i, p)| {
+            resolved.zero_driver(i).is_some() && net_resolution::mos_inputs(p).next().is_some()
+        });
+        if !module.initial_processes().is_empty() || has_resolved_mos {
             let tables = procedural::ModuleTables::new(module, SharedAlways::default());
             let mut pm = procedural::ProcModule::new(
                 module,
@@ -728,18 +737,43 @@ pub(super) fn lower_with<'a>(
             strength_format::register(&mut pm, module, &drivers, &HashMap::default()).ok()?;
             declarations.next_id = pm.next_id;
             ranges = nets::observed_drives(&pm, module, &drivers)?;
+            let prefix = strength_format::sample("");
+            let driven: HashSet<usize> = ranges.iter().map(|(id, _)| *id).collect();
+            let missing: Vec<_> = pm
+                .name_to_id
+                .iter()
+                .filter_map(|(sample, &id)| {
+                    let raw = sample.strip_prefix(&prefix)?;
+                    let slot = id.0 as usize;
+                    if driven.contains(&slot) {
+                        return None;
+                    }
+                    let raw_id = pm.id(raw)?;
+                    let right = match pm.var(raw_id).packed_ranges.as_slice() {
+                        [(_, right)] => *right,
+                        _ => 0,
+                    };
+                    let pass = format!("%pass_strength:{right}:{raw}");
+                    let is_port = module.ports().iter().any(|port| port.name() == raw);
+                    let expr = if pm.id(&pass).is_some() {
+                        SourceExpr::Ident(pass)
+                    } else if is_port || !drivers.local(raw).is_empty() {
+                        sv::ast::driven_strength(
+                            &SourceExpr::Ident(raw.to_owned()).into(),
+                            sv::ir::DriveStrength::STRONG,
+                        )
+                        .into()
+                    } else {
+                        // Undriven local wire floats at HiZ0..HiZ1 (8'h87 = 135).
+                        SourceExpr::Literal("8'd135".into())
+                    };
+                    Some((slot, vec![expr]))
+                })
+                .collect();
+            ranges.extend(missing);
+            ranges.sort_unstable_by_key(|(id, _)| *id);
         }
-        let inouts = if four_state {
-            HashSet::default()
-        } else {
-            inout_nets()?
-        };
-        resolved_drives = Some(net_resolution::ResolvedNets::of(
-            module,
-            &drivers,
-            four_state,
-            |name| inouts.contains(name),
-        ));
+        resolved_drives = Some(resolved);
     }
     let mut plan = Plan {
         forces: forces.values().copied().collect(),
@@ -890,6 +924,9 @@ pub(super) fn lower_with<'a>(
     let mut seen = vec![false; plan.variables.len()];
     let mut redundant = None;
     for (id, operands) in ranges {
+        if plan.variables[id].width != 8 {
+            return None;
+        }
         let mut parts = operands
             .into_iter()
             .map(|operand| context.operand(&operand))
@@ -942,6 +979,16 @@ pub(super) fn lower_with<'a>(
             let strength = process
                 .drive_strength()
                 .unwrap_or(sv::ir::DriveStrength::STRONG);
+            if emit_mos_strength(
+                &mut context,
+                &mut plan,
+                &mut strengths,
+                process,
+                driver,
+                strength == sv::ir::DriveStrength::PULL,
+            )? {
+                continue;
+            }
             let one = nets.one_driver(index).unwrap_or(process.body().first()?);
             for (stmt, zero, one) in [(zero, strength.zero, 0), (one, 0, strength.one)] {
                 let value = context.statement(stmt, driver)?;
@@ -978,6 +1025,24 @@ pub(super) fn lower_with<'a>(
             strengths.insert(plan.comb.len(), process.drive_strength()?);
         }
         let seed = || seeds.get_or_insert_with(|| process_random_seeds(module))[&(2, index)];
+        let after_initials = matches!(
+            process.kind(),
+            CombProcessKind::AlwaysComb | CombProcessKind::AlwaysLatch
+        ) || (!four_state
+            && process.kind() == CombProcessKind::AlwaysStar
+            && process.explicit_sensitivity().is_none());
+        let comb_start = plan.comb.len();
+        let record_after_initials = |plan: &mut Plan, start: usize| {
+            if !after_initials {
+                return;
+            }
+            for stmt in &plan.comb[start..] {
+                if let Stmt::OnChange(_, _, Some(base)) = stmt {
+                    plan.after_initials.push(*base);
+                }
+                stmt.visit(&mut |_| {}, &mut |i| plan.after_initials.push(i));
+            }
+        };
         if latch(process)
             || process.kind() == CombProcessKind::AlwaysStar
                 && (rtl
@@ -1014,6 +1079,7 @@ pub(super) fn lower_with<'a>(
                 Stmt::OnChange(inputs, body, None)
             };
             plan.comb.push(stmt);
+            record_after_initials(&mut plan, comb_start);
             continue;
         }
         if !rtl && process.explicit_sensitivity().is_some() {
@@ -1078,6 +1144,7 @@ pub(super) fn lower_with<'a>(
                     Stmt::Block(parts) => plan.comb.extend(parts),
                     single => plan.comb.push(single),
                 }
+                record_after_initials(&mut plan, comb_start);
                 continue;
             }
         }
@@ -1099,6 +1166,7 @@ pub(super) fn lower_with<'a>(
             )?;
             let observer = stateful::observed_comb(&mut context, &mut plan, process, body)?;
             plan.comb.push(observer);
+            record_after_initials(&mut plan, comb_start);
             continue;
         }
         if inferred(process) && stateful::retains(&stmt, &plan.variables, &aliases) {
@@ -1129,6 +1197,7 @@ pub(super) fn lower_with<'a>(
                     let observer = stateful::observer(&mut plan, sensitivity, vec![part])?;
                     plan.comb.push(observer);
                 }
+                record_after_initials(&mut plan, comb_start);
                 continue;
             }
             stmt = stateful::observer(&mut plan, inputs, vec![stmt])?;
@@ -1141,6 +1210,7 @@ pub(super) fn lower_with<'a>(
         } else {
             plan.comb.push(stmt);
         }
+        record_after_initials(&mut plan, comb_start);
     }
     nets::resolve(
         &mut context,
@@ -1181,6 +1251,10 @@ pub(super) fn lower_with<'a>(
         // inferred clock advances the history (IEEE 1800-2023 16.9.3).
         let mut body = body;
         if context.sampling.has_history() {
+            let gates = context.sampling.gates();
+            if !gates.is_empty() {
+                body.splice(0..0, context.body(&gates, Driver::Ff)?);
+            }
             let updates = context.sampling.updates(&context.sampled)?;
             body.extend(context.body(&updates, Driver::Ff)?);
         }
@@ -1274,6 +1348,145 @@ pub(super) fn lower_with<'a>(
     plan.call_writes.extend(context.calls.writes);
     context.diagnostic.warnings.extend(warnings);
     Some(plan)
+}
+
+/// Propagate input net strengths and Table 28-8 attenuation through a
+/// resolved MOS switch into polarity/strength drivers for `nets::resolve`.
+/// Returns `Some(true)` if emitted, `Some(false)` if the switch has no
+/// tracked input strength (ordinary strong inputs use the fixed-strength
+/// split path), or `None` if direct lowering cannot represent the switch.
+fn emit_mos_strength(
+    context: &mut Context<'_>,
+    plan: &mut Plan,
+    strengths: &mut HashMap<usize, sv::ir::DriveStrength>,
+    process: &sv::ir::CombProcess,
+    driver: Driver,
+    resistive: bool,
+) -> Option<bool> {
+    let lanes: Vec<_> = context.with_format_module(|pm| {
+        net_resolution::mos_inputs(process)
+            .map(|(enable, data)| (enable, data, strength_format::mos_range(pm, data)))
+            .collect()
+    });
+    if lanes.is_empty() || lanes.iter().all(|(_, _, range)| range.is_none()) {
+        return Some(false);
+    }
+    let [SourceStmt::Assign { lhs, .. }] = process.body() else {
+        return None;
+    };
+    let width = context.target_width(lhs)?;
+    if lanes.len() != width {
+        return None;
+    }
+    // Evaluate each lane's passed 8-bit strength range once into a scratch slot.
+    let mut range_slots = Vec::with_capacity(lanes.len());
+    for (enable, data, range) in lanes {
+        let input = range.map(Into::into).unwrap_or_else(|| {
+            sv::ast::driven_strength(&data.clone().into(), sv::ir::DriveStrength::STRONG)
+        });
+        let passed: SourceExpr =
+            sv::ast::mos_strength(enable.clone().into(), input, resistive).into();
+        let value = context.operand(&passed)?;
+        if value.width != 8 {
+            return None;
+        }
+        let slot = stateful::slot(plan, "mos_strength", 8, false)?;
+        plan.comb.push(Stmt::Assign(slot, value));
+        range_slots.push(slot);
+    }
+    // Table 28-8 output strengths: non-resistive caps supply->strong (1..=6),
+    // resistive maps {su,st}->pull (5), pu->weak (3), {la,we}->medium (2),
+    // {me,sm}->small (1).
+    let levels: &[u8] = if resistive {
+        &[1, 2, 3, 5]
+    } else {
+        &[1, 2, 3, 4, 5, 6]
+    };
+    let nibble = |slot: usize, lsb: usize| Expr {
+        width: 4,
+        signed: false,
+        op: Op::Select(
+            Box::new(Expr {
+                width: 8,
+                signed: false,
+                op: Op::Read(slot),
+            }),
+            lsb,
+        ),
+    };
+    let level_eq = |field: Expr, level: u8| Expr {
+        width: 1,
+        signed: false,
+        op: Op::Binary(
+            BinaryOp::Eq,
+            Box::new(field),
+            Box::new(Expr {
+                width: 4,
+                signed: false,
+                op: Op::Const(BigUint::from(level), BigUint::default()),
+            }),
+        ),
+    };
+    let bit = |value: u8, mask: u8| Expr {
+        width: 1,
+        signed: false,
+        op: Op::Const(BigUint::from(value), BigUint::from(mask)),
+    };
+    let mux = |cond: Expr, then_expr: Expr, else_expr: Expr| Expr {
+        width: 1,
+        signed: false,
+        op: Op::Mux(Box::new(cond), Box::new(then_expr), Box::new(else_expr)),
+    };
+    let pack = |mut bits: Vec<Expr>| -> Option<Expr> {
+        if bits.len() == 1 {
+            bits.pop()
+        } else {
+            Some(Expr {
+                width: bits.len(),
+                signed: false,
+                op: Op::Concat(bits),
+            })
+        }
+    };
+    // Any 8-bit strength range (lo, hi) decomposes into at most two endpoint
+    // drives: a definite drive at the weaker endpoint of a single-polarity
+    // range and an ambiguous (L/H) drive at the stronger endpoint.
+    for &s in levels {
+        let p = 7 - s;
+        let zero_bits: Vec<Expr> = range_slots
+            .iter()
+            .map(|&slot| {
+                let lo = nibble(slot, 0);
+                let hi = nibble(slot, 4);
+                mux(
+                    level_eq(hi, p),
+                    bit(0, 0),
+                    mux(level_eq(lo, p), bit(1, 1), bit(0, 1)),
+                )
+            })
+            .collect();
+        let stmt = context.write(lhs, pack(zero_bits)?, driver)?;
+        strengths.insert(plan.comb.len(), sv::ir::DriveStrength { zero: s, one: 0 });
+        plan.comb.push(stmt);
+
+        let q = 8 + s;
+        let one_bits: Vec<Expr> = range_slots
+            .iter()
+            .map(|&slot| {
+                let lo = nibble(slot, 0);
+                let hi = nibble(slot, 4);
+                mux(
+                    level_eq(lo, q),
+                    bit(1, 0),
+                    mux(level_eq(hi, q), bit(1, 1), bit(0, 1)),
+                )
+            })
+            .collect();
+        let stmt = context.write(lhs, pack(one_bits)?, driver)?;
+        strengths.insert(plan.comb.len(), sv::ir::DriveStrength { zero: 0, one: s });
+        plan.comb.push(stmt);
+    }
+    Some(true)
 }
 
 fn supported_type(ty: &sv::ir::Type) -> bool {
@@ -2528,33 +2741,50 @@ impl<'module> Context<'module> {
         for labels in labels {
             let mut condition = None;
             for right in labels {
-                let compare = if let Some(precision) = precision {
-                    BinaryOp::Float {
-                        op: celox_design::FloatBinaryOp::Eq,
-                        precision,
-                    }
+                let test = if let Some(precision) = precision {
+                    predicate(
+                        Op::Binary(
+                            BinaryOp::Float {
+                                op: celox_design::FloatBinaryOp::Eq,
+                                precision,
+                            },
+                            Box::new(selector.clone()),
+                            Box::new(right),
+                        ),
+                        1,
+                    )
                 } else if kind == CaseKind::Exact {
-                    BinaryOp::EqCase
+                    predicate(
+                        Op::Binary(
+                            BinaryOp::EqCase,
+                            Box::new(selector.clone()),
+                            Box::new(right),
+                        ),
+                        1,
+                    )
+                } else if kind == CaseKind::Z {
+                    casez_match(selector.clone(), right)?
                 } else {
-                    BinaryOp::EqWildcard
-                };
-                let mut test = predicate(
-                    Op::Binary(compare, Box::new(selector.clone()), Box::new(right)),
-                    1,
-                );
-                if kind == CaseKind::X {
                     // An unknown selector bit does not rule out a casex
                     // match. Reject only definite mismatches.
+                    let wildcard = predicate(
+                        Op::Binary(
+                            BinaryOp::EqWildcard,
+                            Box::new(selector.clone()),
+                            Box::new(right),
+                        ),
+                        1,
+                    );
                     let zero = Expr {
                         width: 1,
                         signed: false,
                         op: Op::Const(BigUint::default(), BigUint::default()),
                     };
-                    test = predicate(
-                        Op::Binary(BinaryOp::NeCase, Box::new(test), Box::new(zero)),
+                    predicate(
+                        Op::Binary(BinaryOp::NeCase, Box::new(wildcard), Box::new(zero)),
                         1,
-                    );
-                }
+                    )
+                };
                 condition = Some(match condition {
                     None => test,
                     Some(previous) => predicate(
@@ -2914,7 +3144,7 @@ impl<'module> Context<'module> {
         }
         if *op == Binary::Pow {
             let (_, base_signed) = self.natural(left)?;
-            let base = self.sized(left, width, base_signed)?;
+            let base = self.sized(left, width, signed && base_signed)?;
             let exponent = self.operand(right)?;
             return Some(Expr {
                 width,
@@ -3205,6 +3435,131 @@ fn predicate(op: Op, width: usize) -> Expr {
         width,
         false,
     )
+}
+
+/// IEEE 1800-2023 12.5.1: `casez` treats `z` (payload 0, mask 1) in either
+/// operand as don't-care, while `x` (payload 1, mask 1) matches literally.
+fn casez_match(left: Expr, right: Expr) -> Option<Expr> {
+    let width = left.width;
+    if right.width != width {
+        return None;
+    }
+    if width == 0 {
+        return Some(Expr {
+            width: 1,
+            signed: false,
+            op: Op::Const(BigUint::from(1u8), BigUint::default()),
+        });
+    }
+    let all = (BigUint::from(1u8) << width) - BigUint::from(1u8);
+    if let (Op::Const(lv, lm), Op::Const(rv, rm)) = (&left.op, &right.op) {
+        let (lv, lm) = (lv & &all, lm & &all);
+        let (rv, rm) = (rv & &all, rm & &all);
+        let lz = (&all ^ &lv) & &lm;
+        let rz = (&all ^ &rv) & &rm;
+        let care = &all ^ (lz | rz);
+        let matched = ((lv ^ rv) | (lm ^ rm)) & care == BigUint::default();
+        return Some(Expr {
+            width: 1,
+            signed: false,
+            op: Op::Const(BigUint::from(u8::from(matched)), BigUint::default()),
+        });
+    }
+    let both = width.checked_mul(2)?;
+    let mut slots = 0usize;
+    let mut planes = |expr: Expr| -> (Expr, Expr, Option<BigUint>) {
+        if let Op::Const(v, m) = &expr.op {
+            let v = v & &all;
+            let m = m & &all;
+            let z = (&all ^ &v) & &m;
+            let val = Expr {
+                width,
+                signed: false,
+                op: Op::Const(v, BigUint::default()),
+            };
+            let mask = Expr {
+                width,
+                signed: false,
+                op: Op::Const(m, BigUint::default()),
+            };
+            return (val, mask, Some(z));
+        }
+        let mut packed = Expr {
+            width: both,
+            signed: false,
+            op: Op::Unary(UnaryOp::ToPlanes, Box::new(expr)),
+        };
+        if !stateful::pure(&packed) {
+            packed = Expr {
+                width: both,
+                signed: false,
+                op: Op::Index(Some(slots), Box::new(packed)),
+            };
+            slots += 1;
+        }
+        let val = Expr {
+            width,
+            signed: false,
+            op: Op::Select(Box::new(packed.clone()), 0),
+        };
+        let mask = Expr {
+            width,
+            signed: false,
+            op: Op::Select(Box::new(packed), width),
+        };
+        (val, mask, None)
+    };
+    let (lv, lm, lz_const) = planes(left);
+    let (rv, rm, rz_const) = planes(right);
+    let binary = |op, a: Expr, b: Expr| Expr {
+        width,
+        signed: false,
+        op: Op::Binary(op, Box::new(a), Box::new(b)),
+    };
+    let not = |a: Expr| Expr {
+        width,
+        signed: false,
+        op: Op::Unary(UnaryOp::BitNot, Box::new(a)),
+    };
+    let z_bits = |val: &Expr, mask: &Expr, z_const: Option<BigUint>| match z_const {
+        Some(z) => Expr {
+            width,
+            signed: false,
+            op: Op::Const(z, BigUint::default()),
+        },
+        None => binary(BinaryOp::And, not(val.clone()), mask.clone()),
+    };
+    let dont_care = binary(
+        BinaryOp::Or,
+        z_bits(&lv, &lm, lz_const),
+        z_bits(&rv, &rm, rz_const),
+    );
+    let diff = binary(
+        BinaryOp::Or,
+        binary(BinaryOp::Xor, lv, rv),
+        binary(BinaryOp::Xor, lm, rm),
+    );
+    let mismatch = binary(BinaryOp::And, diff, not(dont_care));
+    let zero = Expr {
+        width,
+        signed: false,
+        op: Op::Const(BigUint::default(), BigUint::default()),
+    };
+    // EqCase keeps unknown bits in nested subexpressions even in two-state
+    // runs (for example, `4'b10x0` in a casez label).
+    let result = predicate(
+        Op::Binary(BinaryOp::EqCase, Box::new(mismatch), Box::new(zero)),
+        1,
+    );
+    Some(if slots > 0 {
+        Expr {
+            width: 1,
+            signed: false,
+            op: Op::Index(None, Box::new(result)),
+        }
+    } else {
+        result
+    })
 }
 
 // Parameter-derived bounds often reach the binder as e.g. WIDTH / 8.
@@ -4113,5 +4468,185 @@ mod tests {
         ] {
             assert!(plan(source).is_none(), "{source}");
         }
+    }
+
+    #[test]
+    fn pow_base_honors_enclosing_unsigned_context() {
+        let source = "module Top(input logic signed [3:0] b, input logic [7:0] u,
+                                  input logic signed [7:0] s,
+                                  output logic [7:0] yu, output logic signed [7:0] ys);
+                          assign yu = u + (b ** -32'sd1);
+                          assign ys = s + (b ** -32'sd1);
+                      endmodule";
+        let lowered = plan(source).unwrap();
+        let mut checked = 0;
+        for stmt in &lowered.comb {
+            let Stmt::Assign(
+                id,
+                Expr {
+                    op: Op::Binary(BinaryOp::Add, _, rhs),
+                    ..
+                },
+            ) = stmt
+            else {
+                panic!("{stmt:?}");
+            };
+            let Op::Power(base, exp) = &rhs.op else {
+                panic!("{rhs:?}");
+            };
+            assert_eq!(base.width, 8);
+            assert!(exp.signed);
+            match lowered.variables[*id].path[0].as_str() {
+                "yu" => assert!(!base.signed),
+                "ys" => assert!(base.signed),
+                other => panic!("unexpected target {other}"),
+            }
+            checked += 1;
+        }
+        assert_eq!(checked, 2);
+    }
+
+    #[test]
+    fn isunknown_and_clog2_bind_impure_operand_once() {
+        let source = "module Top(input logic x, output logic u, pu, output int c, pc);
+                          int n;
+                          function automatic int f();
+                              n++;
+                              return n;
+                          endfunction
+                          initial begin
+                              u = $isunknown(f());
+                              c = $clog2(f());
+                              pu = $isunknown(x);
+                              pc = $clog2(x);
+                          end
+                      endmodule";
+        let lowered = plan(source).unwrap();
+        let actions = &lowered.processes[0].actions;
+        let by_name = |target: &str| {
+            actions
+                .iter()
+                .find_map(|action| match action {
+                    celox_frontend_core::direct::Action::Assign(id, expr)
+                        if lowered.variables[*id].path[0] == target =>
+                    {
+                        Some(expr)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing assignment to {target}: {actions:?}"))
+        };
+        assert!(matches!(by_name("u").op, Op::Index(None, _)));
+        assert!(matches!(by_name("c").op, Op::Index(None, _)));
+        assert!(!matches!(by_name("pu").op, Op::Index(..)));
+        assert!(!matches!(by_name("pc").op, Op::Index(..)));
+    }
+
+    #[test]
+    fn mos_switch_propagates_and_attenuates_resolved_strength() {
+        let source = "module Top(output wire out_nmos, out_rnmos);
+                          wire n_wk, n_pu;
+                          assign (weak0, weak1) n_wk = 1'b1;
+                          assign (pull0, pull1) n_pu = 1'b1;
+                          nmos g1(out_nmos, n_wk, 1'b1);
+                          assign (pull0, pull1) out_nmos = 1'b0;
+                          rnmos g2(out_rnmos, n_pu, 1'b1);
+                          assign (pull0, pull1) out_rnmos = 1'b0;
+                      endmodule";
+        let lowered = plan(source).unwrap();
+        let mut counts = HashMap::default();
+        for stmt in &lowered.comb {
+            if let Stmt::Assign(
+                id,
+                Expr {
+                    op: Op::Resolve(drives, _),
+                    ..
+                },
+            ) = stmt
+            {
+                counts.insert(lowered.variables[*id].path[0].as_str(), drives.len());
+            }
+        }
+        // Non-resistive MOS emits 6 strength pairs + 1 assign = 13 drives;
+        // resistive MOS emits 4 strength pairs + 1 assign = 9 drives.
+        assert_eq!(counts.get("out_nmos"), Some(&13), "{counts:?}");
+        assert_eq!(counts.get("out_rnmos"), Some(&9), "{counts:?}");
+    }
+
+    #[test]
+    fn ff_past_gate_is_captured_before_body() {
+        let source = "module Top(input logic clk, input bit [7:0] d, output bit [7:0] p);
+                          bit en = 1'b1;
+                          always_ff @(posedge clk) begin
+                              p <= $past(d, 1, en);
+                              en = 1'b0;
+                          end
+                      endmodule";
+        let lowered = plan(source).unwrap();
+        let [(_, body)] = lowered.ff.as_slice() else {
+            panic!("{:?}", lowered.ff);
+        };
+        assert!(matches!(body.first(), Some(Stmt::Blocking(_))), "{body:?}");
+        assert!(matches!(body.last(), Some(Stmt::If(..))), "{body:?}");
+    }
+
+    #[test]
+    fn casez_uses_symmetric_z_match_not_wildcard() {
+        let source = "module Top(input logic [3:0] s, output logic y);
+                          always_comb begin
+                              casez (s)
+                                  4'b10x0: y = 1'b1;
+                                  default: y = 1'b0;
+                              endcase
+                          end
+                      endmodule";
+        let lowered = plan(source).unwrap();
+        let [Stmt::Block(body)] = lowered.comb.as_slice() else {
+            panic!("{:?}", lowered.comb);
+        };
+        let [Stmt::If(cond, _, _)] = body.as_slice() else {
+            panic!("{body:?}");
+        };
+        assert!(
+            matches!(cond.op, Op::Binary(BinaryOp::EqCase, ..)),
+            "{cond:?}"
+        );
+        // Constant-folded casez checks: x is not a wildcard; z on either side is.
+        let c = |v: u8, m: u8| Expr {
+            width: 4,
+            signed: false,
+            op: Op::Const(BigUint::from(v), BigUint::from(m)),
+        };
+        assert!(matches!(
+            casez_match(c(0b1010, 0), c(0b1010, 0b0010)).unwrap().op,
+            Op::Const(v, m) if v == BigUint::default() && m == BigUint::default()
+        ));
+        assert!(matches!(
+            casez_match(c(0b1000, 0b0010), c(0b1010, 0)).unwrap().op,
+            Op::Const(v, m) if v == BigUint::from(1u8) && m == BigUint::default()
+        ));
+        assert!(matches!(
+            casez_match(c(0b1010, 0b0010), c(0b1010, 0b0010)).unwrap().op,
+            Op::Const(v, m) if v == BigUint::from(1u8) && m == BigUint::default()
+        ));
+    }
+
+    #[test]
+    fn always_comb_and_latch_record_after_initials_targets() {
+        let source = "module Top(input logic en, input logic [7:0] d, a,
+                                  output logic [7:0] q, y, w);
+                          always_latch if (en) q = d;
+                          always_comb y = a + 8'd1;
+                          assign w = a;
+                      endmodule";
+        let lowered = plan(source).unwrap();
+        let names: HashSet<_> = lowered
+            .after_initials
+            .iter()
+            .filter_map(|&i| lowered.variables[i].path.first().map(String::as_str))
+            .collect();
+        assert!(names.contains("q"), "{names:?}");
+        assert!(names.contains("y"), "{names:?}");
+        assert!(!names.contains("w"), "{names:?}");
     }
 }

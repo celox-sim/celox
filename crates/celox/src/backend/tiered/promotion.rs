@@ -495,8 +495,23 @@ impl Image {
         }
         next.state.set_time(to, old.time());
         transfer.arm_comb(from, to);
+        // All startup processes have already run in `old`, and
+        // `resume_processes_with_calls` installs their exact statuses below.
+        // Mark them started before the imported settle so `$startup.ready`
+        // evaluates to 1 and `after_initials` combinational paths do not
+        // revert copied state to declaration defaults.
+        for process in &next.simulator.program.runtime_schema.processes {
+            if matches!(
+                process.kind,
+                celox_design::ProcessKind::Initializer | celox_design::ProcessKind::Regular
+            ) {
+                let status = to.resolve_signal(&process.status);
+                to.set(status, celox_design::ProcessStatus::Done.code());
+            }
+        }
         next.simulator.settle_imported_state()?;
         next.simulator.initialize_copies();
+        next.simulator.sample_values();
         // Event baselines start with the settled value. Restore the
         // process-specific history across all prior clocks afterwards.
         Transfer::copy(&transfer.histories, from, &mut next.simulator.backend);

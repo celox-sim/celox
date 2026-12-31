@@ -46,11 +46,18 @@ pub(super) fn inside_range(
         op,
         right: Box::new(right),
     };
-    let low = low.map(|bound| binary(selector.clone(), BinaryOp::Ge, bound));
-    let high = high.map(|bound| binary(selector.clone(), BinaryOp::Le, bound));
     match (low, high) {
-        (Some(low), Some(high)) => binary(low, BinaryOp::LogicAnd, high),
-        (Some(test), None) | (None, Some(test)) => test,
+        (Some(low), Some(high)) => binary(
+            binary(low.clone(), BinaryOp::Le, high.clone()),
+            BinaryOp::LogicAnd,
+            binary(
+                binary(selector.clone(), BinaryOp::Ge, low),
+                BinaryOp::LogicAnd,
+                binary(selector.clone(), BinaryOp::Le, high),
+            ),
+        ),
+        (Some(low), None) => binary(selector.clone(), BinaryOp::Ge, low),
+        (None, Some(high)) => binary(selector.clone(), BinaryOp::Le, high),
         (None, None) => binary(selector.clone(), BinaryOp::Eq, selector.clone()),
     }
 }

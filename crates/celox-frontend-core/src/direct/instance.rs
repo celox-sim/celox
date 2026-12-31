@@ -308,6 +308,7 @@ impl Plan {
             .call_writes
             .iter_mut()
             .chain(&mut self.procedural_outputs)
+            .chain(&mut self.after_initials)
             .chain(&mut self.testbench_locals)
         {
             *i = base.index(*i);
@@ -1387,6 +1388,7 @@ impl Plan {
         self.testbench_locals.append(&mut child.testbench_locals);
         self.procedural_outputs
             .append(&mut child.procedural_outputs);
+        self.after_initials.append(&mut child.after_initials);
         self.functions
             .extend(child.functions.into_iter().map(|(i, f)| (i + base, f)));
         append_child(&mut self.sample_shadows, child.sample_shadows);

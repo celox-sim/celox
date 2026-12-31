@@ -531,6 +531,7 @@ pub(super) fn lower_bits_with_context(
                     | sv::ir::UnaryOp::RedXor
             );
             let operand_context = (!one_bit_result).then_some(context_width).flatten();
+            let operand_signed = (!one_bit_result).then_some(context_signed).flatten();
             let (inner, sources) = lower_expr_with_context(
                 expr,
                 variables,
@@ -539,7 +540,7 @@ pub(super) fn lower_bits_with_context(
                 parameter_types,
                 arena,
                 operand_context,
-                context_signed,
+                operand_signed,
             )?;
             // A self-determined operand (such as a concatenation) is extended
             // to the context width before the operator applies.
@@ -547,7 +548,7 @@ pub(super) fn lower_bits_with_context(
                 arena,
                 inner,
                 operand_context,
-                context_signed.unwrap_or(false),
+                operand_signed.unwrap_or(false),
             )
             .ok()?;
             if *op == sv::ir::UnaryOp::Plus {
@@ -621,8 +622,8 @@ pub(super) fn lower_bits_with_context(
                 op,
                 sv::ir::BinaryOp::Shl | sv::ir::BinaryOp::Shr | sv::ir::BinaryOp::Sar
             );
-            let context_determined = !comparison
-                && !matches!(op, sv::ir::BinaryOp::LogicAnd | sv::ir::BinaryOp::LogicOr);
+            let logical = matches!(op, sv::ir::BinaryOp::LogicAnd | sv::ir::BinaryOp::LogicOr);
+            let context_determined = !comparison && !logical;
             // An unsigned context makes the operands of a context-determined
             // operator unsigned, and `>>>` a logical shift (IEEE 1800-2023
             // 11.8.2).
@@ -669,7 +670,7 @@ pub(super) fn lower_bits_with_context(
                     parameter_types,
                     arena,
                     None,
-                    Some(exponent_signed),
+                    None,
                 )?;
                 sources.extend(exponent_sources);
                 let width = celox_slt::get_width(base, arena);
@@ -708,6 +709,20 @@ pub(super) fn lower_bits_with_context(
                     .then_some(operation_context)
                     .flatten()
             };
+            // Self-determined operands (shift RHS and both operands of `&&`/`||`)
+            // must not inherit outer or sibling signedness (IEEE 1800-2023 11.6.1, 11.8.2).
+            let left_signed_context = if logical {
+                None
+            } else if shift {
+                Some(left_signed)
+            } else {
+                Some(operands_signed)
+            };
+            let right_signed_context = if logical || shift {
+                None
+            } else {
+                Some(operands_signed)
+            };
             let left_fill = (comparison || shift)
                 .then(|| expr_unbased_fill_literal(left))
                 .flatten();
@@ -738,7 +753,7 @@ pub(super) fn lower_bits_with_context(
                             parameter_types,
                             arena,
                             right_context,
-                            Some(operands_signed),
+                            right_signed_context,
                         )?;
                         let width = if shift {
                             left_context.unwrap_or(1)
@@ -762,7 +777,7 @@ pub(super) fn lower_bits_with_context(
                             parameter_types,
                             arena,
                             left_context,
-                            Some(if shift { left_signed } else { operands_signed }),
+                            left_signed_context,
                         )?;
                         let width = if shift {
                             1
@@ -786,7 +801,7 @@ pub(super) fn lower_bits_with_context(
                             parameter_types,
                             arena,
                             left_context,
-                            Some(if shift { left_signed } else { operands_signed }),
+                            left_signed_context,
                         )?,
                         lower_expr_with_context(
                             right,
@@ -796,7 +811,7 @@ pub(super) fn lower_bits_with_context(
                             parameter_types,
                             arena,
                             right_context,
-                            Some(operands_signed),
+                            right_signed_context,
                         )?,
                     ),
                 };
@@ -836,7 +851,9 @@ pub(super) fn lower_bits_with_context(
                     if shift { left_signed } else { operands_signed },
                 )
                 .ok()?;
-                right = coerce_node_width(arena, right, right_context, operands_signed).ok()?;
+                if !shift {
+                    right = coerce_node_width(arena, right, right_context, operands_signed).ok()?;
+                }
             }
             if comparison {
                 let common_width =
