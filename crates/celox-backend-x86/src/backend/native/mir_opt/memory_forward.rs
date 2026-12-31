@@ -62,19 +62,20 @@ fn contained_slot(inner: MemorySlot, outer: MemorySlot) -> bool {
 }
 
 fn recover_partial_store_insert(
-    definitions: &HashMap<VReg, &MInst>,
+    definitions: &HashMap<VReg, (usize, &MInst)>,
+    unchanged_from: usize,
     slot: MemorySlot,
     source: VReg,
     possible_ones: &[u64],
     constants: &HashMap<VReg, u64>,
 ) -> Option<StateInsertDesc> {
-    let MInst::Or { lhs, rhs, .. } = definitions.get(&source)? else {
+    let MInst::Or { lhs, rhs, .. } = definitions.get(&source)?.1 else {
         return None;
     };
     let storage_mask = machine_width_mask(slot.size);
 
     let cleared = |value: VReg| -> Option<(VReg, u64)> {
-        match definitions.get(&value)? {
+        match definitions.get(&value)?.1 {
             MInst::AndImm { src, imm, .. } => Some((*src, *imm & storage_mask)),
             MInst::AndImm32 { src, imm, .. } => Some((*src, u64::from(*imm) & storage_mask)),
             MInst::And { lhs, rhs, .. } | MInst::And32 { lhs, rhs, .. } => constants
@@ -89,12 +90,9 @@ fn recover_partial_store_insert(
         .or_else(|| cleared(*rhs).map(|clear| (clear, *lhs)))?;
     if !matches!(
         definitions.get(&old),
-        Some(MInst::Load {
-            base,
-            offset,
-            size,
-            ..
-        }) if *base == slot.base && *offset == slot.offset && *size == slot.size
+        Some((instruction, MInst::Load { base, offset, size, .. }))
+            if *instruction >= unchanged_from
+                && *base == slot.base && *offset == slot.offset && *size == slot.size
     ) {
         return None;
     }
@@ -114,7 +112,7 @@ fn recover_partial_store_insert(
         return None;
     }
 
-    let (value, value_bit_offset) = match definitions.get(&inserted) {
+    let (value, value_bit_offset) = match definitions.get(&inserted).map(|(_, inst)| *inst) {
         Some(MInst::ShlImm { src, imm, .. })
             if usize::from(*imm) == bit_offset
                 && possible_bits(*src, possible_ones, constants) & !field_mask == 0 =>
@@ -128,8 +126,6 @@ fn recover_partial_store_insert(
 
 fn discover_partial_round_trips(
     block: &MBlock,
-    spill_descs: &[SpillDesc],
-    defined_values: &HashSet<VReg>,
     possible_ones: &[u64],
     constants: &HashMap<VReg, u64>,
 ) -> Vec<PartialRoundTripPlan> {
@@ -141,7 +137,7 @@ fn discover_partial_round_trips(
 
     let mut plans = Vec::new();
     let mut region_start = 0usize;
-    let mut definitions = HashMap::<VReg, &MInst>::default();
+    let mut definitions = HashMap::<VReg, (usize, &MInst)>::default();
 
     for (instruction, inst) in block.insts.iter().enumerate() {
         match *inst {
@@ -160,20 +156,24 @@ fn discover_partial_round_trips(
                     last_events.insert(key, LocalMemoryEvent::Store(history.len()));
                     last_writes.insert(key, history.len());
                 }
-                let insert = spill_descs
-                    .get(src.0 as usize)
-                    .and_then(|descriptor| descriptor.state_insert)
-                    .filter(|insert| defined_values.contains(&insert.value) && insert.fits(size))
-                    .or_else(|| {
-                        recover_partial_store_insert(
-                            &definitions,
-                            slot,
-                            src,
-                            possible_ones,
-                            constants,
-                        )
-                        .filter(|insert| defined_values.contains(&insert.value))
-                    });
+                // Insert metadata describes the field, but does not establish
+                // that the rest of the word still agrees with memory here.
+                // Require an actual read of this slot since its last write
+                // (or barrier). Otherwise overlay the complete stored value.
+                let unchanged_from = prior_writes
+                    .iter()
+                    .flatten()
+                    .map(|&write| history[write].event.instruction + 1)
+                    .max()
+                    .unwrap_or(region_start);
+                let insert = recover_partial_store_insert(
+                    &definitions,
+                    unchanged_from,
+                    slot,
+                    src,
+                    possible_ones,
+                    constants,
+                );
                 history.push(StoreHistory {
                     event: PartialStoreEvent {
                         instruction,
@@ -263,7 +263,7 @@ fn discover_partial_round_trips(
             _ => {}
         }
         if let Some(destination) = inst.def() {
-            definitions.insert(destination, inst);
+            definitions.insert(destination, (instruction, inst));
         }
     }
 
@@ -575,23 +575,12 @@ fn promote_partial_store_round_trips_impl(func: &mut MFunction, retain_stores: b
             })
             .collect::<HashMap<_, _>>();
         let possible_ones = global_possible_one_bits(func, &constants);
-        let defined_values = func
-            .blocks
-            .iter()
-            .flat_map(|block| {
-                block
-                    .phis
-                    .iter()
-                    .map(|phi| phi.dst)
-                    .chain(block.insts.iter().filter_map(MInst::def))
-            })
-            .collect::<HashSet<_>>();
-        (defined_values, possible_ones, constants)
+        (possible_ones, constants)
     });
     let (vregs, spill_descs, blocks) = (&mut func.vregs, &mut func.spill_descs, &mut func.blocks);
     for block in blocks {
-        let plans = if let Some((defined, ones, constants)) = &facts {
-            let plans = discover_partial_round_trips(block, spill_descs, defined, ones, constants);
+        let plans = if let Some((ones, constants)) = &facts {
+            let plans = discover_partial_round_trips(block, ones, constants);
             if plans.is_empty() {
                 continue;
             }

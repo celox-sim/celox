@@ -326,23 +326,80 @@ fn keeps_partial_store_live_at_block_exit() {
     )));
 }
 
+fn compile(mut function: MFunction) -> (crate::native::jit_mem::JitCode, usize) {
+    use crate::native::{emit, jit_mem::JitCode, mir_legalize, regalloc};
+    mir_legalize::legalize(&mut function);
+    let allocation = regalloc::run_regalloc(&mut function).unwrap();
+    let emitted = emit::emit(
+        &function,
+        &allocation.assignment,
+        allocation.spill_frame_size,
+    )
+    .unwrap();
+    (
+        JitCode::new(&emitted.code).unwrap(),
+        emitted.required_state_size.max(128) as usize,
+    )
+}
+
+#[test]
+fn partial_insert_needs_the_same_old_bytes_at_the_store() {
+    for provenance in [false, true] {
+        for case in 0..3 {
+            let mut original = partial_store_round_trip(false, true);
+            if !provenance {
+                original.spill_descs[3].state_insert = None;
+            }
+            let block = &mut original.blocks[0];
+            match case {
+                // The old high five bits are from before this write.
+                0 => block.insts.insert(
+                    4,
+                    MInst::Store {
+                        base: BaseReg::SimState,
+                        offset: 100,
+                        src: VReg(2),
+                        size: OpSize::S8,
+                    },
+                ),
+                1 => block.insts.insert(
+                    4,
+                    MInst::MemFill {
+                        dst_offset: 100,
+                        byte_len: 1,
+                        value: 0x50,
+                    },
+                ),
+                _ => {
+                    let MInst::Load { offset, .. } = &mut block.insts[0] else {
+                        unreachable!()
+                    };
+                    *offset = 101;
+                }
+            }
+            block.push(MInst::Return);
+            let mut optimized = original.clone();
+            promote_partial_store_round_trips(&mut optimized);
+            optimized.verify();
+            let (before, before_size) = compile(original);
+            let (after, after_size) = compile(optimized);
+            let mut left = vec![0u8; before_size.max(after_size)];
+            left[100..102].copy_from_slice(&[0xa8, 0x38]);
+            let mut right = left.clone();
+            assert_eq!(unsafe { before.call(&mut left) }, 0);
+            assert_eq!(unsafe { after.call(&mut right) }, 0);
+            assert_eq!(left[100], if case == 2 { 0x3d } else { 0xad });
+            assert_eq!(
+                left[100], right[100],
+                "provenance={provenance}, case={case}"
+            );
+            assert_eq!(&left[..128], &right[..128]);
+        }
+    }
+}
+
 #[test]
 fn forwards_live_partial_stores_without_losing_later_observers() {
-    use crate::native::{emit, jit_mem::JitCode, mir_legalize, regalloc};
-    fn compile(mut function: MFunction) -> (JitCode, usize) {
-        mir_legalize::legalize(&mut function);
-        let allocation = regalloc::run_regalloc(&mut function).unwrap();
-        let emitted = emit::emit(
-            &function,
-            &allocation.assignment,
-            allocation.spill_frame_size,
-        )
-        .unwrap();
-        (
-            JitCode::new(&emitted.code).unwrap(),
-            emitted.required_state_size.max(128) as usize,
-        )
-    }
     for provenance in [false, true] {
         for barrier in [false, true] {
             let mut original = partial_store_round_trip(true, false);
