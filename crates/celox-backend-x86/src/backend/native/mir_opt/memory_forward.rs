@@ -671,34 +671,25 @@ pub(super) fn forward_local_store_loads(func: &mut MFunction) {
                     offset,
                     size,
                 } => {
-                    if let Some(src) = available.get(base, offset, size) {
-                        emit_partial_load_forward(
+                    let covering = available
+                        .get(base, offset, size)
+                        .map(|src| (offset, src))
+                        .or_else(|| {
+                            find_best_covering_value(&available, base, offset, size)
+                                .map(|(slot, src)| (slot.offset, src))
+                        });
+                    if let Some((start, src)) = covering
+                        && emit_partial_load_forward(
                             &mut rewritten,
                             vregs,
                             spill_descs,
                             dst,
                             src,
+                            start,
                             offset,
                             size,
-                            offset,
-                            size,
-                        );
-                        continue;
-                    }
-                    if let Some((covering_slot, src)) =
-                        find_best_covering_value(&available, base, offset, size)
+                        )
                     {
-                        emit_partial_load_forward(
-                            &mut rewritten,
-                            vregs,
-                            spill_descs,
-                            dst,
-                            src,
-                            covering_slot.offset,
-                            covering_slot.size,
-                            offset,
-                            size,
-                        );
                         continue;
                     }
                     available.insert(base, offset, size, dst);
@@ -859,16 +850,17 @@ fn emit_partial_load_forward(
     dst: VReg,
     src: VReg,
     store_offset: i32,
-    _store_size: OpSize,
     load_offset: i32,
     load_size: OpSize,
-) {
+) -> bool {
     let shift_bytes = (load_offset - store_offset) as u8;
     let shift_bits = shift_bytes * 8;
     let mut current = src;
 
     if shift_bits != 0 {
-        let shifted = alloc_transient_vreg(vregs, spill_descs);
+        let Some(shifted) = try_alloc_helper(vregs, spill_descs, SpillDesc::transient()) else {
+            return false;
+        };
         rewritten.push(MInst::ShrImm {
             dst: shifted,
             src: current,
@@ -893,6 +885,7 @@ fn emit_partial_load_forward(
     } else {
         rewritten.push(MInst::Mov { dst, src: current });
     }
+    true
 }
 
 pub(super) fn alloc_transient_vreg(
