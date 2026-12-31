@@ -2,6 +2,58 @@
 //! owner. Simple expression blocks also retain their expression nodes.
 use super::*;
 
+/// The lexical scope a class declaration or external constraint block sits in:
+/// its enclosing design units / packages (empty at `$unit`) and any open outer
+/// class declarations, outermost first (IEEE 1800-2023 18.5.1).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct ClassScope {
+    pub(super) units: Vec<(UnitKind, String)>,
+    pub(super) classes: Vec<String>,
+}
+
+impl ClassScope {
+    /// Whether an external constraint block at `lexical` with leading scope
+    /// prefix `given` names a class declared in `self` and sits in the same
+    /// enclosing unit scope (IEEE 1800-2023 18.5.1).
+    pub(super) fn matches(&self, lexical: &Self, given: &[String]) -> bool {
+        if self.units != lexical.units {
+            return false;
+        }
+        if given.is_empty() {
+            return self.classes == lexical.classes;
+        }
+        let relative = self.classes.len() == lexical.classes.len() + given.len()
+            && self.classes.starts_with(&lexical.classes)
+            && self.classes[lexical.classes.len()..] == *given;
+        let package_qualified = matches!(
+            self.units.as_slice(),
+            [(UnitKind::Package, package)]
+                if given.first().is_some_and(|first| first == package)
+                    && self.classes.as_slice() == &given[1..]
+        );
+        relative || package_qualified
+    }
+
+    /// Whether `given` names this class's scope from outside its enclosing
+    /// unit (for example `constraint P::C::c` outside `package P`).
+    pub(super) fn matches_foreign_scope(&self, given: &[String]) -> bool {
+        if given.is_empty() {
+            return false;
+        }
+        if let [(UnitKind::Package, package)] = self.units.as_slice() {
+            let mut full = Vec::with_capacity(1 + self.classes.len());
+            full.push(package.as_str());
+            full.extend(self.classes.iter().map(String::as_str));
+            return full.len() >= given.len()
+                && full[full.len() - given.len()..]
+                    .iter()
+                    .zip(given)
+                    .all(|(a, b)| *a == b.as_str());
+        }
+        self.classes.ends_with(given)
+    }
+}
+
 enum Job {
     Block(bool),
     Expression,
@@ -103,22 +155,22 @@ impl Parser<'_> {
         }
     }
 
-    /// The lexical scope an item at the cursor sits in: its package, if
-    /// any, then its open outer classes. This is the scope an external
-    /// constraint block must share with its class declaration (18.5.1).
-    pub(super) fn lexical_scope(&self, package: Option<String>) -> Vec<String> {
-        let mut scope = package.into_iter().collect::<Vec<_>>();
-        scope.extend(
-            self.class_stack
-                .iter()
-                .map(|outer| outer.name.spelling.clone()),
-        );
-        scope
+    /// The lexical scope an item at the cursor sits in: its enclosing
+    /// design units / packages, then its open outer classes. This is the
+    /// scope an external constraint block must share with its class
+    /// declaration (18.5.1).
+    pub(super) fn lexical_scope(&self, units: Vec<(UnitKind, String)>) -> ClassScope {
+        let classes = self
+            .class_stack
+            .iter()
+            .map(|outer| outer.name.spelling.clone())
+            .collect();
+        ClassScope { units, classes }
     }
 
     /// Parse an external constraint block and complete the prototype it
     /// names in its finished class declaration (18.5.1).
-    pub(super) fn external_constraint(&mut self, lexical_scope: &[String]) -> Result<()> {
+    pub(super) fn external_constraint(&mut self, lexical_scope: &ClassScope) -> Result<()> {
         self.expect("constraint")?;
         let mut names = vec![self.name()?];
         loop {
@@ -143,10 +195,11 @@ impl Parser<'_> {
         let (Some(constraint), Some(class)) = (names.pop(), names.pop()) else {
             return Err(self.error("external constraint requires a scoped name"));
         };
-        // A leading scope names the package and outer classes the class
-        // was declared in, or a suffix of them as written from inside that
-        // scope (18.5.1); with no scope, the name resolves in the lexical
-        // scope of this block, which the class declaration must share.
+        // IEEE 1800-2023 18.5.1 requires the external constraint block to
+        // appear in the same enclosing unit scope as the class declaration.
+        // A leading scope prefix may name outer classes relative to the
+        // lexical scope, or the enclosing package followed by those outer
+        // classes.
         let given: Vec<String> = names.iter().map(|name| name.spelling.clone()).collect();
         let expressions = self.constraint_block()?;
         let Some(index) = self
@@ -156,14 +209,18 @@ impl Parser<'_> {
             .rev()
             .find(|(index, declared)| {
                 declared.name.spelling == class.spelling
-                    && if given.is_empty() {
-                        self.class_scopes[*index].as_slice() == lexical_scope
-                    } else {
-                        self.class_scopes[*index].ends_with(&given)
-                    }
+                    && self.class_scopes[*index].matches(lexical_scope, &given)
             })
             .map(|(index, _)| index)
         else {
+            if self.classes.iter().enumerate().any(|(index, declared)| {
+                declared.name.spelling == class.spelling
+                    && self.class_scopes[index].matches_foreign_scope(&given)
+            }) {
+                return Err(self.error(
+                    "external constraint must appear in the same scope as its class declaration",
+                ));
+            }
             return Err(self.error("external constraint of an undeclared class"));
         };
         let class = &mut self.classes[index];

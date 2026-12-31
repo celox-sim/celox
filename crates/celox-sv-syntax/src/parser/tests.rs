@@ -5722,3 +5722,72 @@ fn nested_clock_requirements_follow_the_leading_instance() {
         "{error}"
     );
 }
+
+#[test]
+fn parameterized_class_static_properties_are_variable_lvalues() {
+    let syntax = parse(
+        "module top;
+         class Box #(type T = int);
+           static int count = 5;
+           static int arr[2];
+         endclass
+         initial begin
+           Box#(int)::count = 42;
+           Box#(int)::count += 1;
+           Box#(int)::count++;
+           ++Box#(int)::count;
+           Box#(int)::arr[0] = 7;
+           P::Box#(int)::count = 3;
+         end
+         endmodule",
+    );
+    assert_eq!(syntax.procedures.len(), 1);
+    for invalid in [
+        "module top; initial Box#(int) = 1; endmodule",
+        "module top; initial Box#(int)++; endmodule",
+        "module top; initial Box#(int)[0] = 1; endmodule",
+        "module top; initial Box#(int).x = 1; endmodule",
+    ] {
+        assert!(
+            Declarations::parse(invalid, Path::new("bad_lvalue.sv")).is_err(),
+            "{invalid}"
+        );
+    }
+}
+
+#[test]
+fn external_constraints_require_same_lexical_scope_as_class() {
+    // Package-qualified and unqualified external constraints inside the same
+    // package are valid (IEEE 1800-2023 18.5.1).
+    let syntax = parse(
+        "package P;
+           class C;
+             rand int x;
+             constraint c1;
+             constraint c2;
+           endclass
+           constraint C::c1 { x > 0; }
+           constraint P::C::c2 { x < 10; }
+         endpackage",
+    );
+    assert!(syntax.classes[0].constraints[0].defined);
+    assert!(syntax.classes[0].constraints[1].defined);
+
+    // External constraints in a different package, at $unit, or in another
+    // module must be rejected (IEEE 1800-2023 18.5.1).
+    for invalid in [
+        "package P; class C; rand int x; constraint c; endclass endpackage \
+         package Q; constraint P::C::c { x == 7; } endpackage",
+        "package P; class C; rand int x; constraint c; endclass endpackage \
+         constraint P::C::c { x == 7; }",
+        "package P; class C; rand int x; constraint c; endclass endpackage \
+         module M; constraint P::C::c { x == 7; } endmodule",
+        "module M1; class C; rand int x; constraint c; endclass endmodule \
+         module M2; constraint C::c { x == 7; } endmodule",
+    ] {
+        assert!(
+            Declarations::parse(invalid, Path::new("bad_ext_constraint.sv")).is_err(),
+            "{invalid}"
+        );
+    }
+}

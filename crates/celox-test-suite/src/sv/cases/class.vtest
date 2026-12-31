@@ -6083,9 +6083,9 @@ endmodule
   (top Top) (run_until 0)
   (assert_eq chosen 0x47) (assert_eq record 0x34))
 
-; IEEE 1800-2023 18.5.1: a package scope in an external constraint name
-; selects that package's class when two packages declare one of the same
-; name, in either declaration order.
+; IEEE 1800-2023 18.5.1: an external constraint block appears in the same
+; scope as its class declaration, and a package scope in its name selects
+; that package's class when two packages declare one of the same name.
 (case external_constraints_in_packages
   (source "external_constraints_in_packages.sv" #"
 package PB;
@@ -6093,15 +6093,15 @@ package PB;
     rand int x;
     constraint range;
   endclass
+  constraint PB::C::range { x < 10; }
 endpackage
 package PA;
   class C;
     rand int x;
     constraint range;
   endclass
+  constraint PA::C::range { x > 100; }
 endpackage
-constraint PB::C::range { x < 10; }
-constraint PA::C::range { x > 100; }
 module Top(output bit ok);
   initial begin
     PA::C a = new();
