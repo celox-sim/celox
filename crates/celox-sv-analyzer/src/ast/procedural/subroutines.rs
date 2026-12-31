@@ -1472,6 +1472,8 @@ pub(in crate::ast) fn lower_subroutine(
                 check_constructor_const_assignments(
                     class,
                     &this.name,
+                    &builder.dims.const_env,
+                    &builder.tree.functions,
                     &[&leading_stmts, &super_stmts, &statements],
                 )?;
                 body.extend(leading_stmts);

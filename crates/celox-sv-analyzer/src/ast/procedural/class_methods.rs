@@ -476,6 +476,8 @@ impl BodyBuilder<'_, '_, '_> {
 pub(super) fn check_constructor_const_assignments(
     class: &classes::Class,
     this: &str,
+    const_env: &ConstEnv,
+    functions: &const_functions::ConstantFunctions,
     sections: &[&[Stmt]],
 ) -> Converted<()> {
     let const_fields: HashMap<system_functions::ObjectField, (&classes::Property, usize)> = class
@@ -488,13 +490,196 @@ pub(super) fn check_constructor_const_assignments(
     if const_fields.is_empty() {
         return Ok(());
     }
-    let checker = ConstChecker { this, const_fields };
+    let mut locals = HashSet::default();
+    for section in sections {
+        collect_local_names(section, &mut locals);
+    }
+    let checker = ConstChecker {
+        this,
+        const_fields,
+        const_env,
+        functions,
+        locals,
+    };
     let mut state = ConstFlowState::empty();
     let mut exits = ConstExits::default();
     for section in sections {
         checker.check_stmts(section, &mut state, &mut exits)?;
     }
     Ok(())
+}
+
+fn collect_local_names(stmts: &[Stmt], locals: &mut HashSet<String>) {
+    for stmt in stmts {
+        match stmt {
+            Stmt::Local { name, .. } => {
+                locals.insert(name.clone());
+            }
+            Stmt::Assign { lhs, .. }
+            | Stmt::ProceduralAssign { lhs, .. }
+            | Stmt::Force { lhs, .. }
+            | Stmt::ForceStore { lhs, .. }
+            | Stmt::Deassign { lhs }
+            | Stmt::Release { lhs, .. } => {
+                locals.insert(lhs.name().to_owned());
+            }
+            Stmt::AssignConcat { parts, .. } => {
+                for part in parts {
+                    locals.insert(part.name().to_owned());
+                }
+            }
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                collect_local_names(then_body, locals);
+                collect_local_names(else_body, locals);
+            }
+            Stmt::Case { items, default, .. } => {
+                for item in items {
+                    collect_local_names(&item.body, locals);
+                }
+                if let Some(default) = default {
+                    collect_local_names(default, locals);
+                }
+            }
+            Stmt::Loop {
+                init, step, body, ..
+            } => {
+                collect_local_names(init, locals);
+                collect_local_names(step, locals);
+                collect_local_names(body, locals);
+            }
+            Stmt::Fork { branches, .. } => {
+                for branch in branches {
+                    collect_local_names(branch, locals);
+                }
+            }
+            Stmt::Block { body, .. } | Stmt::Postponed(body) => collect_local_names(body, locals),
+            Stmt::DelayedNonblocking {
+                control,
+                assignment,
+                ..
+            } => {
+                collect_local_names(std::slice::from_ref(control.as_ref()), locals);
+                collect_local_names(std::slice::from_ref(assignment.as_ref()), locals);
+            }
+            Stmt::Eval(_)
+            | Stmt::Call { .. }
+            | Stmt::SystemTask { .. }
+            | Stmt::Return(_)
+            | Stmt::Break
+            | Stmt::Continue
+            | Stmt::DisableBlock(_)
+            | Stmt::Delay { .. }
+            | Stmt::Wait(_)
+            | Stmt::WaitEvent(_)
+            | Stmt::WaitImplicit { .. }
+            | Stmt::WaitFork
+            | Stmt::DisableFork
+            | Stmt::DeferActive
+            | Stmt::AssertionRegion { .. } => {}
+        }
+    }
+}
+
+fn stmts_may_modify_var(stmts: &[Stmt], var: &str) -> bool {
+    stmts.iter().any(|stmt| match stmt {
+        Stmt::Assign { lhs, .. }
+        | Stmt::ProceduralAssign { lhs, .. }
+        | Stmt::Force { lhs, .. }
+        | Stmt::ForceStore { lhs, .. }
+        | Stmt::Deassign { lhs }
+        | Stmt::Release { lhs, .. } => lhs.name() == var,
+        Stmt::AssignConcat { parts, .. } => parts.iter().any(|part| part.name() == var),
+        Stmt::Local { name, .. } => name == var,
+        // Calls may pass `var` by `ref`, `output`, or `inout`.
+        Stmt::Call { .. } => true,
+        Stmt::If {
+            then_body,
+            else_body,
+            ..
+        } => stmts_may_modify_var(then_body, var) || stmts_may_modify_var(else_body, var),
+        Stmt::Case { items, default, .. } => {
+            items
+                .iter()
+                .any(|item| stmts_may_modify_var(&item.body, var))
+                || default
+                    .as_deref()
+                    .is_some_and(|body| stmts_may_modify_var(body, var))
+        }
+        Stmt::Loop {
+            init, step, body, ..
+        } => {
+            stmts_may_modify_var(init, var)
+                || stmts_may_modify_var(step, var)
+                || stmts_may_modify_var(body, var)
+        }
+        Stmt::Fork { branches, .. } => branches
+            .iter()
+            .any(|branch| stmts_may_modify_var(branch, var)),
+        Stmt::Block { body, .. } | Stmt::Postponed(body) => stmts_may_modify_var(body, var),
+        Stmt::DelayedNonblocking {
+            control,
+            assignment,
+            ..
+        } => {
+            stmts_may_modify_var(std::slice::from_ref(control.as_ref()), var)
+                || stmts_may_modify_var(std::slice::from_ref(assignment.as_ref()), var)
+        }
+        Stmt::Eval(expr) => expr_calls_subroutine(expr),
+        Stmt::SystemTask { .. }
+        | Stmt::Return(_)
+        | Stmt::Break
+        | Stmt::Continue
+        | Stmt::DisableBlock(_)
+        | Stmt::Delay { .. }
+        | Stmt::Wait(_)
+        | Stmt::WaitEvent(_)
+        | Stmt::WaitImplicit { .. }
+        | Stmt::WaitFork
+        | Stmt::DisableFork
+        | Stmt::DeferActive
+        | Stmt::AssertionRegion { .. } => false,
+    })
+}
+
+fn expr_calls_subroutine(expr: &Expr) -> bool {
+    match expr {
+        Expr::Call { callee, args, .. } => {
+            matches!(callee, Callee::Subroutine(_))
+                || args.iter().flatten().any(expr_calls_subroutine)
+        }
+        Expr::Select { expr, .. } | Expr::Resize { expr, .. } | Expr::Unary { expr, .. } => {
+            expr_calls_subroutine(expr)
+        }
+        Expr::Concat(parts) | Expr::RepeatConcat { parts, .. } => {
+            parts.iter().any(expr_calls_subroutine)
+        }
+        Expr::Binary { left, right, .. } => {
+            expr_calls_subroutine(left) || expr_calls_subroutine(right)
+        }
+        Expr::Mux {
+            condition,
+            then_expr,
+            else_expr,
+        } => {
+            expr_calls_subroutine(condition)
+                || expr_calls_subroutine(then_expr)
+                || expr_calls_subroutine(else_expr)
+        }
+        Expr::Inside { expr, items } => {
+            expr_calls_subroutine(expr)
+                || items.iter().any(|item| match item {
+                    InsideItem::Value(v) => expr_calls_subroutine(v),
+                    InsideItem::Range { low, high } => {
+                        expr_calls_subroutine(low) || expr_calls_subroutine(high)
+                    }
+                })
+        }
+        Expr::Ident(_) | Expr::Literal(_) => false,
+    }
 }
 
 #[derive(Clone)]
@@ -545,12 +730,217 @@ struct ConstExits {
     disables: HashMap<u64, Vec<HashSet<usize>>>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LoopIterations {
+    /// The loop body never executes (`repeat (0)`, `while (0)`, `for (...; 0; ...)`).
+    Zero,
+    /// The loop body executes at most once and always starts its first iteration
+    /// (`repeat (1)`, `do ... while (0)`, single-iteration counted `for`).
+    Once,
+    /// The loop body may execute multiple iterations.
+    Multiple {
+        may_skip: bool,
+        may_exit_naturally: bool,
+    },
+}
+
 struct ConstChecker<'a> {
     this: &'a str,
     const_fields: HashMap<system_functions::ObjectField, (&'a classes::Property, usize)>,
+    const_env: &'a ConstEnv,
+    functions: &'a const_functions::ConstantFunctions,
+    locals: HashSet<String>,
 }
 
 impl ConstChecker<'_> {
+    fn pure_const_expr(&self, expr: &Expr, bound_var: Option<(&str, i128)>) -> Option<ConstExpr> {
+        match expr {
+            Expr::Literal(text) => Some(ConstExpr::Literal(text.clone())),
+            Expr::Ident(name) => {
+                if let Some((var, value)) = bound_var
+                    && name == var
+                {
+                    return Some(parameters::const_expr_from_i128(value));
+                }
+                if !self.locals.contains(name) && self.const_env.contains_key(name) {
+                    Some(ConstExpr::Ident(name.clone()))
+                } else {
+                    None
+                }
+            }
+            Expr::Resize {
+                expr,
+                width,
+                signed,
+            } => Some(ConstExpr::Resize {
+                expr: Box::new(self.pure_const_expr(expr, bound_var)?),
+                width: *width,
+                signed: *signed,
+            }),
+            Expr::Unary { op, expr } => Some(ConstExpr::Unary {
+                op: *op,
+                expr: Box::new(self.pure_const_expr(expr, bound_var)?),
+            }),
+            Expr::Binary { left, op, right } => Some(ConstExpr::Binary {
+                left: Box::new(self.pure_const_expr(left, bound_var)?),
+                op: *op,
+                right: Box::new(self.pure_const_expr(right, bound_var)?),
+            }),
+            Expr::Mux {
+                condition,
+                then_expr,
+                else_expr,
+            } => Some(ConstExpr::Mux {
+                condition: Box::new(self.pure_const_expr(condition, bound_var)?),
+                then_expr: Box::new(self.pure_const_expr(then_expr, bound_var)?),
+                else_expr: Box::new(self.pure_const_expr(else_expr, bound_var)?),
+            }),
+            Expr::Select {
+                expr,
+                msb,
+                lsb,
+                signed,
+            } => {
+                if msb == lsb {
+                    Some(ConstExpr::Select {
+                        expr: Box::new(self.pure_const_expr(expr, bound_var)?),
+                        bit: Box::new(msb.clone()),
+                    })
+                } else {
+                    Some(ConstExpr::SelectRange {
+                        expr: Box::new(self.pure_const_expr(expr, bound_var)?),
+                        msb: Box::new(msb.clone()),
+                        lsb: Box::new(lsb.clone()),
+                        signed: *signed,
+                    })
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn const_int(&self, expr: &Expr, bound_var: Option<(&str, i128)>) -> Option<i128> {
+        let const_expr = self.pure_const_expr(expr, bound_var)?;
+        constants::eval_ast_const_expr(self.functions, &const_expr, self.const_env)
+    }
+
+    fn const_truth(&self, expr: &Expr, bound_var: Option<(&str, i128)>) -> Option<bool> {
+        self.const_int(expr, bound_var).map(|value| value != 0)
+    }
+
+    fn counted_for_iterations(
+        &self,
+        init: &[Stmt],
+        condition: &Expr,
+        step: &[Stmt],
+        body: &[Stmt],
+    ) -> Option<LoopIterations> {
+        let (var, init_expr) = match init.last()? {
+            Stmt::Local {
+                name,
+                init: Some(expr),
+            } => (name.as_str(), expr),
+            Stmt::Assign {
+                lhs: LValue::Ident(name),
+                rhs,
+                ..
+            } => (name.as_str(), rhs),
+            _ => return None,
+        };
+        let initial = self.const_int(init_expr, None)?;
+        if !self.const_truth(condition, Some((var, initial)))? {
+            return Some(LoopIterations::Zero);
+        }
+        if stmts_may_modify_var(body, var) {
+            return None;
+        }
+        let mut next_expr = None;
+        for stmt in step {
+            match stmt {
+                Stmt::Assign {
+                    lhs: LValue::Ident(name),
+                    rhs,
+                    ..
+                } if name == var => {
+                    if next_expr.is_some() {
+                        return None;
+                    }
+                    next_expr = Some(rhs);
+                }
+                Stmt::Local { name, .. } if name != var => {}
+                Stmt::Eval(_) => {}
+                _ => return None,
+            }
+        }
+        let next_value = self.const_int(next_expr?, Some((var, initial)))?;
+        if !self.const_truth(condition, Some((var, next_value)))? {
+            return Some(LoopIterations::Once);
+        }
+        None
+    }
+
+    fn loop_iterations(
+        &self,
+        kind: &LoopKind<Expr>,
+        init: &[Stmt],
+        condition: Option<&Expr>,
+        step: &[Stmt],
+        body: &[Stmt],
+    ) -> LoopIterations {
+        match kind {
+            LoopKind::Forever | LoopKind::EventBlock => LoopIterations::Multiple {
+                may_skip: false,
+                may_exit_naturally: false,
+            },
+            LoopKind::Repeat(count) => match self.const_int(count, None) {
+                Some(n) if n <= 0 => LoopIterations::Zero,
+                Some(1) => LoopIterations::Once,
+                Some(_) => LoopIterations::Multiple {
+                    may_skip: false,
+                    may_exit_naturally: true,
+                },
+                None => LoopIterations::Multiple {
+                    may_skip: true,
+                    may_exit_naturally: true,
+                },
+            },
+            LoopKind::DoWhile => match condition.and_then(|c| self.const_truth(c, None)) {
+                Some(false) => LoopIterations::Once,
+                Some(true) => LoopIterations::Multiple {
+                    may_skip: false,
+                    may_exit_naturally: false,
+                },
+                None => LoopIterations::Multiple {
+                    may_skip: false,
+                    may_exit_naturally: true,
+                },
+            },
+            LoopKind::While => match condition.and_then(|c| self.const_truth(c, None)) {
+                Some(false) => LoopIterations::Zero,
+                Some(true) => LoopIterations::Multiple {
+                    may_skip: false,
+                    may_exit_naturally: false,
+                },
+                None => LoopIterations::Multiple {
+                    may_skip: true,
+                    may_exit_naturally: true,
+                },
+            },
+            LoopKind::For => match condition.and_then(|c| self.const_truth(c, None)) {
+                Some(false) => LoopIterations::Zero,
+                Some(true) => LoopIterations::Multiple {
+                    may_skip: false,
+                    may_exit_naturally: false,
+                },
+                None => condition
+                    .and_then(|c| self.counted_for_iterations(init, c, step, body))
+                    .unwrap_or(LoopIterations::Multiple {
+                        may_skip: true,
+                        may_exit_naturally: true,
+                    }),
+            },
+        }
+    }
     fn is_this(&self, receiver: Option<&Expr>, state: &ConstFlowState) -> bool {
         matches!(
             receiver,
@@ -734,14 +1124,30 @@ impl ConstChecker<'_> {
                 else_body,
             } => {
                 self.check_expr(condition, state)?;
-                let mut then_state = state.clone();
-                self.check_stmts(then_body, &mut then_state, exits)?;
-                let mut else_state = state.clone();
-                self.check_stmts(else_body, &mut else_state, exits)?;
-                let mut merged = ConstFlowState::unreachable();
-                merged.merge_from(&then_state);
-                merged.merge_from(&else_state);
-                *state = merged;
+                match self.const_truth(condition, None) {
+                    Some(true) => {
+                        self.check_stmts(then_body, state, exits)?;
+                        let mut dead_state = ConstFlowState::empty();
+                        let mut dead_exits = ConstExits::default();
+                        self.check_stmts(else_body, &mut dead_state, &mut dead_exits)?;
+                    }
+                    Some(false) => {
+                        let mut dead_state = ConstFlowState::empty();
+                        let mut dead_exits = ConstExits::default();
+                        self.check_stmts(then_body, &mut dead_state, &mut dead_exits)?;
+                        self.check_stmts(else_body, state, exits)?;
+                    }
+                    None => {
+                        let mut then_state = state.clone();
+                        self.check_stmts(then_body, &mut then_state, exits)?;
+                        let mut else_state = state.clone();
+                        self.check_stmts(else_body, &mut else_state, exits)?;
+                        let mut merged = ConstFlowState::unreachable();
+                        merged.merge_from(&then_state);
+                        merged.merge_from(&else_state);
+                        *state = merged;
+                    }
+                }
             }
             Stmt::Case {
                 selector,
@@ -787,14 +1193,31 @@ impl ConstChecker<'_> {
                 if let LoopKind::Repeat(count) = kind {
                     self.check_expr(count, state)?;
                 }
+                let iterations = self.loop_iterations(kind, init, condition.as_ref(), step, body);
+                if iterations == LoopIterations::Zero {
+                    if !matches!(kind, LoopKind::DoWhile)
+                        && let Some(cond) = condition
+                    {
+                        self.check_expr(cond, state)?;
+                    }
+                    let mut dead_state = ConstFlowState::empty();
+                    let mut dead_exits = ConstExits::default();
+                    self.check_stmts(body, &mut dead_state, &mut dead_exits)?;
+                    self.check_stmts(step, &mut dead_state, &mut dead_exits)?;
+                    return Ok(());
+                }
                 let outer_breaks = std::mem::take(&mut exits.breaks);
                 let outer_continues = std::mem::take(&mut exits.continues);
                 let mut back =
                     self.check_loop_iteration(kind, condition.as_ref(), step, body, state, exits)?;
-                // A second iteration is reachable whenever the loop body can
-                // reach its back-edge; re-check with all assignments made in
-                // the first iteration so assignments inside loops are rejected.
-                if back.reachable && back.assigned != state.assigned {
+                // A second iteration is reachable only when the loop can iterate
+                // more than once and the body can reach its back-edge; re-check
+                // with all assignments made in the first iteration so repeated
+                // assignments inside loops are rejected.
+                if let LoopIterations::Multiple { .. } = iterations
+                    && back.reachable
+                    && back.assigned != state.assigned
+                {
                     let mut second_start = state.clone();
                     second_start.merge_from(&back);
                     back = self.check_loop_iteration(
@@ -807,12 +1230,19 @@ impl ConstChecker<'_> {
                     )?;
                 }
                 let mut after = ConstFlowState::unreachable();
-                match kind {
-                    LoopKind::Forever | LoopKind::EventBlock => {}
-                    LoopKind::DoWhile => after.merge_from(&back),
-                    LoopKind::For | LoopKind::While | LoopKind::Repeat(_) => {
-                        after.merge_from(state);
-                        after.merge_from(&back);
+                match iterations {
+                    LoopIterations::Zero => unreachable!("handled above"),
+                    LoopIterations::Once => after.merge_from(&back),
+                    LoopIterations::Multiple {
+                        may_skip,
+                        may_exit_naturally,
+                    } => {
+                        if may_skip {
+                            after.merge_from(state);
+                        }
+                        if may_exit_naturally {
+                            after.merge_from(&back);
+                        }
                     }
                 }
                 for broke in std::mem::take(&mut exits.breaks) {
@@ -1388,4 +1818,71 @@ pub(super) fn lower_cast(
         qualify_stmt(item, stmt);
     }
     Ok(subroutine)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use crate::{AnalyzerError, analyze_source};
+
+    fn analyze_ctor(body: &str) -> Result<(), AnalyzerError> {
+        let source = format!(
+            r#"
+module Top;
+    localparam int ONE = 1;
+    localparam int TWO = 2;
+    class C;
+        const int k;
+        function new(C other = null);
+            {body}
+        endfunction
+    endclass
+    initial begin
+        C c = new();
+    end
+endmodule
+"#
+        );
+        analyze_source(&source, Path::new("const_ctor_loops.sv")).map(|_| ())
+    }
+
+    #[test]
+    fn allows_single_iteration_and_zero_iteration_loops_for_const_properties() {
+        for body in [
+            "repeat (1) k = 7;",
+            "repeat (ONE) k = 7;",
+            "do k = 7; while (0);",
+            "do begin k = 7; continue; end while (0);",
+            "repeat (0) k = 1; k = 7;",
+            "while (0) k = 1; k = 7;",
+            "if (0) k = 1; k = 7;",
+            "for (int i = 0; i < 1; i++) k = 7;",
+            "for (int i = 0; i < 0; i++) k = 1; k = 7;",
+        ] {
+            analyze_ctor(body).unwrap_or_else(|err| panic!("expected ok for `{body}`: {err}"));
+        }
+    }
+
+    #[test]
+    fn rejects_multi_iteration_and_follow_up_const_assignments() {
+        for body in [
+            "repeat (2) k = 7;",
+            "repeat (TWO) k = 7;",
+            "repeat (1) k = 7; k = 8;",
+            "do k = 7; while (0); k = 8;",
+            "do k = 7; while (1);",
+            "for (int i = 0; i < 2; i++) k = 7;",
+            "for (int i = 0; i < 1; i++) k = 7; k = 8;",
+            "repeat (0) other.k = 7;",
+        ] {
+            assert!(
+                matches!(
+                    analyze_ctor(body),
+                    Err(AnalyzerError::ConstPropertyAssignment { .. })
+                ),
+                "expected ConstPropertyAssignment for `{body}`",
+            );
+        }
+    }
 }
