@@ -8,7 +8,11 @@
 //! to the blocks which actually use it.
 
 use super::pass_manager::ExecutionUnitPass;
-use super::sir_analysis::{collect_uses, predicate_facts};
+use super::shared::next_register_id;
+use super::sir_analysis::{
+    UseSite, collect_uses, known_two_state_registers, known_two_state_registers_for_options,
+    predicate_facts,
+};
 use crate::PassOptions;
 use crate::ir::cfg::SirCfg;
 use crate::ir::*;
@@ -54,20 +58,25 @@ impl ExecutionUnitPass for PhiOutcomeCompressionPass {
         true
     }
 
-    fn run(&self, eu: &mut ExecutionUnit<RegionedAbsoluteAddr>, _: &PassOptions) {
-        for plan in find_compressions(eu) {
+    fn run(&self, eu: &mut ExecutionUnit<RegionedAbsoluteAddr>, options: &PassOptions) {
+        for plan in find_compressions(eu, options) {
             apply_compression(eu, plan.merge, &plan.incoming, &plan.candidates);
         }
         debug_assert_eq!(eu.verify_result(), Ok(()));
     }
 }
 
-fn find_compressions(eu: &ExecutionUnit<RegionedAbsoluteAddr>) -> Vec<CompressionPlan> {
+fn find_compressions(
+    eu: &ExecutionUnit<RegionedAbsoluteAddr>,
+    options: &PassOptions,
+) -> Vec<CompressionPlan> {
     let Ok(cfg) = SirCfg::analyze(eu) else {
         return Vec::new();
     };
     let facts = predicate_facts(eu, &cfg);
     let constants = exact_boolean_constants(eu);
+    let known = known_two_state_registers_for_options(eu, options)
+        .unwrap_or_else(|| known_two_state_registers(eu));
     let uses = collect_uses(eu);
     let mut merge_ids = cfg.block_ids.clone();
     merge_ids.sort_unstable();
@@ -102,13 +111,25 @@ fn find_compressions(eu: &ExecutionUnit<RegionedAbsoluteAddr>) -> Vec<Compressio
             ) {
                 continue;
             }
+            let Some(sites) = uses.get(&parameter) else {
+                continue;
+            };
+            // Branch and switch inspect only the payload. Even in two-state
+            // mode a caller can pass a mask through to an event or a store.
+            let control_only = sites
+                .iter()
+                .all(|site| matches!(site, UseSite::BranchCondition { .. }));
             let mut true_edges = Vec::new();
             let mut exact = true;
             for (edge_index, edge) in incoming.iter().enumerate() {
                 let argument = edge.arguments[index];
-                let value = facts
-                    .on_edge(edge.predecessor, edge.outcome, argument)
-                    .or_else(|| constants.get(&argument).copied());
+                let value = if let Some(&value) = constants.get(&argument) {
+                    Some(value)
+                } else if control_only || known.contains(&argument) {
+                    facts.on_edge(edge.predecessor, edge.outcome, argument)
+                } else {
+                    None
+                };
                 match value {
                     Some(true) => true_edges.push(edge_index),
                     Some(false) => {}
@@ -121,12 +142,7 @@ fn find_compressions(eu: &ExecutionUnit<RegionedAbsoluteAddr>) -> Vec<Compressio
             if !exact || true_edges.is_empty() || true_edges.len() == incoming.len() {
                 continue;
             }
-            let mut parameter_uses = uses
-                .get(&parameter)
-                .into_iter()
-                .flatten()
-                .map(|site| site.block())
-                .collect::<Vec<_>>();
+            let mut parameter_uses = sites.iter().map(|site| site.block()).collect::<Vec<_>>();
             parameter_uses.sort_unstable();
             parameter_uses.dedup();
             if parameter_uses.is_empty() {
@@ -407,8 +423,7 @@ fn fresh_register(
     counter: &mut usize,
     register_type: RegisterType,
 ) -> RegisterId {
-    *counter += 1;
-    let register = RegisterId(*counter);
+    let register = next_register_id(&eu.register_map, counter);
     eu.register_map.insert(register, register_type);
     register
 }

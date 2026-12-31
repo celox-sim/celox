@@ -919,6 +919,259 @@ fn gvn_considers_operand_order_before_sign_extension() {
     }
 }
 
+fn diamond(payload: u8, normalize: bool, guarded: bool) -> Unit {
+    let mut b = SIRBuilder::new();
+    let raw = b.alloc_bit(1, false);
+    stored_value(&mut b, raw, SIRValue::new_four_state(payload, 1u8));
+    let cond = if normalize {
+        let control = b.alloc_bit(1, false);
+        b.emit(SIRInstruction::Unary(control, UnaryOp::ToTwoState, raw));
+        control
+    } else {
+        raw
+    };
+    let yes = b.new_block();
+    let no = b.new_block();
+    let result = b.alloc_logic(1);
+    let join = b.new_block_with(vec![result]);
+    b.seal_block(SIRTerminator::Branch {
+        cond,
+        true_block: (yes, vec![]),
+        false_block: (no, vec![]),
+    });
+    b.switch_to_block(yes);
+    let one = b.alloc_logic(1);
+    b.emit(SIRInstruction::Imm(one, SIRValue::new(1u8)));
+    let taken = if guarded {
+        let zero = b.alloc_logic(1);
+        let value = b.alloc_logic(1);
+        b.emit(SIRInstruction::Imm(zero, SIRValue::new(0u8)));
+        b.emit(SIRInstruction::Mux(value, raw, one, zero));
+        value
+    } else {
+        one
+    };
+    b.seal_block(SIRTerminator::Jump(join, vec![taken]));
+    b.switch_to_block(no);
+    let alternative = b.alloc_logic(1);
+    b.emit(SIRInstruction::Imm(
+        alternative,
+        SIRValue::new(u8::from(guarded)),
+    ));
+    b.seal_block(SIRTerminator::Jump(join, vec![alternative]));
+    b.switch_to_block(join);
+    b.emit(SIRInstruction::RuntimeEvent {
+        site_id: 7,
+        args: vec![result],
+    });
+    finish(b)
+}
+
+#[test]
+fn if_conversion_requires_a_clear_condition_mask() {
+    for payload in [0, 1] {
+        for normalized in [false, true] {
+            let mut unit = diamond(payload, normalized, false);
+            check(&mut unit, true, &super::IfConversionPass::General);
+            assert_eq!(unit.blocks.len() == 1, normalized);
+        }
+    }
+}
+
+#[test]
+fn if_conversion_does_not_assume_a_raw_branch_implies_mux_truth() {
+    for payload in [1, 0] {
+        for normalized in [false, true] {
+            let mut unit = diamond(payload, normalized, true);
+            check(&mut unit, true, &super::IfConversionPass::GuardedSelect);
+            assert_eq!(unit.blocks.len() == 1, normalized);
+        }
+    }
+}
+
+#[test]
+fn if_conversion_accepts_sparse_registers() {
+    let mut unit = diamond(0, true, false);
+    unit.register_map
+        .insert(RegisterId(usize::MAX), RegisterType::Logic { width: 1 });
+    unit.verify_result().unwrap();
+    check(&mut unit, true, &super::IfConversionPass::General);
+    assert_eq!(unit.blocks.len(), 1);
+}
+
+// The raw branch chooses a successor using only the payload. Passing the
+// tested register to a join also transports its mask.
+fn outcome_group(payload: u8, normalize: bool) -> (Unit, BlockId) {
+    let mut b = SIRBuilder::new();
+    let raw = b.alloc_bit(1, false);
+    stored_value(&mut b, raw, SIRValue::new_four_state(payload, 1u8));
+    let cond = if normalize {
+        let flag = b.alloc_bit(1, false);
+        b.emit(SIRInstruction::Unary(flag, UnaryOp::ToTwoState, raw));
+        flag
+    } else {
+        raw
+    };
+    let params = (0..3).map(|_| b.alloc_bit(1, false)).collect::<Vec<_>>();
+    let merge = b.new_block_with(params.clone());
+    for _ in 0..3 {
+        let next = b.new_block();
+        b.seal_block(SIRTerminator::Branch {
+            cond,
+            true_block: (merge, vec![cond; 3]),
+            false_block: (next, vec![]),
+        });
+        b.switch_to_block(next);
+    }
+    b.seal_block(SIRTerminator::Jump(merge, vec![cond; 3]));
+    b.switch_to_block(merge);
+    b.emit(SIRInstruction::RuntimeEvent {
+        site_id: 15,
+        args: params,
+    });
+    (finish(b), merge)
+}
+
+#[test]
+fn phi_outcome_preserves_masked_inputs() {
+    for payload in [0u8, 1] {
+        let (mut source, _) = outcome_group(payload, false);
+        let word = SIRValue::new_four_state(payload, 1u8);
+        assert_eq!(
+            run(&source, true).1.events,
+            [Event::Runtime(15, vec![word; 3])]
+        );
+        check(&mut source, true, &super::PhiOutcomeCompressionPass);
+    }
+}
+
+#[test]
+fn phi_outcome_uses_free_ids_for_clean_inputs() {
+    let (mut source, merge) = outcome_group(1, true);
+    source.register_map.insert(
+        RegisterId(usize::MAX),
+        RegisterType::Bit {
+            width: 1,
+            signed: false,
+        },
+    );
+    check(&mut source, true, &super::PhiOutcomeCompressionPass);
+    assert_eq!(source.blocks[&merge].params.len(), 1);
+}
+
+#[test]
+fn phi_outcome_preserves_caller_arguments() {
+    // Entry arguments arrive as SIRValue. A branch reads the payload,
+    // but transfer and event arguments retain both planes of the value.
+    let (mut source, merge) = outcome_group(0, false);
+    let entry = source.blocks.get_mut(&source.entry_block_id).unwrap();
+    let SIRTerminator::Branch { cond, .. } = &entry.terminator else {
+        unreachable!()
+    };
+    entry.params.push(*cond);
+    entry.instructions.clear();
+    source.verify_result().unwrap();
+    for four_state in [false, true] {
+        let mut unit = source.clone();
+        super::PhiOutcomeCompressionPass.run(
+            &mut unit,
+            &PassOptions {
+                four_state,
+                ..Default::default()
+            },
+        );
+        unit.verify_result().unwrap();
+        for payload in [0u8, 1] {
+            let argument = SIRValue::new_four_state(payload, 1u8);
+            let evaluate = |u: &Unit| {
+                let mut m = Machine::default();
+                let ret = execute_unit(u, &mut m, std::slice::from_ref(&argument), four_state);
+                assert_eq!(ret, Ok(UnitExit::Return));
+                m.events
+            };
+            assert_eq!(
+                evaluate(&source),
+                [Event::Runtime(15, vec![argument.clone(); 3])]
+            );
+            assert_eq!(evaluate(&unit), evaluate(&source));
+        }
+        assert_eq!(unit.blocks[&merge].params.len(), 3);
+    }
+}
+
+#[test]
+fn phi_outcome_distinguishes_both_ports_to_the_same_merge() {
+    let mut b = SIRBuilder::new();
+    let first = b.alloc_bit(1, false);
+    let second = b.alloc_bit(1, false);
+    let zero = b.alloc_bit(1, false);
+    let one = b.alloc_bit(1, false);
+    b.emit(SIRInstruction::Imm(zero, SIRValue::new(0u8)));
+    b.emit(SIRInstruction::Imm(one, SIRValue::new(1u8)));
+    let left = b.new_block();
+    let right = b.new_block();
+    let outputs = (0..3).map(|_| b.alloc_bit(1, false)).collect::<Vec<_>>();
+    let merge = b.new_block_with(outputs.clone());
+    b.seal_block(SIRTerminator::Branch {
+        cond: first,
+        true_block: (left, vec![]),
+        false_block: (right, vec![]),
+    });
+    for (block, yes, no) in [
+        (left, vec![one, zero, one], vec![zero, one, one]),
+        (right, vec![zero, zero, zero], vec![zero, zero, one]),
+    ] {
+        b.switch_to_block(block);
+        b.seal_block(SIRTerminator::Branch {
+            cond: second,
+            true_block: (merge, yes),
+            false_block: (merge, no),
+        });
+    }
+    b.switch_to_block(merge);
+    b.emit(SIRInstruction::RuntimeEvent {
+        site_id: 16,
+        args: outputs,
+    });
+    b.seal_block(SIRTerminator::Return);
+    let (mut blocks, register_map, _) = b.drain();
+    blocks.get_mut(&BlockId(0)).unwrap().params = vec![first, second];
+    let source = Unit {
+        entry_block_id: BlockId(0),
+        blocks,
+        register_map,
+    };
+    source.verify_result().unwrap();
+
+    for four_state in [false, true] {
+        let mut optimized = source.clone();
+        super::PhiOutcomeCompressionPass.run(
+            &mut optimized,
+            &PassOptions {
+                four_state,
+                ..Default::default()
+            },
+        );
+        optimized.verify_result().unwrap();
+        assert_eq!(optimized.blocks[&merge].params.len(), 1);
+        for x in [0u8, 1] {
+            for y in [0u8, 1] {
+                let args = [
+                    SIRValue::new_four_state(x, 1u8),
+                    SIRValue::new_four_state(y, 1u8),
+                ];
+                let evaluate = |unit: &Unit| {
+                    let mut machine = Machine::default();
+                    let exit = execute_unit(unit, &mut machine, &args, four_state);
+                    assert_eq!(exit, Ok(UnitExit::Return));
+                    machine.events
+                };
+                assert_eq!(evaluate(&source), evaluate(&optimized));
+            }
+        }
+    }
+}
+
 fn check_caller(
     u: &Unit,
     arg: &SIRValue,
@@ -1125,6 +1378,26 @@ fn gvn_keeps_the_mask_of_a_caller_when_packing_different_types() {
             let packed = SIRValue::new_four_state(3 * payload, 3u8);
             let events = check_caller(&unit, &arg, four_state, &GvnPass);
             assert_eq!(events, [Event::Runtime(31, vec![packed.clone(), packed])]);
+        }
+    }
+}
+
+#[test]
+fn if_conversion_keeps_a_masked_caller_condition_in_both_modes() {
+    let mut source = diamond(0, false, false);
+    let entry = source.blocks.get_mut(&source.entry_block_id).unwrap();
+    let SIRTerminator::Branch { cond, .. } = &entry.terminator else {
+        unreachable!()
+    };
+    entry.params.push(*cond);
+    entry.instructions.clear();
+    for four_state in [false, true] {
+        for payload in [0u8, 1] {
+            let arg = SIRValue::new_four_state(payload, 1u8);
+            let events = check_caller(&source, &arg, four_state, &super::IfConversionPass::General);
+            // The branch chooses one edge even on Z or X. A Mux here
+            // would instead merge the two distinct arms into X.
+            assert_eq!(events, [Event::Runtime(7, vec![SIRValue::new(payload)])]);
         }
     }
 }
