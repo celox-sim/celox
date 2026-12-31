@@ -4,6 +4,7 @@
 
 use super::pass_manager::ExecutionUnitPass;
 use super::shared::{def_reg, next_register_id, sir_value_to_u64};
+use super::sir_analysis::proven_clear_registers;
 use crate::PassOptions;
 use crate::ir::*;
 use crate::{HashMap, HashSet};
@@ -29,9 +30,15 @@ impl ExecutionUnitPass for LoopIdiomPass {
             return;
         }
 
+        let clear = proven_clear_registers(eu, options);
         let mut next_reg = eu.register_map.keys().map(|reg| reg.0).max().unwrap_or(0);
         for block in eu.blocks.values_mut() {
-            recover_block(&mut block.instructions, &mut eu.register_map, &mut next_reg);
+            recover_block(
+                &mut block.instructions,
+                &mut eu.register_map,
+                &mut next_reg,
+                clear.as_ref(),
+            );
             reuse_growing_or_reductions(&mut block.instructions, &eu.register_map);
         }
         prune_dead_pure_instructions(eu);
@@ -108,6 +115,7 @@ fn recover_block(
     instructions: &mut Vec<SIRInstruction<RegionedAbsoluteAddr>>,
     register_map: &mut HashMap<RegisterId, RegisterType>,
     next_reg: &mut usize,
+    clear: Option<&HashSet<RegisterId>>,
 ) -> bool {
     let defs = instruction_defs(instructions);
     let accumulator_children = accumulator_children(instructions, &defs);
@@ -139,6 +147,15 @@ fn recover_block(
         }
     }
 
+    // A count op turns any X/Z bit into an entirely unknown count.
+    // Neither partial Mux merges nor procedural truth conversions have
+    // that behavior. Check the actual input after unwrapping aliases.
+    if let Some(clear) = clear {
+        replacements.retain(|replacement| match &replacement.input {
+            CountInput::Register(r) => clear.contains(r),
+            CountInput::Predicates(bits) => bits.iter().all(|r| clear.contains(r)),
+        });
+    }
     if replacements.is_empty() {
         return false;
     }
@@ -280,7 +297,7 @@ fn collect_conditional_increments(
         if dst != cursor || register_map.get(&dst)?.width() != accumulator_width {
             return None;
         }
-        match_increment(instructions, defs, then_value, else_value)?;
+        match_increment(instructions, defs, register_map, then_value, else_value)?;
         if register_map.get(&cond)?.width() != 1 {
             return None;
         }
@@ -296,9 +313,22 @@ fn collect_conditional_increments(
     Some(terms)
 }
 
+// Promoting a signed one-bit 1 produces -1. Arithmetic extends
+// its left operand by declaration and zero-extends its right operand.
+fn signed_bit(types: &HashMap<RegisterId, RegisterType>, reg: RegisterId) -> bool {
+    matches!(
+        types.get(&reg),
+        Some(RegisterType::Bit {
+            width: 1,
+            signed: true
+        })
+    )
+}
+
 fn match_increment(
     instructions: &[SIRInstruction<RegionedAbsoluteAddr>],
     defs: &HashMap<RegisterId, usize>,
+    register_map: &HashMap<RegisterId, RegisterType>,
     value: RegisterId,
     accumulator: RegisterId,
 ) -> Option<()> {
@@ -307,7 +337,9 @@ fn match_increment(
         return None;
     };
     if lhs == accumulator && imm_u64(instructions, defs, rhs) == Some(1)
-        || rhs == accumulator && imm_u64(instructions, defs, lhs) == Some(1)
+        || rhs == accumulator
+            && !signed_bit(register_map, lhs)
+            && imm_u64(instructions, defs, lhs) == Some(1)
     {
         Some(())
     } else {
@@ -337,7 +369,7 @@ fn collect_additive_bits(
         let lhs_term = resolve_extended_bit(instructions, defs, register_map, lhs);
         let rhs_term = resolve_extended_bit(instructions, defs, register_map, rhs);
         match (lhs_term, rhs_term) {
-            (Some(term), None) => {
+            (Some(term), None) if !signed_bit(register_map, lhs) => {
                 terms.push(term);
                 cursor = rhs;
             }
@@ -355,35 +387,34 @@ fn resolve_extended_bit(
     instructions: &[SIRInstruction<RegionedAbsoluteAddr>],
     defs: &HashMap<RegisterId, usize>,
     register_map: &HashMap<RegisterId, RegisterType>,
-    reg: RegisterId,
+    mut reg: RegisterId,
 ) -> Option<BitTerm> {
-    if register_map.get(&reg)?.width() == 1 {
-        return Some(BitTerm {
-            predicate: reg,
-            source: resolve_bit_source(instructions, defs, register_map, reg),
-        });
-    }
-    let &idx = defs.get(&reg)?;
-    match &instructions[idx] {
-        SIRInstruction::Unary(_, UnaryOp::Ident, inner) => {
-            resolve_extended_bit(instructions, defs, register_map, *inner)
+    // Each step follows one earlier definition. Concatenations may
+    // supply high zeroes only: {bit, 0} would multiply the term by two.
+    for _ in 0..=instructions.len() {
+        if register_map.get(&reg)?.width() == 1 {
+            return Some(BitTerm {
+                predicate: reg,
+                source: resolve_bit_source(instructions, defs, register_map, reg),
+            });
         }
-        SIRInstruction::Concat(_, args) => {
-            let mut term = None;
-            for &arg in args {
-                if is_zero(instructions, defs, arg) {
-                    continue;
-                }
-                let candidate = resolve_extended_bit(instructions, defs, register_map, arg)?;
-                if term.is_some() {
+        reg = match &instructions[*defs.get(&reg)?] {
+            SIRInstruction::Unary(_, UnaryOp::Ident, inner)
+                if !signed_bit(register_map, *inner) =>
+            {
+                *inner
+            }
+            SIRInstruction::Concat(_, args) => {
+                let (low, high) = args.split_last()?;
+                if !high.iter().all(|arg| is_zero(instructions, defs, *arg)) {
                     return None;
                 }
-                term = Some(candidate);
+                *low
             }
-            term
-        }
-        _ => None,
+            _ => return None,
+        };
     }
+    None
 }
 
 fn match_priority_count(
@@ -548,51 +579,57 @@ fn resolve_bit_source(
     instructions: &[SIRInstruction<RegionedAbsoluteAddr>],
     defs: &HashMap<RegisterId, usize>,
     register_map: &HashMap<RegisterId, RegisterType>,
-    reg: RegisterId,
+    mut reg: RegisterId,
 ) -> Option<(RegisterId, usize)> {
-    let reg = unwrap_one_bit_procedural_truth(instructions, defs, register_map, reg);
-    let &idx = defs.get(&reg)?;
-    match instructions[idx] {
-        SIRInstruction::Slice(_, source, offset, 1) => Some((source, offset)),
-        SIRInstruction::Unary(_, UnaryOp::Ident, inner) => {
-            resolve_bit_source(instructions, defs, register_map, inner)
-        }
-        SIRInstruction::Binary(_, lhs, BinaryOp::Eq, rhs) => {
-            if imm_u64(instructions, defs, lhs) == Some(1) {
-                resolve_bit_source(instructions, defs, register_map, rhs)
-            } else if imm_u64(instructions, defs, rhs) == Some(1) {
-                resolve_bit_source(instructions, defs, register_map, lhs)
-            } else {
-                None
-            }
-        }
-        SIRInstruction::Binary(_, lhs, BinaryOp::And, rhs) => {
-            let shifted = if imm_u64(instructions, defs, lhs) == Some(1) {
-                rhs
-            } else if imm_u64(instructions, defs, rhs) == Some(1) {
-                lhs
-            } else {
-                return None;
-            };
-            let Some(&shift_idx) = defs.get(&shifted) else {
-                return (register_map.get(&shifted)?.width() == 1).then_some((shifted, 0));
-            };
-            match instructions[shift_idx] {
-                SIRInstruction::Binary(_, source, BinaryOp::Shr, amount) => {
-                    Some((source, imm_u64(instructions, defs, amount)? as usize))
+    // Track expressions whose numeric value is the selected bit, not
+    // just expressions which have that bit in the low position.
+    for _ in 0..instructions.len() {
+        reg = unwrap_one_bit_procedural_truth(instructions, defs, register_map, reg);
+        let &idx = defs.get(&reg)?;
+        match instructions[idx] {
+            SIRInstruction::Slice(_, source, offset, 1) => return Some((source, offset)),
+            SIRInstruction::Unary(_, UnaryOp::Ident, inner) => {
+                if register_map.get(&reg)?.width() > 1 && signed_bit(register_map, inner) {
+                    return None;
                 }
-                _ if register_map.get(&shifted)?.width() == 1 => Some((shifted, 0)),
-                _ => None,
+                reg = inner;
             }
+            SIRInstruction::Binary(_, lhs, op @ (BinaryOp::Eq | BinaryOp::And), rhs) => {
+                let other = if imm_u64(instructions, defs, lhs) == Some(1) {
+                    if op == BinaryOp::And
+                        && register_map.get(&reg)?.width() > 1
+                        && signed_bit(register_map, lhs)
+                    {
+                        return None;
+                    }
+                    rhs
+                } else if imm_u64(instructions, defs, rhs) == Some(1) {
+                    lhs
+                } else {
+                    return None;
+                };
+                if op == BinaryOp::Eq {
+                    reg = other;
+                    continue;
+                }
+                if let Some(&shift_idx) = defs.get(&other)
+                    && let SIRInstruction::Binary(_, source, BinaryOp::Shr, amount) =
+                        instructions[shift_idx]
+                {
+                    let index = usize::try_from(imm_u64(instructions, defs, amount)?).ok()?;
+                    return Some((source, index));
+                }
+                return (register_map.get(&other)?.width() == 1).then_some((other, 0));
+            }
+            _ => return None,
         }
-        _ => None,
     }
+    None
 }
 
 /// In two-state lowering, procedural control represents a condition as
-/// `ToTwoState(Or(cond))`. The loop-idiom pass is disabled in four-state mode,
-/// so this exact pair is an identity when `cond` is already one bit. A wider
-/// reduction must remain visible because it is not lane-wise.
+/// a reduction followed by ToTwoState. Only unwrap a one-bit reduction.
+/// The recovered source must separately pass the clear-mask check.
 fn unwrap_one_bit_procedural_truth(
     instructions: &[SIRInstruction<RegionedAbsoluteAddr>],
     defs: &HashMap<RegisterId, usize>,
