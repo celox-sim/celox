@@ -292,6 +292,7 @@ fn packs_byte_enable_mux_lanes_into_one_word_blend() {
     let mut eu = make_eu(instructions, register_map);
     eu.blocks.get_mut(&BlockId(0)).unwrap().params =
         vec![RegisterId(0), RegisterId(1), RegisterId(2)];
+    crate::optimizer::passes::differential_tests::normalize_entry_arguments(&mut eu);
     VectorizeConcatPass::default().run(&mut eu, &PassOptions::default());
     eu.verify();
 
@@ -432,6 +433,7 @@ fn grouped_high_bit_extract_uses_wide_enough_shift_amount() {
     );
     eu.blocks.get_mut(&BlockId(0)).unwrap().params = vec![RegisterId(0)];
 
+    crate::optimizer::passes::differential_tests::normalize_entry_arguments(&mut eu);
     VectorizeConcatPass::default().run(&mut eu, &PassOptions::default());
 
     eu.verify();
@@ -652,6 +654,7 @@ fn broadcast_bit_uses_word_select_instead_of_shift_sign_extension() {
 
     let mut eu = make_eu(instructions, register_map);
     eu.blocks.get_mut(&BlockId(0)).unwrap().params = vec![RegisterId(0)];
+    crate::optimizer::passes::differential_tests::normalize_entry_arguments(&mut eu);
     VectorizeConcatPass::default().run(&mut eu, &PassOptions::default());
     eu.verify();
 
@@ -819,6 +822,7 @@ fn recursively_packs_deep_lane_boolean_dag_to_fixed_point() {
 
     let mut eu = make_eu(instructions, register_map);
     eu.blocks.get_mut(&BlockId(0)).unwrap().params = (0..SOURCES).map(RegisterId).collect();
+    crate::optimizer::passes::differential_tests::normalize_entry_arguments(&mut eu);
     VectorizeConcatPass::default().run(&mut eu, &PassOptions::default());
     eu.verify();
 
@@ -909,6 +913,7 @@ fn packs_profitable_boolean_dag_above_opaque_comparisons() {
 
     let mut eu = make_eu(instructions, register_map);
     eu.blocks.get_mut(&BlockId(0)).unwrap().params = (0..1 + LANES * 2).map(RegisterId).collect();
+    crate::optimizer::passes::differential_tests::normalize_entry_arguments(&mut eu);
     VectorizeConcatPass::default().run(&mut eu, &PassOptions::default());
     eu.verify();
 
@@ -985,6 +990,7 @@ fn packs_very_deep_lane_unary_dag_without_recursion() {
 
     let mut eu = make_eu(instructions, register_map);
     eu.blocks.get_mut(&BlockId(0)).unwrap().params = vec![RegisterId(0)];
+    crate::optimizer::passes::differential_tests::normalize_entry_arguments(&mut eu);
     VectorizeConcatPass::default().run(&mut eu, &PassOptions::default());
     eu.verify();
 
@@ -1042,6 +1048,7 @@ fn packs_deep_identity_lanes_without_recursive_source_resolution() {
 
     let mut eu = make_eu(instructions, register_map);
     eu.blocks.get_mut(&BlockId(0)).unwrap().params = vec![RegisterId(0)];
+    crate::optimizer::passes::differential_tests::normalize_entry_arguments(&mut eu);
     VectorizeConcatPass::default().run(&mut eu, &PassOptions::default());
     eu.verify();
 
@@ -1054,8 +1061,12 @@ fn packs_deep_identity_lanes_without_recursive_source_resolution() {
         1
     );
     assert!(matches!(
-        instructions.first(),
-        Some(SIRInstruction::Unary(dst, UnaryOp::Ident, RegisterId(0))) if *dst == result
+        instructions.as_slice(),
+        [
+            SIRInstruction::Unary(RegisterId(0), UnaryOp::ToTwoState, _),
+            SIRInstruction::Unary(dst, UnaryOp::Ident, RegisterId(0)),
+            SIRInstruction::RuntimeEvent { .. },
+        ] if *dst == result
     ));
 }
 
@@ -1103,6 +1114,7 @@ fn shares_reconvergent_lane_dag_linearly() {
 
     let mut eu = make_eu(instructions, register_map);
     eu.blocks.get_mut(&BlockId(0)).unwrap().params = vec![RegisterId(0)];
+    crate::optimizer::passes::differential_tests::normalize_entry_arguments(&mut eu);
     VectorizeConcatPass::default().run(&mut eu, &PassOptions::default());
     eu.verify();
 
@@ -1230,6 +1242,7 @@ fn many_independent_lane_roots_emit_linear_code() {
 
     let mut eu = make_eu(instructions, register_map);
     eu.blocks.get_mut(&BlockId(0)).unwrap().params = (0..ROOTS).map(RegisterId).collect();
+    crate::optimizer::passes::differential_tests::normalize_entry_arguments(&mut eu);
     VectorizeConcatPass::default().run(&mut eu, &PassOptions::default());
     eu.verify();
 
@@ -1249,7 +1262,12 @@ fn many_independent_lane_roots_emit_linear_code() {
             .count(),
         ROOTS * DEPTH
     );
-    assert!(instructions.len() <= ROOTS * (DEPTH + 2));
+    let conversions = instructions
+        .iter()
+        .filter(|i| matches!(i, SIRInstruction::Unary(_, UnaryOp::ToTwoState, _)))
+        .count();
+    assert_eq!(conversions, ROOTS);
+    assert!(instructions.len() - conversions <= ROOTS * (DEPTH + 2));
     assert_eq!(results.len(), ROOTS);
 }
 

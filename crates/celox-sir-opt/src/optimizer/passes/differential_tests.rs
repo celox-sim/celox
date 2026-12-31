@@ -1252,6 +1252,95 @@ fn branchify_keeps_comparison_widths_in_a_path_predicate() {
     }
 }
 
+fn check_entry_signature(pass: &impl ExecutionUnitPass) {
+    // The entry has two simultaneous sources of values, the caller on the
+    // first visit and the branch on the second. Only the first value is read.
+    let [cond, unused, zero, one] = [0, 1, 2, 3].map(RegisterId);
+    let source = Unit {
+        entry_block_id: BlockId(0),
+        blocks: [
+            BasicBlock {
+                id: BlockId(0),
+                params: vec![cond, unused],
+                instructions: vec![
+                    SIRInstruction::Imm(zero, SIRValue::new(0u8)),
+                    SIRInstruction::Imm(one, SIRValue::new(1u8)),
+                    SIRInstruction::RuntimeEvent {
+                        site_id: 9,
+                        args: vec![cond],
+                    },
+                ],
+                terminator: SIRTerminator::Branch {
+                    cond,
+                    true_block: (BlockId(0), vec![zero, one]),
+                    false_block: (BlockId(1), vec![]),
+                },
+            },
+            BasicBlock {
+                id: BlockId(1),
+                params: vec![],
+                instructions: vec![],
+                terminator: SIRTerminator::Return,
+            },
+        ]
+        .into_iter()
+        .map(|b| (b.id, b))
+        .collect(),
+        register_map: [cond, unused, zero, one]
+            .map(|r| {
+                (
+                    r,
+                    RegisterType::Bit {
+                        width: 1,
+                        signed: false,
+                    },
+                )
+            })
+            .into_iter()
+            .collect(),
+    };
+    for four_state in [false, true] {
+        let execute = |unit: &Unit| {
+            unit.verify_result().unwrap();
+            let mut machine = Machine::default();
+            let args = [SIRValue::new(1u8), SIRValue::new(0u8)];
+            (execute_unit(unit, &mut machine, &args, four_state), machine)
+        };
+        let expected = execute(&source);
+        assert_eq!(expected.0, Ok(UnitExit::Return));
+        assert_eq!(expected.1.events.len(), 2);
+        let mut unit = source.clone();
+        pass.run(
+            &mut unit,
+            &PassOptions {
+                four_state,
+                ..Default::default()
+            },
+        );
+        assert_eq!(execute(&unit), expected, "{}", pass.name());
+    }
+}
+
+#[test]
+fn dce_preserves_entry_signature() {
+    check_entry_signature(&super::DeadCodeEliminationPass);
+}
+
+#[test]
+fn gvn_preserves_entry_signature() {
+    check_entry_signature(&GvnPass);
+}
+
+#[test]
+fn simplify_preserves_entry_signature() {
+    check_entry_signature(&ControlFlowSimplifyPass);
+}
+
+#[test]
+fn guarded_sinking_preserves_entry_signature() {
+    check_entry_signature(&super::GuardedRegionSinkingPass);
+}
+
 // The raw branch chooses a successor using only the payload. Passing the
 // tested register to a join also transports its mask.
 fn outcome_group(payload: u8, normalize: bool) -> (Unit, BlockId) {
@@ -1731,4 +1820,181 @@ fn branchify_keeps_a_caller_conversion_in_a_path_query() {
         // The raw branch is taken, but converting X to Bit yields 0.
         assert_eq!(events, [Event::Runtime(9, vec![SIRValue::new(7u8)])]);
     }
+}
+
+#[test]
+fn vectorize_keeps_broadcast_z_for_a_masked_caller() {
+    let mut b = SIRBuilder::new();
+    let arg = b.alloc_bit(1, false);
+    let result = b.alloc_bit(8, false);
+    b.emit(SIRInstruction::Concat(result, vec![arg; 8]));
+    b.emit(SIRInstruction::RuntimeEvent {
+        site_id: 20,
+        args: vec![result],
+    });
+    let u = finish_with_params(b, vec![arg]);
+    for four in [false, true] {
+        let z = SIRValue::new_four_state(0u8, 1u8);
+        let events = check_caller(&u, &z, four, &super::VectorizeConcatPass::default());
+        assert_eq!(
+            events,
+            [Event::Runtime(
+                20,
+                vec![SIRValue::new_four_state(0u8, 255u8)]
+            )]
+        );
+    }
+}
+
+#[test]
+fn vectorize_keeps_bitwise_normalization_in_a_contiguous_concat() {
+    let mut b = SIRBuilder::new();
+    let arg = b.alloc_bit(4, false);
+    let high = b.alloc_bit(2, false);
+    let low = b.alloc_bit(2, false);
+    let mask = b.alloc_bit(2, false);
+    let result = b.alloc_bit(4, false);
+    b.emit(SIRInstruction::Imm(mask, SIRValue::new(3u8)));
+    b.emit(SIRInstruction::Slice(high, arg, 2, 2));
+    b.emit(SIRInstruction::Binary(low, arg, BinaryOp::And, mask));
+    b.emit(SIRInstruction::Concat(result, vec![high, low]));
+    b.emit(SIRInstruction::RuntimeEvent {
+        site_id: 21,
+        args: vec![result],
+    });
+    let u = finish_with_params(b, vec![arg]);
+    for four in [false, true] {
+        let z = SIRValue::new_four_state(0u8, 3u8);
+        let events = check_caller(&u, &z, four, &super::VectorizeConcatPass::default());
+        assert_eq!(
+            events,
+            [Event::Runtime(21, vec![SIRValue::new_four_state(3u8, 3u8)])]
+        );
+    }
+}
+
+#[test]
+fn vectorize_respects_intermediate_widths_in_part_selection() {
+    for four in [false, true] {
+        for mask_cast in [false, true] {
+            let mut b = SIRBuilder::new();
+            let input = b.alloc_bit(4, false);
+            let high = b.alloc_bit(2, false);
+            let low = b.alloc_bit(2, false);
+            let before = b.alloc_bit(2, false);
+            let cut = b.alloc_bit(1, false);
+            let after = b.alloc_bit(2, false);
+            let result = b.alloc_bit(4, false);
+            b.emit(SIRInstruction::Imm(input, SIRValue::new(2u8)));
+            b.emit(SIRInstruction::Slice(high, input, 2, 2));
+            if mask_cast {
+                b.emit(SIRInstruction::Imm(before, SIRValue::new(3u8)));
+            } else {
+                b.emit(SIRInstruction::Slice(before, input, 0, 2));
+            }
+            b.emit(SIRInstruction::Unary(cut, UnaryOp::Ident, before));
+            b.emit(SIRInstruction::Unary(after, UnaryOp::Ident, cut));
+            if mask_cast {
+                b.emit(SIRInstruction::Binary(low, input, BinaryOp::And, after));
+            } else {
+                b.emit(SIRInstruction::Unary(low, UnaryOp::Ident, after));
+            }
+            b.emit(SIRInstruction::Concat(result, vec![high, low]));
+            b.emit(SIRInstruction::RuntimeEvent {
+                site_id: 22,
+                args: vec![result],
+            });
+            check(&mut finish(b), four, &super::VectorizeConcatPass::default());
+        }
+    }
+}
+
+#[test]
+fn vectorize_keeps_truncation_after_a_shift() {
+    let mut b = SIRBuilder::new();
+    let input = b.alloc_bit(4, false);
+    let amount = b.alloc_bit(2, false);
+    let high = b.alloc_bit(2, false);
+    let low = b.alloc_bit(2, false);
+    let shifted = b.alloc_bit(1, false);
+    let mask = b.alloc_bit(2, false);
+    let result = b.alloc_bit(4, false);
+    b.emit(SIRInstruction::Imm(input, SIRValue::new(8u8)));
+    b.emit(SIRInstruction::Imm(amount, SIRValue::new(2u8)));
+    b.emit(SIRInstruction::Imm(mask, SIRValue::new(3u8)));
+    b.emit(SIRInstruction::Slice(low, input, 0, 2));
+    b.emit(SIRInstruction::Binary(
+        shifted,
+        input,
+        BinaryOp::Shr,
+        amount,
+    ));
+    b.emit(SIRInstruction::Binary(high, shifted, BinaryOp::And, mask));
+    b.emit(SIRInstruction::Concat(result, vec![high, low]));
+    b.emit(SIRInstruction::RuntimeEvent {
+        site_id: 23,
+        args: vec![result],
+    });
+    check(
+        &mut finish(b),
+        false,
+        &super::VectorizeConcatPass::default(),
+    );
+}
+
+#[test]
+fn vectorize_cannot_sign_extend_across_a_write() {
+    for four in [false, true] {
+        let mut b = SIRBuilder::new();
+        let low = b.alloc_bit(2, false);
+        let sign = b.alloc_bit(1, false);
+        let one = b.alloc_bit(1, false);
+        let result = b.alloc_bit(4, false);
+        let slot = object(STABLE_REGION);
+        b.emit(SIRInstruction::Load(low, slot, SIROffset::Static(0), 2));
+        b.emit(SIRInstruction::Imm(one, SIRValue::new(1u8)));
+        b.emit(SIRInstruction::Store(
+            slot,
+            SIROffset::Static(1),
+            1,
+            one,
+            vec![],
+            vec![],
+        ));
+        b.emit(SIRInstruction::Load(sign, slot, SIROffset::Static(1), 1));
+        b.emit(SIRInstruction::Concat(result, vec![sign, sign, low]));
+        b.emit(SIRInstruction::RuntimeEvent {
+            site_id: 24,
+            args: vec![result],
+        });
+        check(&mut finish(b), four, &super::VectorizeConcatPass::default());
+    }
+}
+
+#[test]
+fn vectorize_does_not_turn_an_overshift_into_a_sign_bit() {
+    let mut b = SIRBuilder::new();
+    let src = b.alloc_bit(1, true);
+    let one = b.alloc_bit(1, false);
+    let mask = b.alloc_bit(2, false);
+    let low = b.alloc_bit(2, false);
+    let shifted = b.alloc_bit(1, false);
+    let sign = b.alloc_bit(1, false);
+    let result = b.alloc_bit(4, false);
+    b.emit(SIRInstruction::Imm(src, SIRValue::new(1u8)));
+    b.emit(SIRInstruction::Imm(one, SIRValue::new(1u8)));
+    b.emit(SIRInstruction::Imm(mask, SIRValue::new(3u8)));
+    b.emit(SIRInstruction::Binary(low, src, BinaryOp::And, mask));
+    b.emit(SIRInstruction::Binary(shifted, src, BinaryOp::Shr, one));
+    b.emit(SIRInstruction::Binary(sign, shifted, BinaryOp::And, one));
+    b.emit(SIRInstruction::Concat(result, vec![sign, sign, low]));
+    b.emit(SIRInstruction::RuntimeEvent {
+        site_id: 25,
+        args: vec![result],
+    });
+    check(
+        &mut finish(b),
+        false,
+        &super::VectorizeConcatPass::default(),
+    );
 }
