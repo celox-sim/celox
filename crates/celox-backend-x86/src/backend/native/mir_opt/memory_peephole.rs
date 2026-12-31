@@ -162,6 +162,12 @@ pub(super) fn fold_contiguous_load_packs(func: &mut MFunction) {
     }
 }
 
+// Emission can split a copy at any byte, including a scalar tail
+// starting past the last original load or store displacement.
+fn copy_range(window: Option<FrameWindow>, start: i64, end: i64) -> bool {
+    end <= i64::from(i32::MAX) + 1 && single_address_range(window, BaseReg::SimState, start, end)
+}
+
 /// Recover fixed-size memory copies from scalarized direct load/store pairs.
 ///
 /// The source and destination ranges must be disjoint, each loaded SSA value
@@ -216,7 +222,11 @@ pub(super) fn fold_contiguous_memory_copies(func: &mut MFunction) {
                 high = next_high;
                 cursor += 2;
             }
-            if pieces.is_empty() || high - low < 16 {
+            if pieces.is_empty()
+                || high - low < 16
+                || !copy_range(func.frame_window, low, high)
+                || !copy_range(func.frame_window, low + displacement, high + displacement)
+            {
                 rewritten.extend_from_slice(&original[start..cursor]);
                 continue;
             }

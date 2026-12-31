@@ -42,6 +42,75 @@ fn byte_load_pack(with_write_barrier: bool) -> MFunction {
     make_func(insts, 22)
 }
 
+fn state_copies(src: i32, dst: i32, sizes: &[OpSize]) -> MFunction {
+    let mut insts = Vec::new();
+    let mut delta = 0;
+    for (index, &size) in sizes.iter().enumerate() {
+        let reg = VReg(index as u32);
+        insts.push(MInst::Load {
+            dst: reg,
+            base: BaseReg::SimState,
+            offset: src + delta,
+            size,
+        });
+        insts.push(MInst::Store {
+            src: reg,
+            base: BaseReg::SimState,
+            offset: dst + delta,
+            size,
+        });
+        delta += size.bytes() as i32;
+    }
+    make_func(insts, sizes.len() as u32)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn contiguous_copies_keep_source_and_destination_frame_bases() {
+    for base in [72, 152] {
+        let mut f = state_copies(64, 144, &[OpSize::S64; 2]);
+        f.frame_window = Some(FrameWindow { base, size: 16 });
+        let result = f.vregs.alloc();
+        f.spill_descs.push(SpillDesc::transient());
+        f.blocks[0].push(MInst::Load {
+            dst: result,
+            base: BaseReg::SimState,
+            offset: 152,
+            size: OpSize::S8,
+        });
+        f.blocks[0].push(MInst::Store {
+            src: result,
+            base: BaseReg::SimState,
+            offset: 8,
+            size: OpSize::S8,
+        });
+        f.blocks[0].push(MInst::Return);
+        let before = run_frame_load(f.clone(), 0);
+        assert_eq!(before, if base == 72 { 0x7a } else { 0x35 });
+        fold_contiguous_memory_copies(&mut f);
+        assert_eq!(run_frame_load(f, 0), before);
+    }
+}
+
+#[test]
+fn contiguous_copies_keep_the_tail_displacement_encodable() {
+    // All three original starts fit i32. The vectorized copy would
+    // address the last byte separately at MAX + 4.
+    let sizes = [OpSize::S8, OpSize::S64, OpSize::S64];
+    for (src, dst) in [(i32::MAX - 12, 0), (0, i32::MAX - 12)] {
+        let mut f = state_copies(src, dst, &sizes);
+        let original = f.blocks[0].insts.clone();
+        fold_contiguous_memory_copies(&mut f);
+        assert_eq!(f.blocks[0].insts, original);
+    }
+    let mut f = state_copies(i32::MAX - 16, 0, &sizes);
+    fold_contiguous_memory_copies(&mut f);
+    assert!(matches!(
+        f.blocks[0].insts.as_slice(),
+        [MInst::MemCopy { byte_len: 17, .. }]
+    ));
+}
+
 #[test]
 fn folds_contiguous_single_use_state_copies() {
     let mut insts = Vec::new();
