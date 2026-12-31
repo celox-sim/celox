@@ -178,6 +178,59 @@ impl IndexedLoadTreeSummary {
     }
 }
 
+/// Rebuild the tree over byte displacements using a tentative allocator.
+/// The selects are in definition order, with the root last.
+fn build_selected_index(
+    insts: &[MInst],
+    loads: &[usize],
+    selects: &[usize],
+    index: VReg,
+    min_offset: i32,
+    vregs: &mut VRegAllocator,
+) -> Option<(Vec<MInst>, VReg)> {
+    use std::collections::hash_map::Entry;
+
+    let mut replacement = Vec::new();
+    let mut remapped = HashMap::<VReg, VReg>::default();
+    let mut constants = HashMap::<i32, VReg>::default();
+    for &load in loads {
+        let MInst::LoadIndexed { dst, offset, .. } = insts[load] else {
+            return None;
+        };
+        let selected_offset = match constants.entry(offset) {
+            Entry::Occupied(entry) => *entry.get(),
+            Entry::Vacant(entry) => {
+                let delta = u64::try_from(offset.checked_sub(min_offset)?).ok()?;
+                let value = vregs.try_alloc().ok()?;
+                replacement.push(MInst::LoadImm {
+                    dst: value,
+                    value: delta,
+                });
+                *entry.insert(value)
+            }
+        };
+        remapped.insert(dst, selected_offset);
+    }
+    for &select in selects {
+        let inst = &insts[select];
+        let (old_true, old_false) = select_values(inst)?;
+        let true_val = *remapped.get(&old_true)?;
+        let false_val = *remapped.get(&old_false)?;
+        let selected_offset = vregs.try_alloc().ok()?;
+        replacement.push(rebuild_select(inst, selected_offset, true_val, false_val)?);
+        remapped.insert(inst.def()?, selected_offset);
+    }
+    let root_dst = insts[*selects.last()?].def()?;
+    let selected_offset = *remapped.get(&root_dst)?;
+    let combined_index = vregs.try_alloc().ok()?;
+    replacement.push(MInst::Add {
+        dst: combined_index,
+        lhs: index,
+        rhs: selected_offset,
+    });
+    Some((replacement, combined_index))
+}
+
 /// Turn a tree of selected indexed loads into one indexed load from a selected
 /// address.
 ///
@@ -191,7 +244,8 @@ impl IndexedLoadTreeSummary {
 /// original loads.  The rewrite nevertheless stays within one block, requires
 /// every arm and intermediate select to be exclusively consumed by the tree,
 /// and rejects any intervening write.  The selected load receives the union of
-/// the original alias envelopes.  Each instruction and operand edge belongs to
+/// the original alias envelopes when representable and an unknown range
+/// otherwise. Each instruction and operand edge belongs to
 /// at most one accepted component, so discovery and rewriting are linear in
 /// the MIR size.  A forward summary rejects malformed subtrees once, before
 /// maximal roots are traversed, so failed nested candidates cannot cause
@@ -394,75 +448,31 @@ pub(super) fn sink_selected_indexed_loads(func: &mut MFunction) {
 
             select_indices.sort_unstable();
             load_indices.sort_unstable();
-            let mut replacement = Vec::new();
-            let mut remapped = HashMap::<VReg, VReg>::default();
-            let mut offset_constants = HashMap::<i32, VReg>::default();
-            for &load_index in &load_indices {
-                let MInst::LoadIndexed { dst, offset, .. } = block.insts[load_index] else {
-                    unreachable!()
-                };
-                let delta = offset
-                    .checked_sub(min_offset)
-                    .map(|value| value as u32 as u64);
-                let Some(delta) = delta else {
-                    failed = true;
-                    break;
-                };
-                let selected_offset = *offset_constants.entry(offset).or_insert_with(|| {
-                    let value = func.vregs.alloc();
-                    while func.spill_descs.len() <= value.0 as usize {
-                        func.spill_descs.push(SpillDesc::remat(delta));
-                    }
-                    replacement.push(MInst::LoadImm {
-                        dst: value,
-                        value: delta,
-                    });
-                    value
-                });
-                remapped.insert(dst, selected_offset);
-            }
-            if failed {
+            // Do not commit any fresh IDs or spill descriptors if a later
+            // displacement, select or final addition cannot be represented.
+            let mut vregs = func.vregs.clone();
+            let Some((mut replacement, combined_index)) = build_selected_index(
+                &block.insts,
+                &load_indices,
+                &select_indices,
+                index,
+                min_offset,
+                &mut vregs,
+            ) else {
                 continue;
-            }
-
-            for &select_index in &select_indices {
-                let inst = &block.insts[select_index];
-                let (old_true, old_false) = select_values(inst).unwrap();
-                let Some(&true_val) = remapped.get(&old_true) else {
-                    failed = true;
-                    break;
-                };
-                let Some(&false_val) = remapped.get(&old_false) else {
-                    failed = true;
-                    break;
-                };
-                let old_dst = inst.def().unwrap();
-                let selected_offset = func.vregs.alloc();
-                while func.spill_descs.len() <= selected_offset.0 as usize {
-                    func.spill_descs.push(SpillDesc::transient());
-                }
-                replacement
-                    .push(rebuild_select(inst, selected_offset, true_val, false_val).unwrap());
-                remapped.insert(old_dst, selected_offset);
-            }
-            if failed {
-                continue;
-            }
-
+            };
+            // The builder emits exactly one definition per new ID, in order.
+            func.vregs = vregs;
+            func.spill_descs
+                .extend(replacement.iter().map(|inst| match inst {
+                    MInst::LoadImm { value, .. } => SpillDesc::remat(*value),
+                    _ => SpillDesc::transient(),
+                }));
             let root_dst = block.insts[root].def().unwrap();
-            let selected_offset = remapped[&root_dst];
-            let combined_index = func.vregs.alloc();
-            while func.spill_descs.len() <= combined_index.0 as usize {
-                func.spill_descs.push(SpillDesc::transient());
-            }
-            replacement.push(MInst::Add {
-                dst: combined_index,
-                lhs: index,
-                rhs: selected_offset,
-            });
             let alias_range = if complete_alias {
-                usize::try_from(alias_end - alias_start)
-                    .ok()
+                alias_end
+                    .checked_sub(alias_start)
+                    .and_then(|len| usize::try_from(len).ok())
                     .and_then(|byte_len| i32::try_from(alias_start).ok().zip(Some(byte_len)))
                     .and_then(|(offset, byte_len)| MemoryAliasRange::new(offset, byte_len))
             } else {

@@ -902,6 +902,117 @@ fn sinks_selected_indexed_loads_to_one_selected_address() {
     assert_eq!(func.verify_result(), Ok(()));
 }
 
+fn selected_load_pair(
+    left: i32,
+    right: i32,
+    alias: impl Fn(i32) -> Option<MemoryAliasRange>,
+) -> MFunction {
+    let load = |dst, offset| MInst::LoadIndexed {
+        dst: VReg(dst),
+        base: BaseReg::SimState,
+        offset,
+        index: VReg(0),
+        scale: 1,
+        size: OpSize::S64,
+        alias_range: alias(offset),
+    };
+    make_func(
+        vec![
+            MInst::LoadImm {
+                dst: VReg(0),
+                value: 0,
+            },
+            MInst::LoadImm {
+                dst: VReg(1),
+                value: 1,
+            },
+            load(2, left),
+            load(3, right),
+            MInst::Select {
+                dst: VReg(4),
+                cond: VReg(1),
+                true_val: VReg(2),
+                false_val: VReg(3),
+            },
+            MInst::Return,
+        ],
+        5,
+    )
+}
+
+#[test]
+fn selected_indexed_load_sinking_rejects_unrepresentable_delta_atomically() {
+    let mut func = selected_load_pair(i32::MIN, 0, |_| None);
+    assert_eq!(func.verify_result(), Ok(()));
+    let before = func.blocks[0].insts.clone();
+    sink_selected_indexed_loads(&mut func);
+    assert_eq!(func.blocks[0].insts, before);
+    assert_eq!(func.vregs.count(), 5);
+    assert_eq!(func.spill_descs.len(), 5);
+    assert_eq!(func.verify_result(), Ok(()));
+}
+
+#[test]
+fn selected_indexed_load_sinking_handles_exhausted_ids() {
+    // Two constants, the select and the sum each need one new ID.
+    for available in 0..4 {
+        let mut func = selected_load_pair(0, 8, |_| None);
+        let next = u32::MAX - available;
+        func.vregs.set_next_for_test(next);
+        let before = func.blocks[0].insts.clone();
+        sink_selected_indexed_loads(&mut func);
+        assert_eq!(func.blocks[0].insts, before);
+        assert_eq!(func.vregs.count(), next);
+        assert_eq!(func.spill_descs.len(), 5);
+    }
+}
+
+#[test]
+fn selected_indexed_load_sinking_shares_displacement_constants() {
+    let mut func = selected_load_pair(-8, -8, |_| None);
+    sink_selected_indexed_loads(&mut func);
+    assert_eq!(func.verify_result(), Ok(()));
+    assert_eq!(func.vregs.count(), 8);
+    assert!(matches!(
+        func.spill_descs[5].kind,
+        SpillKind::Remat { value: 0 }
+    ));
+    assert!(matches!(func.spill_descs[6].kind, SpillKind::Stack));
+    assert!(matches!(func.spill_descs[7].kind, SpillKind::Stack));
+    assert!(matches!(
+        &func.blocks[0].insts[3],
+        MInst::Select {
+            true_val: VReg(5),
+            false_val: VReg(5),
+            ..
+        }
+    ));
+}
+
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn selected_indexed_load_sinking_drops_an_unrepresentable_alias_envelope() {
+    let mut func = selected_load_pair(-8, 0, |offset| {
+        MemoryAliasRange::new(offset, if offset == 0 { i64::MAX as usize } else { 8 })
+    });
+    assert_eq!(func.verify_result(), Ok(()));
+    sink_selected_indexed_loads(&mut func);
+    let loads: Vec<_> = func.blocks[0]
+        .insts
+        .iter()
+        .filter_map(|i| match i {
+            MInst::LoadIndexed {
+                offset,
+                alias_range,
+                ..
+            } => Some((*offset, *alias_range)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(loads, [(-8, None)]);
+    assert_eq!(func.verify_result(), Ok(()));
+}
+
 #[test]
 fn selected_indexed_load_sinking_does_not_cross_a_write() {
     let mut func = make_func(
