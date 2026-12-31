@@ -14,6 +14,7 @@ from project_rules import from_source, project
 from store_rules import overlap_predicate, state_reads_name
 from typed_rules import body, compile_mir
 import forwarding_rules
+import partial_rules
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -43,16 +44,18 @@ MODULES = {
     "MirDce": ["mark_least", "mark_sound", "dce_sound", "dce_fixed"],
     "MirPipeline": ["pipeline_sound"],
     "SirLattice": ["keeps", "decreases", "upper"],
+    "SirPieces": ["made", "kept"],
     "Projected": [
         "arm64_eq", "x86_eq", "select_eq", "mux_eq", "extract_guard", "parity_guard", "sccp_join",
         "sccp_truth", "sccp_cancel", "sccp_entry", "sccp_imm", "sccp_unary", "sccp_binary", "sccp_jump",
         "positive_one", "proves_equality", "same_width", "edge_dominates", "algebraic_id", "self_id",
         "neutral_id", "unshift_id", "keep_and", "known_self", "self_cmp", "controls_iff", "zero_product",
         "armKeep_eq", "x86Candidate_eq", "x86Keep_eq", "phi_policy", "mark_policy", "sirKeep_eq",
-        "seedParams_eq", "dropBlock_eq", "forward_planes", "previous_store", "covers_load", "or_alias",
-        "interp_and", "reduce_logic", "arm_and_mask", "x86_and_mask", "next_id", "retry_id", "concat_source",
-        "alias_eq", "seal_eq", "coalescible_eq", "barrier_eq", "access_overlaps", "store_reads",
-        "store_keep",
+        "seedParams_eq", "dropBlock_eq", "piece_read", "piece_eq", "piece_contains", "piece_left",
+        "piece_right", "piece_whole", "piece_order", "forward_planes", "previous_store", "covers_load",
+        "or_alias", "copy_ident", "copy_mux", "stop_alias", "interp_and", "reduce_logic", "arm_and_mask",
+        "x86_and_mask", "next_id", "retry_id", "concat_source", "alias_eq", "seal_eq", "coalescible_eq",
+        "barrier_eq", "access_overlaps", "store_reads", "store_keep",
     ],
     "SirEquivalence": [
         "projected_parity", "valid_optimize", "bypass_empty_jump", "optimizer_correct", "divergence",
@@ -108,6 +111,31 @@ MODULES = {
         "narrow_eq", "low_bit", "cat_bit", "merged_cons", "width", "join", "store_run", "low_same",
         "prepare", "emit", "ready_inputs", "fuse", "decoded", "ordered_stores", "pack_ok", "gather_ok",
         "attempt_ok", "sound", "widened_capture", "moved_after_error",
+    ],
+    "MirAliases": ["unique", "member", "nodup", "follow_eq", "walk", "resolve_ok", "edge"],
+    "SirStoreTable": [
+        "prior", "predecessor", "unique", "removed", "member", "inserted", "put", "found", "complete",
+        "definitions", "same", "uses", "correct",
+    ],
+    "SirSubstitution": [
+        "across", "earlier", "fresh_params", "scope", "tail", "keeps", "dst", "uses", "written_map",
+        "execute", "successors_term", "termUses_map", "choose", "transfer", "transfer_keeps",
+        "candidate_use", "candidate_value", "lookup", "covered", "param",
+    ],
+    "SirAliases": [
+        "next", "prior_ready", "forest", "walk_eq", "resolves", "typed", "ends", "advance", "same_body",
+        "incoming", "well_formed", "same_edges", "same_sites", "valid", "unmasked", "produces", "next",
+    ],
+    "SirStoreForward": [
+        "member", "left", "right", "overlay", "total", "loaded_bit", "whole", "size", "assemble",
+        "reconstruct", "dest", "read_ok", "after_read", "after_store", "next", "step", "correct", "assigned",
+        "framed", "origin", "stored", "extract_eq", "exact_copy", "raw_slice", "lookup_ok", "copy_ok",
+        "dest", "sound", "preserves",
+    ],
+    "SirPartial": [
+        "origin", "valid", "update", "initial", "prepare", "single_value", "emitted", "base", "overlay",
+        "clean", "actual", "emit", "assigned", "framed", "recorded", "stored", "lookup_ok", "sound",
+        "preserves", "remaining", "barriers", "narrow",
     ],
     "SvLowerNBA": [
         "normalize_sound", "view_memory", "source_to_optimized", "shared_z_observable", "capture_sound",
@@ -256,6 +284,17 @@ MUTATIONS = [
         r"\g<1>1\g<2>1\3",
     ),
     (
+        "stop_alias", "celox-sir-opt/src/optimizer/passes/analysis/shared.rs",
+        "if next == target", "if next != target", "resolve_transitive_aliases",
+        "as PartialEq>::eq", "as PartialEq>::ne",
+    ),
+    (
+        "copy_mux", "celox-sir-opt/src/optimizer/passes/memory/pass_store_load_forwarding.rs",
+        "if then_value == else_value", "if then_value != else_value",
+        forwarding_rules.FUNCTION, r"(<&mut celox_sir::RegisterId as PartialEq>::)eq\(copy",
+        r"\1ne(copy",
+    ),
+    (
         "interp_and", "celox-sir/src/interp.rs",
         "&& logic_operand_definitely_true(rhs, rhs_width)\n            {\n                SIRValue::new(1u8)",
         "&& logic_operand_definitely_true(rhs, rhs_width)\n            {\n                SIRValue::new(0u8)",
@@ -317,6 +356,42 @@ MUTATIONS = [
         r"bb\d+: \{\s*switchInt[^{}]+\}\s*bb\d+: \{[^{}]+::insert\([^{}]+\}\s*"
         r"bb\d+: \{[^{}]+BooleanExpression::Same\(move [^{}]+\}\s*bb\d+: \{[^{}]+boolean_selection\()",
         r"\1ne",
+    ),
+    (
+        "piece_read",
+        "celox-sir-opt/src/optimizer/passes/memory/pass_partial_forward.rs",
+        "previous.base.end == base.end", "previous.base.end != base.end",
+        "partial_forward_block",
+        r"(\.1: usize\);\s*_\d+ = )Eq\(move (_\d+), move (_\d+)\)",
+        r"\1Ne(move \2, move \3)",
+    ),
+    (
+        "piece_contains",
+        "celox-sir-opt/src/optimizer/passes/memory/pass_partial_forward.rs",
+        "other.end <= self.end", "other.end < self.end",
+        partial_rules.contains,
+        r"_0 = Le\(move ", "_0 = Lt(move ",
+    ),
+    (
+        "piece_left",
+        "celox-sir-opt/src/optimizer/passes/memory/pass_partial_forward.rs",
+        "self.start < cut", "self.start <= cut",
+        partial_rules.left,
+        r" = Lt\(move ", " = Le(move ",
+    ),
+    (
+        "piece_right",
+        "celox-sir-opt/src/optimizer/passes/memory/pass_partial_forward.rs",
+        "self.end <= cut", "self.end < cut",
+        partial_rules.right,
+        r" = Le\(move ", " = Lt(move ",
+    ),
+    (
+        "piece_whole",
+        "celox-sir-opt/src/optimizer/passes/memory/pass_partial_forward.rs",
+        "register_map[&p.src].width() == width", "register_map[&p.src].width() != width",
+        "synthesize_load",
+        r" = Eq\(move (_\d+), copy (_\d+)\)", r" = Ne(move \1, copy \2)",
     ),
     (
         "concat_source",
