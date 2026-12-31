@@ -225,6 +225,7 @@ Some modules also contain executable examples checked by the kernel.
 | [Unit pipeline](SirPasses.lean) | Compose local rules, unreachable code and dead definition removal, forwarding, scheduling, coalescing, commit splitting and sinking. The unit proof permits every projection of the final memory. |
 | [Dead stores and round trips](SirSegments.lean) | Check visible objects and intervening reads. Packed segment checks certify pending writes, undefined reads, joins, and exits on every path before private storage is redirected. |
 | [Program phases](SirOptimization.lean) | Compose unit passes with elimination of working stores, dead stores, round trips and publication forwarding. The observation function reads only the exposed objects. |
+| [Sparse conditional constant propagation](SirSccp.lean) | Propagate masks and constants only through active edges, including backedges. Entry values come from the caller. A finite progress argument bounds the queue and the rewrite preserves SSA. |
 
 ### Connection to the Rust implementation
 

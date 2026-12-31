@@ -15,9 +15,11 @@ import commit_rules
 import dce_rules
 import fold_rules
 import forwarding_rules
+import gvn_rules
 import logic_rules
 import memory_rules
 import partial_rules
+import plane_rules
 import predicate_rules
 import round_rules
 import sccp_rules
@@ -325,6 +327,8 @@ def _parts(root, mir=None):
     yield read(predicate_rules, SIR, sir, passes / "analysis/shared.rs")
     yield read(algebraic_rules, SIR, sir)
     yield read(fold_rules, SIR, sir)
+    yield read(gvn_rules, None, passes / "dataflow/pass_gvn.rs", crates / "celox-design/src/lib.rs")
+    yield read(plane_rules, SIR, passes / "analysis/sir_analysis.rs")
 
 
     yield read(dce_rules, None, arm, x86.with_suffix("") / "algebraic.rs", sir)
