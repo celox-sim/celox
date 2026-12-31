@@ -5,6 +5,7 @@
 //! Complexity: O(n) per block where n = number of instructions.
 
 use super::pass_manager::ExecutionUnitPass;
+use super::shared::next_register_id;
 use super::sir_analysis::{UseSite, collect_uses};
 use crate::HashMap;
 use crate::PassOptions;
@@ -85,7 +86,9 @@ fn split_coalesced_stores(eu: &mut ExecutionUnit<RegionedAbsoluteAddr>, max_stor
                 }
                 None => last_observable = Some(si),
             }
-            if inst.is_observable() {
+            // An early exit exposes memory even if the call has no
+            // host interaction and touches none of these addresses.
+            if inst.is_observable() || inst.may_fail() {
                 last_observable = Some(si);
             }
             let (addr, offset, width, src_reg, comb_capture_sites) = match inst {
@@ -120,7 +123,7 @@ fn split_coalesced_stores(eu: &mut ExecutionUnit<RegionedAbsoluteAddr>, max_stor
             let Some((concat_idx, args)) = concat else {
                 continue;
             };
-            if args.len() < 4 {
+            if offset.checked_add(width).is_none() {
                 continue;
             }
             let Some(arg_widths) = args
@@ -131,7 +134,11 @@ fn split_coalesced_stores(eu: &mut ExecutionUnit<RegionedAbsoluteAddr>, max_stor
                 continue;
             };
             if arg_widths.iter().any(|width| *width == 0 || *width > 64)
-                || arg_widths.iter().sum::<usize>() != width
+                || arg_widths
+                    .iter()
+                    .copied()
+                    .try_fold(0usize, usize::checked_add)
+                    != Some(width)
             {
                 continue;
             }
@@ -166,8 +173,7 @@ fn split_coalesced_stores(eu: &mut ExecutionUnit<RegionedAbsoluteAddr>, max_stor
                     let pos = def_pos.get(&source).copied().unwrap_or(0);
                     (source, pos)
                 } else {
-                    reg_counter += 1;
-                    let chunk_reg = RegisterId(reg_counter);
+                    let chunk_reg = next_register_id(&eu.register_map, &mut reg_counter);
                     eu.register_map
                         .insert(chunk_reg, RegisterType::Logic { width: chunk_width });
 
@@ -360,6 +366,36 @@ mod tests {
                 4
             );
         }
+    }
+
+    #[test]
+    fn split_stores_stay_after_a_call_that_can_exit_early() {
+        let mut eu = store_around(SIRInstruction::Call {
+            function: celox_sir::FunctionId(0),
+            frame: RegisterId(0),
+            args: Vec::new(),
+            outputs: Vec::new(),
+            dst: None,
+            effects: std::sync::Arc::new(celox_sir::CallEffects {
+                may_fail: true,
+                ..Default::default()
+            }),
+        });
+        eu.verify_result().unwrap();
+        split_coalesced_stores(&mut eu, 64);
+        eu.verify_result().unwrap();
+        let instructions = &eu.blocks[&BlockId(0)].instructions;
+        let call = instructions
+            .iter()
+            .position(|inst| inst.may_fail())
+            .unwrap();
+        let stores = instructions
+            .iter()
+            .enumerate()
+            .filter_map(|(i, inst)| matches!(inst, SIRInstruction::Store(..)).then_some(i))
+            .collect::<Vec<_>>();
+        assert_eq!(stores.len(), 4);
+        assert!(stores.into_iter().all(|i| i > call));
     }
 
     #[test]
