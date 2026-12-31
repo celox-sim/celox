@@ -482,11 +482,16 @@ pub(crate) fn eval_const_expr_in_env_budgeted(
             condition,
             then_expr,
             else_expr,
-        } => match eval_const_truth(condition, constants, budget)? {
-            Some(true) => eval_const_expr_in_env_budgeted(then_expr, constants, budget),
-            Some(false) => eval_const_expr_in_env_budgeted(else_expr, constants, budget),
-            None => merge_unknown_const_mux_arms(then_expr, else_expr, constants, budget),
-        },
+        } => {
+            if let Some(literal) = integral_literal_from_const_expr(expr) {
+                return integral_literal_as_i128(&literal, literal.signed);
+            }
+            match eval_const_truth(condition, constants, budget)? {
+                Some(true) => eval_const_expr_in_env_budgeted(then_expr, constants, budget),
+                Some(false) => eval_const_expr_in_env_budgeted(else_expr, constants, budget),
+                None => merge_unknown_const_mux_arms(then_expr, else_expr, constants, budget),
+            }
+        }
     }
 }
 
@@ -775,27 +780,21 @@ fn materialize_subroutine_calls(
             match truth {
                 Some(true) => {
                     let then_expr = materialize_subroutine_calls(then_expr, constants, budget)?;
-                    if else_expr.calls_subroutine() {
-                        Some(then_expr)
-                    } else {
-                        Some(ConstExpr::Mux {
-                            condition: Box::new(ConstExpr::Literal("1'b1".into())),
-                            then_expr: Box::new(then_expr),
-                            else_expr: else_expr.clone(),
-                        })
-                    }
+                    let else_expr = stub_subroutine_calls(else_expr, constants)?;
+                    Some(ConstExpr::Mux {
+                        condition: Box::new(ConstExpr::Literal("1'b1".into())),
+                        then_expr: Box::new(then_expr),
+                        else_expr: Box::new(else_expr),
+                    })
                 }
                 Some(false) => {
                     let else_expr = materialize_subroutine_calls(else_expr, constants, budget)?;
-                    if then_expr.calls_subroutine() {
-                        Some(else_expr)
-                    } else {
-                        Some(ConstExpr::Mux {
-                            condition: Box::new(ConstExpr::Literal("1'b0".into())),
-                            then_expr: then_expr.clone(),
-                            else_expr: Box::new(else_expr),
-                        })
-                    }
+                    let then_expr = stub_subroutine_calls(then_expr, constants)?;
+                    Some(ConstExpr::Mux {
+                        condition: Box::new(ConstExpr::Literal("1'b0".into())),
+                        then_expr: Box::new(then_expr),
+                        else_expr: Box::new(else_expr),
+                    })
                 }
                 None => Some(ConstExpr::Mux {
                     condition: Box::new(ConstExpr::Literal("1'bx".into())),
@@ -808,6 +807,149 @@ fn materialize_subroutine_calls(
                 }),
             }
         }
+    }
+}
+
+fn format_typed_zero_literal(width: usize, signed: bool) -> String {
+    let signing = if signed { "s" } else { "" };
+    format!("{width}'{signing}d0")
+}
+
+/// Replace subroutine calls in an untaken conditional arm with typed zero
+/// literals of their return type so IEEE 1800-2023 width and signedness rules
+/// still include the skipped arm without executing its calls.
+fn stub_subroutine_calls(
+    expr: &ConstExpr,
+    constants: &dyn ConstantEnvironment,
+) -> Option<ConstExpr> {
+    if !expr.calls_subroutine() {
+        return Some(expr.clone());
+    }
+    if real::is_real_predicate(expr, constants.functions()) {
+        return Some(ConstExpr::Literal("1'b0".into()));
+    }
+    if real::has_real_type_with(expr, constants.functions()) {
+        return None;
+    }
+    match expr {
+        ConstExpr::Literal(_) | ConstExpr::Ident(_) => {
+            unreachable!("leaf cannot call a subroutine")
+        }
+        ConstExpr::Function {
+            callee: Callee::Subroutine(name),
+            ..
+        } => {
+            let (width, signed) = constants.functions()?.return_type_in_env(name, constants)?;
+            if width == 0 || width > crate::ast::MAX_CONSTANT_VALUE_BITS {
+                return None;
+            }
+            Some(ConstExpr::Literal(format_typed_zero_literal(width, signed)))
+        }
+        ConstExpr::Function { callee, args, site } => {
+            if let Some((width, signed)) = callee.result_type() {
+                if width == 0 || width > crate::ast::MAX_CONSTANT_VALUE_BITS {
+                    return None;
+                }
+                return Some(ConstExpr::Literal(format_typed_zero_literal(width, signed)));
+            }
+            match callee {
+                Callee::ElementConditional(_) => {
+                    let [value] = args.as_slice() else {
+                        return None;
+                    };
+                    stub_subroutine_calls(value, constants)
+                }
+                Callee::Object(_) => None,
+                _ => Some(ConstExpr::Function {
+                    callee: callee.clone(),
+                    args: args
+                        .iter()
+                        .map(|arg| stub_subroutine_calls(arg, constants))
+                        .collect::<Option<Vec<_>>>()?,
+                    site: *site,
+                }),
+            }
+        }
+        ConstExpr::Resize { width, signed, .. } => {
+            if *width == 0 || *width > crate::ast::MAX_CONSTANT_VALUE_BITS {
+                return None;
+            }
+            Some(ConstExpr::Literal(format_typed_zero_literal(
+                *width, *signed,
+            )))
+        }
+        ConstExpr::Unary { op, expr: operand } => {
+            if matches!(
+                op,
+                UnaryOp::LogicNot | UnaryOp::RedAnd | UnaryOp::RedOr | UnaryOp::RedXor
+            ) {
+                return Some(ConstExpr::Literal("1'b0".into()));
+            }
+            Some(ConstExpr::Unary {
+                op: *op,
+                expr: Box::new(stub_subroutine_calls(operand, constants)?),
+            })
+        }
+        ConstExpr::Select { .. } => Some(ConstExpr::Literal("1'b0".into())),
+        ConstExpr::SelectRange {
+            expr: operand,
+            msb,
+            lsb,
+            signed,
+        } => {
+            if msb.calls_subroutine() || lsb.calls_subroutine() {
+                return None;
+            }
+            Some(ConstExpr::SelectRange {
+                expr: Box::new(stub_subroutine_calls(operand, constants)?),
+                msb: msb.clone(),
+                lsb: lsb.clone(),
+                signed: *signed,
+            })
+        }
+        ConstExpr::Binary { left, op, right } => {
+            if matches!(
+                op,
+                BinaryOp::LogicAnd
+                    | BinaryOp::LogicOr
+                    | BinaryOp::Eq
+                    | BinaryOp::Ne
+                    | BinaryOp::EqCase
+                    | BinaryOp::NeCase
+                    | BinaryOp::EqWildcard
+                    | BinaryOp::NeWildcard
+                    | BinaryOp::Lt
+                    | BinaryOp::Le
+                    | BinaryOp::Gt
+                    | BinaryOp::Ge
+            ) {
+                return Some(ConstExpr::Literal("1'b0".into()));
+            }
+            let left = stub_subroutine_calls(left, constants)?;
+            let right = if matches!(
+                op,
+                BinaryOp::Shl | BinaryOp::Shr | BinaryOp::Sar | BinaryOp::Pow
+            ) && right.calls_subroutine()
+            {
+                ConstExpr::Literal("1'b0".into())
+            } else {
+                stub_subroutine_calls(right, constants)?
+            };
+            Some(ConstExpr::Binary {
+                left: Box::new(left),
+                op: *op,
+                right: Box::new(right),
+            })
+        }
+        ConstExpr::Mux {
+            then_expr,
+            else_expr,
+            ..
+        } => Some(ConstExpr::Mux {
+            condition: Box::new(ConstExpr::Literal("1'b1".into())),
+            then_expr: Box::new(stub_subroutine_calls(then_expr, constants)?),
+            else_expr: Box::new(stub_subroutine_calls(else_expr, constants)?),
+        }),
     }
 }
 

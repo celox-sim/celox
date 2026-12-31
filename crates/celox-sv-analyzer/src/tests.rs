@@ -11111,4 +11111,58 @@ endmodule
     assert_eq!(left_bound("b"), crate::ir::ConstExpr::Literal("51".into()));
 }
 
+#[test]
+fn preserves_conditional_type_when_skipping_constant_function_arm() {
+    let source = r#"
+module Top;
+    function automatic logic [31:0] wide();
+        return wide();
+    endfunction
+    function automatic int wide_signed();
+        return wide_signed();
+    endfunction
+    localparam int A = (1'b1 ? 8'hff : wide()) + 8'd1;
+    localparam int B = (1'b0 ? wide() : 8'hff) + 8'd1;
+    localparam int C = 1'b1 ? 8'shff : wide();
+    localparam int D = 1'b0 ? wide() : 8'shff;
+    localparam int E = 1'b1 ? 8'shff : wide_signed();
+endmodule
+"#;
+    let ir = analyze_source(source, Path::new("conditional_skip_fn_arm_type.sv")).unwrap();
+    let params: HashMap<_, _> = ir.modules()[0]
+        .parameters()
+        .iter()
+        .map(|p| (p.name(), p.resolved_value()))
+        .collect();
+    assert_eq!(params["A"], Some(256));
+    assert_eq!(params["B"], Some(256));
+    assert_eq!(params["C"], Some(255));
+    assert_eq!(params["D"], Some(255));
+    assert_eq!(params["E"], Some(-1));
+}
+
+#[test]
+fn let_pattern_typedef_lookup_respects_lexical_scope() {
+    let source = r#"
+module Top;
+    typedef int T[2];
+    function automatic int unrelated();
+        typedef struct packed { int k; } T;
+        let g(k) = T'{k: k};
+        T s = g(7);
+        return s.k;
+    endfunction
+    let f(k) = T'{k: 42, default: 0};
+    int arr[2];
+    int v;
+    initial begin
+        arr = f(1);
+        v = unrelated();
+    end
+endmodule
+"#;
+    analyze_source(source, Path::new("let_pattern_typedef_scope.sv"))
+        .expect("unrelated function typedef must not shadow module typedef in let pattern");
+}
+
 mod constant_expressions;

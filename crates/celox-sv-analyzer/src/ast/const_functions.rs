@@ -167,7 +167,11 @@ impl ConstantFunctions {
 
     /// The integral width and signedness of constant function `name`'s return
     /// type, when it returns a packed integral value.
-    pub(super) fn return_type(&self, name: &str, const_env: &ConstEnv) -> Option<ExprType> {
+    pub(crate) fn return_type_in_env(
+        &self,
+        name: &str,
+        constants: &dyn ConstantEnvironment,
+    ) -> Option<(usize, bool)> {
         let (_, result) = self.functions.get(name)?.return_var.as_ref()?;
         if !result.unpacked_ranges().is_empty()
             || result.is_chandle()
@@ -185,15 +189,19 @@ impl ConstantFunctions {
         }
         let width = result.resolved_width().or_else(|| {
             let env = Environment {
-                constants: const_env,
+                constants,
                 functions: self,
             };
             typecheck::resolve_packed_width_in_env(result.packed_ranges(), &env)
         })?;
-        Some(ExprType {
-            width,
-            signed: result.is_signed(),
-        })
+        Some((width, result.is_signed()))
+    }
+
+    /// The integral width and signedness of constant function `name`'s return
+    /// type, when it returns a packed integral value.
+    pub(super) fn return_type(&self, name: &str, const_env: &ConstEnv) -> Option<ExprType> {
+        let (width, signed) = self.return_type_in_env(name, const_env)?;
+        Some(ExprType { width, signed })
     }
 
     /// Check a real-valued call before retaining it as a symbolic initializer.
