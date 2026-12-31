@@ -818,6 +818,46 @@ fn indirect_read_does_not_block_direct_state_dead_store_elimination() {
 }
 
 #[test]
+fn partial_store_overlay_never_publishes_an_incomplete_plan() {
+    let mut original = partial_store_round_trip(false, false);
+    // Include a second field to exercise the intermediate OR, a shift
+    // and the non-encodable clear mask for a high byte.
+    original.blocks[0].insts.insert(
+        5,
+        MInst::Store {
+            base: BaseReg::SimState,
+            offset: 107,
+            src: VReg(2),
+            size: OpSize::S8,
+        },
+    );
+    let mut success = original.clone();
+    forward_live_partial_stores(&mut success);
+    let needed = success.vregs.count() - original.vregs.count();
+    assert_eq!(needed, 8);
+    assert_eq!(success.spill_descs.len(), success.vregs.count() as usize);
+    assert!(matches!(
+        success.blocks[0].insts.last(),
+        Some(MInst::Or { dst: VReg(4), .. })
+    ));
+
+    for free in 0..needed {
+        let mut func = original.clone();
+        func.vregs.set_next_for_test(u32::MAX - free);
+        func.spill_descs[4] = SpillDesc::remat(123);
+        forward_live_partial_stores(&mut func);
+
+        assert_eq!(func.vregs.count(), u32::MAX - free);
+        assert_eq!(func.spill_descs.len(), original.spill_descs.len());
+        assert!(matches!(
+            func.spill_descs[4].kind,
+            SpillKind::Remat { value: 123 }
+        ));
+        assert_eq!(func.blocks[0].insts, original.blocks[0].insts);
+    }
+}
+
+#[test]
 fn keep_the_partial_load_if_no_shift_register_is_available() {
     for offset in [i32::MIN, i32::MAX - 7] {
         let mut func = make_func(

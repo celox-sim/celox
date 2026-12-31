@@ -328,15 +328,23 @@ fn retain_dead_partial_store_plans(
         .collect()
 }
 
-fn emit_partial_store_overlay(
-    instructions: &mut Vec<MInst>,
-    vregs: &mut VRegAllocator,
-    spill_descs: &mut Vec<SpillDesc>,
-    mut current: VReg,
-    destination: VReg,
-    load_slot: MemorySlot,
-    stores: &[PartialStoreEvent],
-) {
+/// Build both halves together. A failed helper allocation must not
+/// publish the early load, any new registers or a partial replacement.
+fn build_partial_store_overlay(
+    allocator: &mut VRegAllocator,
+    plan: &PartialRoundTripPlan,
+) -> Option<(MInst, Vec<MInst>)> {
+    let mut vregs = allocator.clone();
+    let mut current = vregs.try_alloc().ok()?;
+    let load_slot = plan.load_slot;
+    let load = MInst::Load {
+        dst: current,
+        base: load_slot.base,
+        offset: load_slot.offset,
+        size: load_slot.size,
+    };
+    let mut instructions = Vec::new();
+    let stores = &plan.stores;
     let load_mask = match load_slot.size {
         OpSize::S8 => u8::MAX as u64,
         OpSize::S16 => u16::MAX as u64,
@@ -366,7 +374,7 @@ fn emit_partial_store_overlay(
         let source = if source_bit_offset == 0 {
             source
         } else {
-            let shifted = alloc_transient_vreg(vregs, spill_descs);
+            let shifted = vregs.try_alloc().ok()?;
             instructions.push(MInst::ShrImm {
                 dst: shifted,
                 src: source,
@@ -377,7 +385,7 @@ fn emit_partial_store_overlay(
         let normalized = if width_bits == 64 {
             source
         } else {
-            let normalized = alloc_transient_vreg(vregs, spill_descs);
+            let normalized = vregs.try_alloc().ok()?;
             if width_bits <= 32 {
                 instructions.push(MInst::AndImm32 {
                     dst: normalized,
@@ -391,7 +399,7 @@ fn emit_partial_store_overlay(
                     imm: stored_mask,
                 });
             } else {
-                let mask = alloc_transient_vreg(vregs, spill_descs);
+                let mask = vregs.try_alloc().ok()?;
                 instructions.push(MInst::LoadImm {
                     dst: mask,
                     value: stored_mask,
@@ -408,7 +416,7 @@ fn emit_partial_store_overlay(
         let shifted = if shift == 0 {
             normalized
         } else {
-            let shifted = alloc_transient_vreg(vregs, spill_descs);
+            let shifted = vregs.try_alloc().ok()?;
             instructions.push(MInst::ShlImm {
                 dst: shifted,
                 src: normalized,
@@ -418,7 +426,7 @@ fn emit_partial_store_overlay(
         };
 
         let clear_mask = load_mask & !(stored_mask << shift);
-        let cleared = alloc_transient_vreg(vregs, spill_descs);
+        let cleared = vregs.try_alloc().ok()?;
         if load_slot.size != OpSize::S64 {
             instructions.push(MInst::AndImm32 {
                 dst: cleared,
@@ -432,7 +440,7 @@ fn emit_partial_store_overlay(
                 imm: clear_mask,
             });
         } else {
-            let mask = alloc_transient_vreg(vregs, spill_descs);
+            let mask = vregs.try_alloc().ok()?;
             instructions.push(MInst::LoadImm {
                 dst: mask,
                 value: clear_mask,
@@ -445,9 +453,9 @@ fn emit_partial_store_overlay(
         }
 
         let merged = if index + 1 == stores.len() {
-            destination
+            plan.destination
         } else {
-            alloc_transient_vreg(vregs, spill_descs)
+            vregs.try_alloc().ok()?
         };
         instructions.push(MInst::Or {
             dst: merged,
@@ -456,6 +464,8 @@ fn emit_partial_store_overlay(
         });
         current = merged;
     }
+    *allocator = vregs;
+    Some((load, instructions))
 }
 
 /// Promote a local sequence of partial state writes through its sole wide
@@ -596,26 +606,14 @@ fn promote_partial_store_round_trips_impl(func: &mut MFunction, retain_stores: b
         let mut replacements = HashMap::<usize, Vec<MInst>>::default();
         let mut removals = HashSet::<usize>::default();
         for plan in plans {
-            let old = alloc_transient_vreg(vregs, spill_descs);
+            let Some((load, replacement)) = build_partial_store_overlay(vregs, &plan) else {
+                continue;
+            };
+            spill_descs.resize(vregs.count() as usize, SpillDesc::transient());
             insertions
                 .entry(plan.insertion_instruction)
                 .or_default()
-                .push(MInst::Load {
-                    dst: old,
-                    base: plan.load_slot.base,
-                    offset: plan.load_slot.offset,
-                    size: plan.load_slot.size,
-                });
-            let mut replacement = Vec::new();
-            emit_partial_store_overlay(
-                &mut replacement,
-                vregs,
-                spill_descs,
-                old,
-                plan.destination,
-                plan.load_slot,
-                &plan.stores,
-            );
+                .push(load);
             replacements.insert(plan.load_instruction, replacement);
             if !retain_stores {
                 removals.extend(plan.stores.iter().map(|store| store.instruction));
@@ -623,6 +621,9 @@ fn promote_partial_store_round_trips_impl(func: &mut MFunction, retain_stores: b
             spill_descs[plan.destination.0 as usize] = SpillDesc::transient();
         }
 
+        if replacements.is_empty() {
+            continue;
+        }
         let original = std::mem::take(&mut block.insts);
         let mut rewritten = Vec::with_capacity(original.len());
         for (instruction, inst) in original.into_iter().enumerate() {
