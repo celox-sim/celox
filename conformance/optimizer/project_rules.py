@@ -10,11 +10,13 @@ from functools import lru_cache
 from pathlib import Path
 
 import algebraic_rules
+import alias_rules
 import dce_rules
 import fold_rules
 import forwarding_rules
 import logic_rules
 import memory_rules
+import partial_rules
 import predicate_rules
 import sccp_rules
 import store_rules
@@ -275,7 +277,7 @@ X86 = "celox-backend-x86"
 SIR = "celox-sir-opt"
 
 
-PROJECTED_IMPORTS = ("MirIdentity", "SirLattice")
+PROJECTED_IMPORTS = ("MirIdentity", "SirLattice", "SirPieces")
 
 
 def _parts(root, mir=None):
@@ -324,8 +326,9 @@ def _parts(root, mir=None):
     yield read(dce_rules, None, arm, x86.with_suffix("") / "algebraic.rs", sir)
 
 
+    yield read(partial_rules, SIR, memory / "pass_partial_forward.rs")
     yield read(forwarding_rules, SIR, memory / "pass_store_load_forwarding.rs", passes / "analysis/sir_analysis.rs")
-
+    yield read(alias_rules, SIR, passes / "analysis/shared.rs", memory / "pass_store_load_forwarding.rs")
     yield read(logic_rules, None, crates / "celox-sir/src/interp.rs", sir,
                arm.parent / "isel/four_state.rs", x86.parent / "isel/four_state.rs")
 

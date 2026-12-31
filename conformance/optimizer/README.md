@@ -220,6 +220,8 @@ Some modules also contain executable examples checked by the kernel.
 | [Four-state Boolean expressions](SirLogic.lean) | Relate interpreter and native truth bounds to IEEE 1800-2023 §11.4.7. A known one decides a vector operand, including when the remaining chunks contain X or Z. |
 | [Constant evaluation](SirArithmetic.lean) | Track operand widths and signed extension before arithmetic. The SCCP lattice distinguishes an unseen register, a constant with both planes and a varying register. |
 | [Scheduling and store grouping](SirSchedule.lean) | Commute independent operations without crossing an observation, failure or alias. Store coalescing requires contiguous unobserved ranges and a safe insertion point. |
+| [Store forwarding and aliases](SirStoreForward.lean) | Prove the lookup invariant while partially overwriting a cached range. Check readiness of the representative of each copy before using it. |
+| [Partial forwarding](SirPartial.lean) | Maintain a disjoint partition of stored pieces. Reconstruct a covered load in bit order and preserve its mask, including when a contributing register is wider than the store. |
 
 ### Connection to the Rust implementation
 
