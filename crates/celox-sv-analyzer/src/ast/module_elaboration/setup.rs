@@ -373,8 +373,10 @@ fn process(
         site: None,
         condition: None,
         body: vec![
-            // Capture initial terminal values before waiting so declaration-initialized
-            // and 2-state signals do not trigger spurious x->0/x->1 edges at time 0
+            // Snapshot declaration-initialized terminal values and arm the
+            // monitor before any ordinary time-0 `initial` procedure runs so
+            // declaration initialization never synthesizes spurious x->0/x->1
+            // edges while real procedural transitions at time 0 are observed
             // (IEEE 1800-2023 6.8, 10.5, 31.3).
             assign(&previous_data, data.terminal),
             assign(&previous_reference, reference.terminal),
@@ -392,6 +394,7 @@ fn process(
         repeats: true,
         assertion_clock_uses: AssertionClockUses::default(),
         assertion_actions: false,
+        arms_before_initial: true,
         deadline: None,
     }
 }

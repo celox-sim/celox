@@ -164,6 +164,7 @@ pub fn lower_frontend_artifact_direct(artifact: &FrontendArtifact) -> Result<Pla
             actions: Vec::with_capacity(source.body().len()),
             frame: None,
             repeats: false,
+            arms_before_initial: false,
             waits: Vec::new(),
         };
         lower.actions(source.body(), &mut process)?;

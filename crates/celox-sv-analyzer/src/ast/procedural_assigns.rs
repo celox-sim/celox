@@ -708,6 +708,7 @@ pub(super) fn lower(
             repeats: false,
             assertion_clock_uses: AssertionClockUses::default(),
             assertion_actions: false,
+            arms_before_initial: false,
             deadline: None,
         });
     }

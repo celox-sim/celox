@@ -136,6 +136,7 @@ pub(in crate::ast) fn initial_processes_of_classes(
             repeats: false,
             assertion_clock_uses: AssertionClockUses::default(),
             assertion_actions: false,
+            arms_before_initial: false,
             deadline: None,
         });
     }
@@ -331,6 +332,7 @@ pub(in crate::ast) fn initial_processes_of_classes(
                     repeats: false,
                     assertion_clock_uses: AssertionClockUses::default(),
                     assertion_actions: false,
+                    arms_before_initial: false,
                     deadline: None,
                 });
             }
@@ -465,6 +467,7 @@ pub(in crate::ast) fn initial_processes_of_classes(
                 repeats: false,
                 assertion_clock_uses: AssertionClockUses::default(),
                 assertion_actions: false,
+                arms_before_initial: false,
                 deadline: None,
             });
             for (construct, body) in bodies {
@@ -479,6 +482,7 @@ pub(in crate::ast) fn initial_processes_of_classes(
                     repeats: true,
                     assertion_clock_uses: AssertionClockUses::default(),
                     assertion_actions: false,
+                    arms_before_initial: false,
                     deadline: None,
                 });
             }
@@ -542,6 +546,7 @@ pub(in crate::ast) fn initial_processes_of_classes(
                         repeats: true,
                         assertion_clock_uses: AssertionClockUses::default(),
                         assertion_actions: false,
+                        arms_before_initial: true,
                         deadline: None,
                     });
                 }
@@ -705,6 +710,7 @@ pub(in crate::ast) fn initial_processes_of_classes(
                     ..Default::default()
                 },
                 assertion_actions: false,
+                arms_before_initial: false,
                 deadline: None,
             });
         }
@@ -734,6 +740,7 @@ pub(in crate::ast) fn initial_processes_of_classes(
                 repeats: kind == celox_design::ProcessKind::Regular,
                 assertion_clock_uses: AssertionClockUses::default(),
                 assertion_actions: true,
+                arms_before_initial: false,
                 deadline: None,
             });
         }
@@ -759,6 +766,7 @@ pub(in crate::ast) fn initial_processes_of_classes(
                 calls: builder.take_assertion_calls(item),
             },
             assertion_actions: builder.concurrent_assertion,
+            arms_before_initial: false,
             deadline: None,
         });
     }

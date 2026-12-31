@@ -1119,6 +1119,8 @@ pub struct InitialProcess {
     repeats: bool,
     /// See [`InitialProcess::runs_assertion_actions`].
     assertion_actions: bool,
+    /// See [`ir::InitialProcess::arms_before_initial`].
+    arms_before_initial: bool,
     /// See [`ir::InitialProcess::deadline`].
     deadline: Option<String>,
 }

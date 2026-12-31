@@ -534,6 +534,7 @@ impl Module {
                 repeats: true,
                 assertion_clock_uses,
                 assertion_actions: false,
+                arms_before_initial: false,
                 deadline: None,
             });
         }
@@ -657,6 +658,7 @@ impl Module {
                 repeats: true,
                 assertion_clock_uses: Box::default(),
                 assertion_actions: false,
+                arms_before_initial: false,
                 deadline: None,
             });
         }
@@ -2855,6 +2857,10 @@ pub struct InitialProcess {
     repeats: bool,
     /// See [`InitialProcess::runs_assertion_actions`].
     assertion_actions: bool,
+    /// Whether this repeating synthetic monitor snapshots initial signal
+    /// values and arms its leading wait at time zero before ordinary `initial`
+    /// procedures execute (specify timing checks, sequential UDPs).
+    arms_before_initial: bool,
     /// See [`InitialProcess::deadline`].
     deadline: Option<String>,
 }
@@ -2915,6 +2921,7 @@ impl InitialProcess {
             synthetic: false,
             assertion_clock_uses: Box::default(),
             assertion_actions: false,
+            arms_before_initial: false,
             deadline: None,
             repeats: false,
         }
@@ -2945,6 +2952,12 @@ impl InitialProcess {
     /// never finishes on its own.
     pub fn repeats(&self) -> bool {
         self.repeats
+    }
+
+    /// Whether this process snapshots initial signal values and arms its
+    /// leading wait at time zero before ordinary `initial` procedures run.
+    pub fn arms_before_initial(&self) -> bool {
+        self.arms_before_initial
     }
 
     /// Whether this process runs the actions of a module's concurrent
@@ -3957,6 +3970,7 @@ impl From<ast::InitialProcess> for InitialProcess {
         result.synthetic = process.is_synthetic();
         result.repeats = process.repeats();
         result.assertion_actions = process.runs_assertion_actions();
+        result.arms_before_initial = process.arms_before_initial();
         result.deadline = process.deadline().map(str::to_string);
         result
     }

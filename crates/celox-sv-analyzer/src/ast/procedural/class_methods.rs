@@ -682,11 +682,206 @@ fn expr_calls_subroutine(expr: &Expr) -> bool {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct PathPred {
+    /// Canonical pure condition expression with outer logical negation removed.
+    atom: Expr,
+    /// Whether `atom` holds as true (`true`) or false (`false`).
+    truth: bool,
+}
+
+impl PathPred {
+    fn from_expr(expr: &Expr) -> Option<Self> {
+        let mut current = expr;
+        let mut truth = true;
+        loop {
+            match current {
+                Expr::Unary {
+                    op: UnaryOp::LogicNot,
+                    expr: inner,
+                } => {
+                    truth = !truth;
+                    current = inner;
+                }
+                Expr::Unary {
+                    op: UnaryOp::Plus | UnaryOp::ToTwoState,
+                    expr: inner,
+                } => {
+                    current = inner;
+                }
+                Expr::Binary {
+                    left,
+                    op: BinaryOp::Ne,
+                    right,
+                } => {
+                    truth = !truth;
+                    let atom = Expr::Binary {
+                        left: left.clone(),
+                        op: BinaryOp::Eq,
+                        right: right.clone(),
+                    };
+                    return expr_is_pure_predicate(&atom).then_some(Self { atom, truth });
+                }
+                Expr::Binary {
+                    left,
+                    op: BinaryOp::NeCase,
+                    right,
+                } => {
+                    truth = !truth;
+                    let atom = Expr::Binary {
+                        left: left.clone(),
+                        op: BinaryOp::EqCase,
+                        right: right.clone(),
+                    };
+                    return expr_is_pure_predicate(&atom).then_some(Self { atom, truth });
+                }
+                _ => {
+                    return expr_is_pure_predicate(current).then(|| Self {
+                        atom: current.clone(),
+                        truth,
+                    });
+                }
+            }
+        }
+    }
+
+    fn negated(&self) -> Self {
+        Self {
+            atom: self.atom.clone(),
+            truth: !self.truth,
+        }
+    }
+
+    fn references_ident(&self, ident: &str) -> bool {
+        expr_reads_ident(&self.atom, ident)
+    }
+
+    fn references_object_state(&self) -> bool {
+        expr_reads_object(&self.atom)
+    }
+}
+
+fn expr_is_pure_predicate(expr: &Expr) -> bool {
+    match expr {
+        Expr::Ident(_) | Expr::Literal(_) => true,
+        Expr::Select { expr, .. } | Expr::Resize { expr, .. } | Expr::Unary { expr, .. } => {
+            expr_is_pure_predicate(expr)
+        }
+        Expr::Concat(parts) | Expr::RepeatConcat { parts, .. } => {
+            parts.iter().all(expr_is_pure_predicate)
+        }
+        Expr::Binary { left, right, .. } => {
+            expr_is_pure_predicate(left) && expr_is_pure_predicate(right)
+        }
+        Expr::Mux {
+            condition,
+            then_expr,
+            else_expr,
+        } => {
+            expr_is_pure_predicate(condition)
+                && expr_is_pure_predicate(then_expr)
+                && expr_is_pure_predicate(else_expr)
+        }
+        Expr::Inside { expr, items } => {
+            expr_is_pure_predicate(expr)
+                && items.iter().all(|item| match item {
+                    InsideItem::Value(v) => expr_is_pure_predicate(v),
+                    InsideItem::Range { low, high } => {
+                        expr_is_pure_predicate(low) && expr_is_pure_predicate(high)
+                    }
+                })
+        }
+        Expr::Call { callee, args, .. } => {
+            matches!(
+                callee,
+                Callee::Object(op) if matches!(op.as_ref(), system_functions::ObjectOp::Load(_))
+            ) && args.iter().flatten().all(expr_is_pure_predicate)
+        }
+    }
+}
+
+fn expr_reads_ident(expr: &Expr, ident: &str) -> bool {
+    match expr {
+        Expr::Ident(name) => name == ident,
+        Expr::Literal(_) => false,
+        Expr::Select { expr, .. } | Expr::Resize { expr, .. } | Expr::Unary { expr, .. } => {
+            expr_reads_ident(expr, ident)
+        }
+        Expr::Concat(parts) | Expr::RepeatConcat { parts, .. } => {
+            parts.iter().any(|part| expr_reads_ident(part, ident))
+        }
+        Expr::Binary { left, right, .. } => {
+            expr_reads_ident(left, ident) || expr_reads_ident(right, ident)
+        }
+        Expr::Mux {
+            condition,
+            then_expr,
+            else_expr,
+        } => {
+            expr_reads_ident(condition, ident)
+                || expr_reads_ident(then_expr, ident)
+                || expr_reads_ident(else_expr, ident)
+        }
+        Expr::Inside { expr, items } => {
+            expr_reads_ident(expr, ident)
+                || items.iter().any(|item| match item {
+                    InsideItem::Value(v) => expr_reads_ident(v, ident),
+                    InsideItem::Range { low, high } => {
+                        expr_reads_ident(low, ident) || expr_reads_ident(high, ident)
+                    }
+                })
+        }
+        Expr::Call { args, .. } => args
+            .iter()
+            .flatten()
+            .any(|arg| expr_reads_ident(arg, ident)),
+    }
+}
+
+fn expr_reads_object(expr: &Expr) -> bool {
+    match expr {
+        Expr::Call { callee, args, .. } => {
+            matches!(callee, Callee::Object(_)) || args.iter().flatten().any(expr_reads_object)
+        }
+        Expr::Select { expr, .. } | Expr::Resize { expr, .. } | Expr::Unary { expr, .. } => {
+            expr_reads_object(expr)
+        }
+        Expr::Concat(parts) | Expr::RepeatConcat { parts, .. } => {
+            parts.iter().any(expr_reads_object)
+        }
+        Expr::Binary { left, right, .. } => expr_reads_object(left) || expr_reads_object(right),
+        Expr::Mux {
+            condition,
+            then_expr,
+            else_expr,
+        } => {
+            expr_reads_object(condition)
+                || expr_reads_object(then_expr)
+                || expr_reads_object(else_expr)
+        }
+        Expr::Inside { expr, items } => {
+            expr_reads_object(expr)
+                || items.iter().any(|item| match item {
+                    InsideItem::Value(v) => expr_reads_object(v),
+                    InsideItem::Range { low, high } => {
+                        expr_reads_object(low) || expr_reads_object(high)
+                    }
+                })
+        }
+        Expr::Ident(_) | Expr::Literal(_) => false,
+    }
+}
+
 #[derive(Clone)]
 struct ConstFlowState {
-    /// Indices of own uninitialized `const` properties that may already have
-    /// been assigned along some control-flow path reaching this point.
-    assigned: HashSet<usize>,
+    /// Indices of own uninitialized `const` properties definitely assigned on
+    /// every path reaching this point.
+    must_assigned: HashSet<usize>,
+    /// Pure path predicates under which a property (not yet in `must_assigned`)
+    /// has already been definitely assigned.
+    assigned_under: HashMap<usize, Vec<PathPred>>,
+    /// Pure predicates known to hold along the current path.
+    active_preds: Vec<PathPred>,
     /// Synthetic saved-operand temporaries (`update%...`) known to hold `this`.
     this_temps: HashSet<String>,
     reachable: bool,
@@ -695,7 +890,9 @@ struct ConstFlowState {
 impl ConstFlowState {
     fn empty() -> Self {
         Self {
-            assigned: HashSet::default(),
+            must_assigned: HashSet::default(),
+            assigned_under: HashMap::default(),
+            active_preds: Vec::new(),
             this_temps: HashSet::default(),
             reachable: true,
         }
@@ -703,9 +900,69 @@ impl ConstFlowState {
 
     fn unreachable() -> Self {
         Self {
-            assigned: HashSet::default(),
+            must_assigned: HashSet::default(),
+            assigned_under: HashMap::default(),
+            active_preds: Vec::new(),
             this_temps: HashSet::default(),
             reachable: false,
+        }
+    }
+
+    fn assume(&mut self, pred: PathPred) {
+        if !self.active_preds.contains(&pred) {
+            self.active_preds.push(pred);
+        }
+    }
+
+    fn invalidate_ident(&mut self, ident: &str) {
+        self.active_preds
+            .retain(|pred| !pred.references_ident(ident));
+        for preds in self.assigned_under.values_mut() {
+            preds.retain(|pred| !pred.references_ident(ident));
+        }
+        self.assigned_under.retain(|_, preds| !preds.is_empty());
+    }
+
+    fn invalidate_object_state(&mut self) {
+        self.active_preds
+            .retain(|pred| !pred.references_object_state());
+        for preds in self.assigned_under.values_mut() {
+            preds.retain(|pred| !pred.references_object_state());
+        }
+        self.assigned_under.retain(|_, preds| !preds.is_empty());
+    }
+
+    fn invalidate_all_preds(&mut self) {
+        self.active_preds.clear();
+        self.assigned_under.clear();
+    }
+
+    fn is_definitely_assigned(&self, index: usize) -> bool {
+        if self.must_assigned.contains(&index) {
+            return true;
+        }
+        self.assigned_under
+            .get(&index)
+            .is_some_and(|preds| preds.iter().any(|pred| self.active_preds.contains(pred)))
+    }
+
+    fn record_assigned(&mut self, index: usize) {
+        self.must_assigned.insert(index);
+        self.assigned_under.remove(&index);
+    }
+
+    fn add_guarded(&mut self, index: usize, pred: PathPred) {
+        if self.must_assigned.contains(&index) {
+            return;
+        }
+        let preds = self.assigned_under.entry(index).or_default();
+        if preds.contains(&pred.negated()) {
+            self.must_assigned.insert(index);
+            self.assigned_under.remove(&index);
+            return;
+        }
+        if !preds.contains(&pred) {
+            preds.push(pred);
         }
     }
 
@@ -717,17 +974,81 @@ impl ConstFlowState {
             *self = other.clone();
             return;
         }
-        self.assigned.extend(other.assigned.iter().copied());
+        let prev_self_must = self.must_assigned.clone();
+        self.must_assigned
+            .retain(|index| other.must_assigned.contains(index));
+        self.active_preds
+            .retain(|pred| other.active_preds.contains(pred));
         self.this_temps
             .retain(|name| other.this_temps.contains(name));
+        let keys: HashSet<usize> = self
+            .assigned_under
+            .keys()
+            .chain(other.assigned_under.keys())
+            .copied()
+            .filter(|index| !self.must_assigned.contains(index))
+            .collect();
+        let mut merged_under = HashMap::default();
+        for index in keys {
+            let mut kept = Vec::new();
+            if prev_self_must.contains(&index) {
+                if let Some(other_preds) = other.assigned_under.get(&index) {
+                    kept.extend(other_preds.iter().cloned());
+                }
+            } else if other.must_assigned.contains(&index) {
+                if let Some(self_preds) = self.assigned_under.get(&index) {
+                    kept.extend(self_preds.iter().cloned());
+                }
+            } else if let (Some(self_preds), Some(other_preds)) = (
+                self.assigned_under.get(&index),
+                other.assigned_under.get(&index),
+            ) {
+                for pred in self_preds {
+                    if other_preds.contains(pred) && !kept.contains(pred) {
+                        kept.push(pred.clone());
+                    }
+                }
+            }
+            if !kept.is_empty() {
+                merged_under.insert(index, kept);
+            }
+        }
+        self.assigned_under = merged_under;
+    }
+
+    fn merge_conditional(then_state: &Self, else_state: &Self, pred: Option<&PathPred>) -> Self {
+        let mut merged = Self::unreachable();
+        merged.merge_from(then_state);
+        merged.merge_from(else_state);
+        if then_state.reachable
+            && else_state.reachable
+            && let Some(pred) = pred
+        {
+            if then_state.active_preds.contains(pred) {
+                for &index in &then_state.must_assigned {
+                    if !merged.must_assigned.contains(&index) {
+                        merged.add_guarded(index, pred.clone());
+                    }
+                }
+            }
+            let negated = pred.negated();
+            if else_state.active_preds.contains(&negated) {
+                for &index in &else_state.must_assigned {
+                    if !merged.must_assigned.contains(&index) {
+                        merged.add_guarded(index, negated.clone());
+                    }
+                }
+            }
+        }
+        merged
     }
 }
 
 #[derive(Default)]
 struct ConstExits {
-    breaks: Vec<HashSet<usize>>,
-    continues: Vec<HashSet<usize>>,
-    disables: HashMap<u64, Vec<HashSet<usize>>>,
+    breaks: Vec<ConstFlowState>,
+    continues: Vec<ConstFlowState>,
+    disables: HashMap<u64, Vec<ConstFlowState>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -954,13 +1275,14 @@ impl ConstChecker<'_> {
         receiver: Option<&Expr>,
         state: &mut ConstFlowState,
     ) -> Converted<()> {
-        if let Some(&(property, index)) = self.const_fields.get(field)
-            && (!self.is_this(receiver, state) || !state.assigned.insert(index))
-        {
-            return Err(AnalyzerError::ConstPropertyAssignment {
-                owner: property.owner.clone(),
-                name: property.name.clone(),
-            });
+        if let Some(&(property, index)) = self.const_fields.get(field) {
+            if !self.is_this(receiver, state) || state.is_definitely_assigned(index) {
+                return Err(AnalyzerError::ConstPropertyAssignment {
+                    owner: property.owner.clone(),
+                    name: property.name.clone(),
+                });
+            }
+            state.record_assigned(index);
         }
         Ok(())
     }
@@ -1001,11 +1323,7 @@ impl ConstChecker<'_> {
         }
         self.check_stmts(body, &mut iter, exits)?;
         for continued in std::mem::take(&mut exits.continues) {
-            iter.merge_from(&ConstFlowState {
-                assigned: continued,
-                this_temps: HashSet::default(),
-                reachable: true,
-            });
+            iter.merge_from(&continued);
         }
         if iter.reachable {
             self.check_stmts(step, &mut iter, exits)?;
@@ -1027,6 +1345,8 @@ impl ConstChecker<'_> {
         match stmt {
             Stmt::Assign { lhs, rhs, .. } => {
                 self.check_expr(rhs, state)?;
+                let target = lhs.name();
+                state.invalidate_ident(target);
                 if let LValue::Ident(name) = lhs {
                     if name.starts_with("update%")
                         && matches!(
@@ -1039,34 +1359,44 @@ impl ConstChecker<'_> {
                         state.this_temps.remove(name);
                     }
                 } else {
-                    state.this_temps.remove(lhs.name());
+                    state.this_temps.remove(target);
                 }
             }
             Stmt::AssignConcat { parts, rhs, .. } => {
                 self.check_expr(rhs, state)?;
                 for part in parts {
-                    state.this_temps.remove(part.name());
+                    let target = part.name();
+                    state.invalidate_ident(target);
+                    state.this_temps.remove(target);
                 }
             }
             Stmt::ProceduralAssign { lhs, rhs }
             | Stmt::Force { lhs, rhs, .. }
             | Stmt::ForceStore { lhs, rhs } => {
                 self.check_expr(rhs, state)?;
-                state.this_temps.remove(lhs.name());
+                let target = lhs.name();
+                state.invalidate_ident(target);
+                state.this_temps.remove(target);
             }
             Stmt::Deassign { lhs } | Stmt::Release { lhs, .. } => {
-                state.this_temps.remove(lhs.name());
+                let target = lhs.name();
+                state.invalidate_ident(target);
+                state.this_temps.remove(target);
             }
             Stmt::Local { name, init } => {
                 if let Some(expr) = init {
                     self.check_expr(expr, state)?;
                 }
+                state.invalidate_ident(name);
                 state.this_temps.remove(name);
             }
             Stmt::Eval(expr) => self.check_expr(expr, state)?,
             Stmt::Call {
                 args, arg_order, ..
-            } => self.check_call_args(args, arg_order, state)?,
+            } => {
+                self.check_call_args(args, arg_order, state)?;
+                state.invalidate_all_preds();
+            }
             Stmt::SystemTask { args, .. } => {
                 for arg in args {
                     if let SystemTaskArg::Expr(expr) = arg {
@@ -1082,23 +1412,19 @@ impl ConstChecker<'_> {
             }
             Stmt::Break => {
                 if state.reachable {
-                    exits.breaks.push(state.assigned.clone());
+                    exits.breaks.push(state.clone());
                 }
                 state.reachable = false;
             }
             Stmt::Continue => {
                 if state.reachable {
-                    exits.continues.push(state.assigned.clone());
+                    exits.continues.push(state.clone());
                 }
                 state.reachable = false;
             }
             Stmt::DisableBlock(id) => {
                 if state.reachable {
-                    exits
-                        .disables
-                        .entry(*id)
-                        .or_default()
-                        .push(state.assigned.clone());
+                    exits.disables.entry(*id).or_default().push(state.clone());
                 }
                 state.reachable = false;
             }
@@ -1106,12 +1432,8 @@ impl ConstChecker<'_> {
                 let outer = exits.disables.remove(id);
                 self.check_stmts(body, state, exits)?;
                 if let Some(escaped) = exits.disables.remove(id) {
-                    for assigned in escaped {
-                        state.merge_from(&ConstFlowState {
-                            assigned,
-                            this_temps: HashSet::default(),
-                            reachable: true,
-                        });
+                    for escaped_state in escaped {
+                        state.merge_from(&escaped_state);
                     }
                 }
                 if let Some(outer) = outer {
@@ -1138,14 +1460,22 @@ impl ConstChecker<'_> {
                         self.check_stmts(else_body, state, exits)?;
                     }
                     None => {
+                        let pred = PathPred::from_expr(condition);
                         let mut then_state = state.clone();
+                        if let Some(pred) = &pred {
+                            then_state.assume(pred.clone());
+                        }
                         self.check_stmts(then_body, &mut then_state, exits)?;
                         let mut else_state = state.clone();
+                        if let Some(pred) = &pred {
+                            else_state.assume(pred.negated());
+                        }
                         self.check_stmts(else_body, &mut else_state, exits)?;
-                        let mut merged = ConstFlowState::unreachable();
-                        merged.merge_from(&then_state);
-                        merged.merge_from(&else_state);
-                        *state = merged;
+                        *state = ConstFlowState::merge_conditional(
+                            &then_state,
+                            &else_state,
+                            pred.as_ref(),
+                        );
                     }
                 }
             }
@@ -1211,15 +1541,16 @@ impl ConstChecker<'_> {
                 let mut back =
                     self.check_loop_iteration(kind, condition.as_ref(), step, body, state, exits)?;
                 // A second iteration is reachable only when the loop can iterate
-                // more than once and the body can reach its back-edge; re-check
-                // with all assignments made in the first iteration so repeated
-                // assignments inside loops are rejected.
+                // more than once and the body definitely assigns a new `const`
+                // property along its back-edge.
                 if let LoopIterations::Multiple { .. } = iterations
                     && back.reachable
-                    && back.assigned != state.assigned
+                    && !back.must_assigned.is_subset(&state.must_assigned)
                 {
-                    let mut second_start = state.clone();
-                    second_start.merge_from(&back);
+                    let mut second_start = back.clone();
+                    second_start
+                        .must_assigned
+                        .extend(state.must_assigned.iter().copied());
                     back = self.check_loop_iteration(
                         kind,
                         condition.as_ref(),
@@ -1246,29 +1577,41 @@ impl ConstChecker<'_> {
                     }
                 }
                 for broke in std::mem::take(&mut exits.breaks) {
-                    after.merge_from(&ConstFlowState {
-                        assigned: broke,
-                        this_temps: HashSet::default(),
-                        reachable: true,
-                    });
+                    after.merge_from(&broke);
                 }
                 exits.breaks = outer_breaks;
                 exits.continues = outer_continues;
                 *state = after;
             }
             Stmt::Fork { branches, .. } => {
+                let base = state.clone();
+                let mut newly_assigned = HashSet::default();
+                let mut kept_temps = state.this_temps.clone();
                 for branch in branches {
-                    let mut branch_state = ConstFlowState {
-                        assigned: state.assigned.clone(),
-                        this_temps: state.this_temps.clone(),
-                        reachable: true,
-                    };
+                    let mut branch_state = base.clone();
+                    branch_state.reachable = true;
                     self.check_stmts(branch, &mut branch_state, exits)?;
-                    state.assigned.extend(branch_state.assigned);
-                    state
-                        .this_temps
-                        .retain(|name| branch_state.this_temps.contains(name));
+                    for &index in &branch_state.must_assigned {
+                        if !base.must_assigned.contains(&index) && !newly_assigned.insert(index) {
+                            let property = self
+                                .const_fields
+                                .values()
+                                .find(|&&(_, i)| i == index)
+                                .expect("const property index")
+                                .0;
+                            return Err(AnalyzerError::ConstPropertyAssignment {
+                                owner: property.owner.clone(),
+                                name: property.name.clone(),
+                            });
+                        }
+                    }
+                    kept_temps.retain(|name| branch_state.this_temps.contains(name));
                 }
+                state.invalidate_all_preds();
+                for index in newly_assigned {
+                    state.record_assigned(index);
+                }
+                state.this_temps = kept_temps;
             }
             Stmt::DelayedNonblocking {
                 control,
@@ -1331,9 +1674,25 @@ impl ConstChecker<'_> {
             Expr::Binary { left, op, right } => {
                 self.check_expr(left, state)?;
                 if matches!(op, BinaryOp::LogicAnd | BinaryOp::LogicOr) {
+                    let pred = PathPred::from_expr(left);
                     let mut right_state = state.clone();
+                    if let Some(pred) = &pred {
+                        right_state.assume(if *op == BinaryOp::LogicAnd {
+                            pred.clone()
+                        } else {
+                            pred.negated()
+                        });
+                    }
                     self.check_expr(right, &mut right_state)?;
-                    state.merge_from(&right_state);
+                    let skip_pred = pred.map(|p| {
+                        if *op == BinaryOp::LogicAnd {
+                            p
+                        } else {
+                            p.negated()
+                        }
+                    });
+                    *state =
+                        ConstFlowState::merge_conditional(&right_state, state, skip_pred.as_ref());
                 } else {
                     self.check_expr(right, state)?;
                 }
@@ -1344,14 +1703,18 @@ impl ConstChecker<'_> {
                 else_expr,
             } => {
                 self.check_expr(condition, state)?;
+                let pred = PathPred::from_expr(condition);
                 let mut then_state = state.clone();
+                if let Some(pred) = &pred {
+                    then_state.assume(pred.clone());
+                }
                 self.check_expr(then_expr, &mut then_state)?;
                 let mut else_state = state.clone();
+                if let Some(pred) = &pred {
+                    else_state.assume(pred.negated());
+                }
                 self.check_expr(else_expr, &mut else_state)?;
-                let mut merged = ConstFlowState::unreachable();
-                merged.merge_from(&then_state);
-                merged.merge_from(&else_state);
-                *state = merged;
+                *state = ConstFlowState::merge_conditional(&then_state, &else_state, pred.as_ref());
             }
             Expr::Inside { expr, items } => {
                 self.check_expr(expr, state)?;
@@ -1371,10 +1734,11 @@ impl ConstChecker<'_> {
                 arg_order,
             } => {
                 self.check_call_args(args, arg_order, state)?;
-                if let Callee::Object(op) = callee {
-                    match op.as_ref() {
+                match callee {
+                    Callee::Object(op) => match op.as_ref() {
                         system_functions::ObjectOp::Store(field) => {
                             self.record_write(field, args.first().and_then(Option::as_ref), state)?;
+                            state.invalidate_object_state();
                         }
                         system_functions::ObjectOp::Container { op, .. } if op.mutates() => {
                             if let Some(Some(Expr::Call {
@@ -1390,9 +1754,12 @@ impl ConstChecker<'_> {
                                     state,
                                 )?;
                             }
+                            state.invalidate_object_state();
                         }
                         _ => {}
-                    }
+                    },
+                    Callee::Subroutine(_) => state.invalidate_all_preds(),
+                    _ => {}
                 }
             }
         }
@@ -1834,7 +2201,7 @@ module Top;
     localparam int TWO = 2;
     class C;
         const int k;
-        function new(C other = null);
+        function new(bit flag = 0, bit flag2 = 0, C other = null);
             {body}
         endfunction
     endclass
@@ -1859,6 +2226,12 @@ endmodule
             "if (0) k = 1; k = 7;",
             "for (int i = 0; i < 1; i++) k = 7;",
             "for (int i = 0; i < 0; i++) k = 1; k = 7;",
+            "if (flag) k = 1; if (!flag) k = 2;",
+            "if (!flag) k = 1; if (flag) k = 2;",
+            "if (flag == 1'b1) k = 1; if (flag != 1'b1) k = 2;",
+            "if (flag) k = 1; if (flag2) k = 2;",
+            "if (flag) k = 1; flag = 0; if (flag) k = 2;",
+            "for (int i = 0; i < 2; i++) if (i == 0) k = 7;",
         ] {
             analyze_ctor(body).unwrap_or_else(|err| panic!("expected ok for `{body}`: {err}"));
         }
@@ -1875,6 +2248,10 @@ endmodule
             "for (int i = 0; i < 2; i++) k = 7;",
             "for (int i = 0; i < 1; i++) k = 7; k = 8;",
             "repeat (0) other.k = 7;",
+            "if (flag) k = 1; if (flag) k = 2;",
+            "if (flag) k = 1; if (!flag) k = 2; k = 3;",
+            "if (flag) k = 1; else k = 2; k = 3;",
+            "k = 1; if (flag) k = 2;",
         ] {
             assert!(
                 matches!(
