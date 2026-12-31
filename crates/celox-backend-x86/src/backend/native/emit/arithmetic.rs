@@ -287,6 +287,25 @@ pub(super) fn emit_setcc(
     }
 }
 
+pub(super) fn emit_inverse_setcc(
+    asm: &mut EmitAssembler,
+    d8: AsmRegister8,
+    kind: CmpKind,
+) -> Result<(), IcedError> {
+    match kind {
+        CmpKind::Eq => asm.setne(d8),
+        CmpKind::Ne => asm.sete(d8),
+        CmpKind::LtU => asm.setae(d8),
+        CmpKind::LtS => asm.setge(d8),
+        CmpKind::LeU => asm.seta(d8),
+        CmpKind::LeS => asm.setg(d8),
+        CmpKind::GtU => asm.setbe(d8),
+        CmpKind::GtS => asm.setle(d8),
+        CmpKind::GeU => asm.setb(d8),
+        CmpKind::GeS => asm.setl(d8),
+    }
+}
+
 /// Shift operation kind.
 pub(super) enum ShiftOp {
     Shr,

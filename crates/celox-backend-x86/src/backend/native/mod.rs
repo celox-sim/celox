@@ -18,6 +18,8 @@ pub mod mir;
 pub mod mir_legalize;
 pub mod mir_opt;
 pub mod mir_verify;
+#[cfg(any(target_arch = "x86_64", feature = "cross-codegen"))]
+pub mod pgo;
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
 pub mod regalloc;
 #[cfg(target_arch = "x86_64")]

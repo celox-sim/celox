@@ -220,6 +220,7 @@ pub fn emit_dual_path_image(
     let mut native = EmitResult {
         code,
         text_size: slow_start + slow_emitted.native.text_size,
+        hot_text_size: fast_emitted.native.text_size,
         frame_size,
         required_state_size: native_required_state_size,
         block_offsets,

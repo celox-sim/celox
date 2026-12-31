@@ -2,6 +2,7 @@
 
 /// Machine encoding selected for register-register shifts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) enum VariableShiftEncoding {
     /// BMI2 three-operand shifts accept the count in any general-purpose register.
     Bmi2,
@@ -11,12 +12,13 @@ pub(crate) enum VariableShiftEncoding {
 
 /// State/arena base selected for one native function.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) enum StateBaseStrategy {
     /// Reserve RBP and use ordinary base+displacement addressing (no REX.B).
     Rbp,
     /// Borrow the FS base while generated code is running.
     #[cfg_attr(
-        not(test),
+        not(any(test, feature = "serde")),
         expect(
             dead_code,
             reason = "retained for image compatibility and emitter tests"
@@ -25,7 +27,7 @@ pub(crate) enum StateBaseStrategy {
     Fs,
     /// Borrow the GS base while generated code is running.
     #[cfg_attr(
-        not(test),
+        not(any(test, feature = "serde")),
         expect(
             dead_code,
             reason = "retained for emitter tests and image compatibility"
@@ -41,7 +43,11 @@ pub(crate) enum StateBaseStrategy {
     /// Zen 5 memory-disambiguation redirects on dense flag bytes and 3-operand
     /// indexed AGUs.
     #[cfg_attr(
-        not(any(all(target_os = "linux", target_arch = "x86_64"), test)),
+        not(any(
+            all(target_os = "linux", target_arch = "x86_64"),
+            test,
+            feature = "serde"
+        )),
         expect(
             dead_code,
             reason = "constructed by Linux x86-64 target detection and emitter tests"
@@ -69,6 +75,7 @@ impl StateBaseStrategy {
 /// miscompile, while constraining BMI2 shifts to RCX creates unnecessary Perm
 /// boundaries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct X86Features {
     bmi1: bool,
     bmi2: bool,

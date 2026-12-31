@@ -7,12 +7,14 @@ use super::mir::{BlockId, MFunction, MInst, VReg};
 use super::regalloc::assignment::{AssignmentMap, EdgeLocation, PhysReg, clobbers};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ParallelCopyDestination {
     Register(PhysReg),
     Stack(i32),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ParallelCopySource {
     Register(PhysReg),
     Stack(i32),
@@ -20,6 +22,7 @@ pub enum ParallelCopySource {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct ParallelCopy {
     pub phi_destination: VReg,
     pub source_value: VReg,
@@ -35,6 +38,7 @@ pub(crate) struct ParallelCopy {
 /// register `xchg` is multiple uops, so K-1 exchanges are not competitive
 /// with K+1 ordinary moves once K is at least three.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ParallelCopyOperation {
     Move {
         destination: ParallelCopyDestination,
@@ -51,6 +55,7 @@ pub enum ParallelCopyOperation {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct ParallelCopyWork {
     pub effective_copies: usize,
     pub direct_moves: usize,
@@ -62,6 +67,7 @@ pub(crate) struct ParallelCopyWork {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct EdgeCopyPlan {
     pub predecessor: BlockId,
     pub successor: BlockId,
@@ -74,11 +80,37 @@ impl EdgeCopyPlan {
     pub(crate) fn has_effective_copies(&self) -> bool {
         self.work.effective_copies != 0
     }
+
+    #[cfg(test)]
+    pub(crate) fn from_rows_for_test(rows: Vec<ParallelCopy>) -> Self {
+        Self {
+            predecessor: BlockId(0),
+            successor: BlockId(0),
+            rows,
+            operations: Vec::new(),
+            work: ParallelCopyWork::default(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SsaDestructionPlan {
     edges: BTreeMap<(BlockId, BlockId), EdgeCopyPlan>,
+}
+
+#[cfg(test)]
+impl SsaDestructionPlan {
+    pub(crate) fn insert_edge_for_test(
+        &mut self,
+        predecessor: BlockId,
+        successor: BlockId,
+        mut plan: EdgeCopyPlan,
+    ) {
+        plan.predecessor = predecessor;
+        plan.successor = successor;
+        self.edges.insert((predecessor, successor), plan);
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
