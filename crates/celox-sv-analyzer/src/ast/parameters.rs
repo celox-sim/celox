@@ -697,7 +697,7 @@ pub(super) fn const_expr_from_i128(value: i128) -> ConstExpr {
 }
 
 pub(super) struct SpecifyBlockPaths<'a> {
-    pub pulse_limits: Vec<(String, u64)>,
+    pub pulse_limits: Vec<(String, continuous_delays::PulseLimits)>,
     pub paths: Vec<(
         &'a celox_sv_syntax::ModulePath,
         continuous_delays::PathDelay,
@@ -719,6 +719,12 @@ pub(super) fn specify_block_paths<'a>(
     let native = tree.declarations();
     let mut specparam_ends = HashMap::default();
     let mut pulse_limits = Vec::new();
+    let mut error_limits = HashMap::default();
+    for item in &block.pulse_controls {
+        if let celox_sv_syntax::PulseControl::ErrorLimit { parameter, value } = item {
+            error_limits.insert(*parameter, *value);
+        }
+    }
     for id in declarations {
         for p in &native.parameter_declaration(*id).parameters {
             if specparam_ends
@@ -837,28 +843,43 @@ pub(super) fn specify_block_paths<'a>(
         for parameter in &declaration.parameters {
             let name = parameter.name.value();
             let default = ownership::default(parameter).expect("a parsed specparam initializer");
-            validate_names(
-                &mut scoped,
-                native.expression(default).tokens,
-                &unavailable,
-                "referenced before its declaration",
-            )?;
-            skipped::validate_default_arguments(
-                parameter,
-                tree,
-                dimensions,
-                variables.get_or_insert_with(|| validation::element_variables(tree)),
-            )?;
+            let error = error_limits.get(&parameter.id).copied();
             available.const_env = env.constants.clone().into();
-            validate_timing_value(default, &scoped, session, &available, &HashSet::default())?;
+            for value in std::iter::once(default).chain(error) {
+                validate_names(
+                    &mut scoped,
+                    native.expression(value).tokens,
+                    &unavailable,
+                    "referenced before its declaration",
+                )?;
+                skipped::validate_initializer_arguments(
+                    parameter,
+                    value,
+                    tree,
+                    dimensions,
+                    variables.get_or_insert_with(|| validation::element_variables(tree)),
+                )?;
+                validate_timing_value(value, &scoped, session, &available, &HashSet::default())?;
+            }
             if name.starts_with("PATHPULSE$") {
-                let limit =
-                    timescales::constant_delay(default, &scoped, session, &available, || {
+                let mut limit = |value| {
+                    timescales::constant_delay(value, &scoped, session, &available, || {
                         AnalyzerError::Parse(
                             "PATHPULSE$ requires a nonnegative constant limit".into(),
                         )
-                    })?;
-                pulse_limits.push((name.to_owned(), limit));
+                    })
+                };
+                let reject = limit(default)?;
+                let error = error.map(limit).transpose()?.unwrap_or(reject);
+                if error < reject {
+                    return Err(AnalyzerError::Parse(
+                        "PATHPULSE$ error limit must be at least the reject limit".into(),
+                    ));
+                }
+                pulse_limits.push((
+                    name.to_owned(),
+                    continuous_delays::PulseLimits { reject, error },
+                ));
             }
             parameters_from_native_with_environment(
                 &[parameter],

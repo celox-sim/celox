@@ -558,3 +558,40 @@ endmodule
   (run_until 20) (assert_eq y 0)
   (run_until 22) (assert_eq y 1)
   (run_until 25) (assert_eq y 0))
+
+; 30.7, 30.7.4.1. Width 1 disappears, width 2 gives X and width 6
+; passes intact. On-detect starts the X at the trailing input edge.
+(case module_path_pulse_styles
+  (source "pulse_styles.sv" #"
+module Cell(input wire a, output wire ev, det, plain);
+  assign ev = a;
+  assign det = a;
+  assign plain = a;
+  specify
+    pulsestyle_onevent ev;
+    pulsestyle_ondetect det;
+    specparam PATHPULSE$ = (2,6);
+    (a *> ev, det, plain) = 6;
+  endspecify
+endmodule
+module Top(output bit ok);
+  bit a;
+  wire ev, det, plain;
+  Cell dut(a, ev, det, plain);
+  initial begin
+    #10 a = 1;
+    #1 a = 0;
+    #6 ok = ({ev, det, plain} === 3'b000);
+    #3 a = 1;
+    #2 a = 0;
+    #1 ok &= ({ev, det, plain} === 3'b0x0);
+    #4 ok &= ({ev, det, plain} === 3'bxxx);
+    #2 ok &= ({ev, det, plain} === 3'b000);
+    #6 a = 1;
+    #6 a = 0;
+    #1 ok &= ({ev, det, plain} === 3'b111);
+    #6 ok &= ({ev, det, plain} === 3'b000);
+  end
+endmodule
+"#)
+  (four_state) (top Top) (run_until 49) (assert_eq ok 1))

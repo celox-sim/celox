@@ -168,6 +168,7 @@ fn specparam_result(tool: &str, name: &str) -> Option<(&'static str, &'static st
             | "conditional_module_path_unknown_guard"
             | "module_path_cancelled_leading_edge"
             | "module_path_four_state"
+            | "module_path_pulse_styles"
             | "module_path_transition_tables",
         ) => ("mismatch", "execute", "assert_eq ok: expected 0x1, got 0x0"),
         ("icarus", "module_path_inertial" | "module_path_pulse_limit" | "scalar_module_paths") => {
@@ -197,6 +198,7 @@ fn specparam_result(tool: &str, name: &str) -> Option<(&'static str, &'static st
             "xezim",
             "conditional_module_path_selection"
             | "module_path_cancelled_leading_edge"
+            | "module_path_pulse_styles"
             | "module_path_transition_tables",
         ) => ("mismatch", "execute", "assert_eq ok: expected 0x1, got 0x0"),
         ("xezim", "reject_internal_module_path_source" | "reject_module_path_delay_count") => (

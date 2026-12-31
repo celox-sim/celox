@@ -44,6 +44,8 @@ pub(super) fn collect(
     let native = tree.declarations();
     let mut groups = Vec::new();
     let mut pulse_limits = HashMap::default();
+    let mut styles = HashMap::default();
+    let mut first_use = HashMap::default();
     let mut outputs: BTreeMap<&str, BTreeSet<(Terminal, usize)>> = BTreeMap::new();
     let mut guard_signals = None;
     let mut sdf_scale = None;
@@ -52,6 +54,7 @@ pub(super) fn collect(
         let block = match &native.body_item(id).kind {
             celox_sv_syntax::BodyItemKind::Specify(block)
                 if !block.paths.is_empty()
+                    || !block.pulse_controls.is_empty()
                     || block.declarations.iter().any(|id| {
                         native
                             .parameter_declaration(*id)
@@ -69,6 +72,27 @@ pub(super) fn collect(
             _ => continue,
         };
         let block_paths = parameters::specify_block_paths(block, tree, session, dimensions)?;
+        for control in &block.pulse_controls {
+            if let celox_sv_syntax::PulseControl::Style {
+                on_detect,
+                outputs,
+                tokens,
+            } = control
+            {
+                for output in outputs {
+                    let name = output.name.value();
+                    terminal::port(name, false, ports)?;
+                    if output.select.is_some() {
+                        return Err(unsupported("pulse style on a selected module path output"));
+                    }
+                    if styles.insert(name, (*on_detect, tokens.start)).is_some() {
+                        return Err(unsupported(
+                            "multiple pulse style declarations for a module path output",
+                        ));
+                    }
+                }
+            }
+        }
         for (name, limit) in block_paths.pulse_limits {
             let terminals = &name["PATHPULSE$".len()..];
             if !terminals.is_empty() {
@@ -88,6 +112,11 @@ pub(super) fn collect(
             }
         }
         for (path, ticks) in block_paths.paths {
+            let at = native.expression(path.delays[0]).tokens.start;
+            for dst in &path.destinations {
+                let first = first_use.entry(dst.name.value()).or_insert(at);
+                *first = (*first).min(at);
+            }
             if session.annotates_paths && sdf_scale.is_none() {
                 let at = path.delays[0];
                 let tick_fs = 10u64.pow((15 + timescales::tick_exponent(at, tree)?) as u32);
@@ -161,6 +190,15 @@ pub(super) fn collect(
     }
     let mut by_driver = HashMap::default();
     for (destination, incoming) in outputs {
+        let mut on_detect = false;
+        if let Some(&(detect, at)) = styles.get(destination) {
+            if first_use.get(destination).is_some_and(|&first| at > first) {
+                return Err(AnalyzerError::Parse(format!(
+                    "pulse style for `{destination}` must precede its module path declaration"
+                )));
+            }
+            on_detect = detect;
+        }
         // 30.7.1: the first pair in source order (not the sorted set)
         // selects one override for the entire multiple path declaration.
         let pulse_limit = if pulse_limits.is_empty() {
@@ -295,7 +333,7 @@ pub(super) fn collect(
                 .map(|bit| {
                     let mut path = per_bit(bit, &incoming, &groups, port, sdf_scale, covered)?;
                     if let (Some(limit), Some(path)) = (pulse_limit, &mut path) {
-                        path.set_pulse_limit(limit)?;
+                        path.set_pulse_limit(limit, on_detect)?;
                     }
                     Ok(path)
                 })
