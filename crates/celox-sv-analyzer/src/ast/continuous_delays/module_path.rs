@@ -49,11 +49,19 @@ impl PathDelay {
     }
 }
 
+/// Specify-block pulse thresholds after conversion to simulation ticks.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::ast) struct PulseLimits {
+    pub reject: u64,
+    pub error: u64,
+}
+
 /// Active delays compete for each transition. The ifnone delay applies only
 /// if every condition is false, even if it would be the shorter delay.
 #[derive(Default)]
 pub(in crate::ast) struct PathChoices {
-    pub(in crate::ast) pulse_limit: Option<u64>,
+    pub(in crate::ast) pulse_limit: Option<PulseLimits>,
+    pub(in crate::ast) on_detect: bool,
     pub(in crate::ast) edge: Option<TimingEdge>,
     pub(in crate::ast) unconditional: Option<PathDelay>,
     pub(in crate::ast) ifnone: Option<PathDelay>,
@@ -164,7 +172,11 @@ pub(in crate::ast) struct IndividualPaths {
 }
 
 impl Paths {
-    pub(in crate::ast) fn set_pulse_limit(&mut self, limit: u64) -> Converted<()> {
+    pub(in crate::ast) fn set_pulse_limit(
+        &mut self,
+        limit: PulseLimits,
+        on_detect: bool,
+    ) -> Converted<()> {
         let Self::Shared(path) = self else {
             return Err(unsupported(
                 "PATHPULSE$ with individually selected module paths",
@@ -173,11 +185,17 @@ impl Paths {
         let Some(delay) = path.uniform() else {
             return Err(unsupported("PATHPULSE$ with nonuniform module path delays"));
         };
-        if limit > delay {
+        if limit.error > delay {
             return Err(unsupported(
                 "PATHPULSE$ limit longer than the module path delay",
             ));
         }
+        if on_detect && limit.error != limit.reject && limit.error < delay {
+            return Err(unsupported(
+                "pulsestyle_ondetect with a shorter error limit than the path delay",
+            ));
+        }
+        path.on_detect = on_detect;
         path.pulse_limit = Some(limit);
         Ok(())
     }

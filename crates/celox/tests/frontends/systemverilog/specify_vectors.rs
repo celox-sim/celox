@@ -44,6 +44,47 @@ sv_backends! {
         }
     }
 
+    fn pulse_error_and_recovery_survive_restore(sim) {
+        @setup {
+            let source = r#"
+                `timescale 1ns/1ns
+                module Cell(input wire a, output wire q);
+                    assign q = a;
+                    specify
+                        specparam ERROR = 4, PATHPULSE$ = (1), PATHPULSE$a$q = (2, ERROR);
+                        (a => q) = 8;
+                    endspecify
+                endmodule
+                module Top(output wire [1:0] observed);
+                    bit a;
+                    wire q;
+                    Cell dut(a, q);
+                    assign observed = (q === 1'bx) ? 2 : (q === 1'bz) ? 3 : q;
+                    initial begin
+                        #10 a = 1;
+                        #2 a = 0;
+                        #5 a = 1;
+                        #4 a = 0;
+                    end
+                endmodule"#;
+        }
+        @build Simulation::from_sv_sources(vec![(source, Path::new("restore.sv"))], "Top").four_state(true);
+        let observed = sim.signal("observed");
+        // At 13 the X and the return to 0 are both pending. At 15
+        // the X has entered the propagation delay (30.7, 30.7.4.1).
+        for checkpoint in [13, 15] {
+            sim.run_until(checkpoint).unwrap();
+            let saved = sim.checkpoint().unwrap();
+            sim.run_until(30).unwrap();
+            sim.restore(&saved).unwrap();
+            for (time, value) in [(17, 0u8), (18, 2), (19, 2), (20, 0), (25, 1), (29, 0)] {
+                sim.run_until(time).unwrap();
+                assert_eq!(sim.get(observed), value.into(), "from {checkpoint} at {time}");
+            }
+            sim.restore(&saved).unwrap();
+        }
+    }
+
     fn zero_pulse_limit_preserves_in_flight_transitions_across_restore(sim) {
         @setup {
             let source = r#"

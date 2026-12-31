@@ -870,6 +870,24 @@ pub enum ModulePathCondition {
     IfNone,
 }
 
+/// Local control of module path pulse filtering (30.7).
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum PulseControl {
+    /// The optional second value of a PATHPULSE$ parameter. The parameter's
+    /// initializer supplies the reject limit and, by default, the error limit.
+    ErrorLimit {
+        parameter: ParameterId,
+        value: ExprId,
+    },
+    /// On-event (false) or on-detect (true) propagation of a filtered pulse.
+    Style {
+        on_detect: bool,
+        outputs: Vec<ModulePathTerminal>,
+        tokens: TokenRange,
+    },
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SpecifyBlock {
     /// The first timing item whose simulation semantics await elaborator
@@ -877,6 +895,8 @@ pub struct SpecifyBlock {
     pub unsupported: Option<String>,
     pub declarations: Vec<ParameterDeclarationId>,
     pub paths: Vec<ModulePath>,
+    /// Pulse controls in source order, including path-specific error limits.
+    pub pulse_controls: Vec<PulseControl>,
     /// Timing windows in source order. A combined check contributes
     /// two adjacent entries with the same source range, in limit order
     /// (setup then hold or recovery then removal). See [`SetupCheck::name`].

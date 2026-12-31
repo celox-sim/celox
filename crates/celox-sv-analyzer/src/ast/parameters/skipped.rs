@@ -1358,9 +1358,20 @@ pub(super) fn validate_default_arguments(
     dimensions: &PackedDimensions,
     variables: &HashMap<String, bool>,
 ) -> Converted<()> {
-    if let Some(root) = super::ownership::default(parameter)
-        && let Some((construct, name)) = default_argument_read(root, tree, dimensions, variables)
-    {
+    if let Some(root) = super::ownership::default(parameter) {
+        validate_initializer_arguments(parameter, root, tree, dimensions, variables)?;
+    }
+    Ok(())
+}
+
+pub(super) fn validate_initializer_arguments(
+    parameter: &celox_sv_syntax::Parameter,
+    root: ExprId,
+    tree: &AnalysisContext<'_>,
+    dimensions: &PackedDimensions,
+    variables: &HashMap<String, bool>,
+) -> Converted<()> {
+    if let Some((construct, name)) = default_argument_read(root, tree, dimensions, variables) {
         return Err(AnalyzerError::NonConstantExpression {
             construct: format!(
                 "{construct}, which the value of parameter `{}` calls,",

@@ -626,7 +626,7 @@ mod tests {
     #[test]
     fn specify_timing_items_retain_their_unsupported_diagnostic() {
         for timing in [
-            "pulsestyle_onevent y;",
+            "showcancelled y;",
             "$setuphold(posedge clk, a, D, D,,a);",
             "$recrem(posedge clk, a, D, D,,,,clk);",
             "$skew(posedge clk, a, D);",
@@ -738,6 +738,28 @@ mod tests {
         };
         for limit in ["-1", "a", "1'bx"] {
             analyze(&format!("specparam PATHPULSE$=({limit}); (a=>y)=5;"));
+            analyze(&format!("specparam PATHPULSE$=(0,{limit}); (a=>y)=5;"));
+        }
+        for (items, expected) in [
+            ("specparam PATHPULSE$=(2,1); (a=>y)=5;", "error limit"),
+            (
+                "specparam PATHPULSE$=(1,E), E=3; (a=>y)=5;",
+                "referenced before its declaration",
+            ),
+            ("(a=>y)=5; pulsestyle_onevent y;", "must precede"),
+            (
+                "pulsestyle_ondetect y; specparam PATHPULSE$=(1,4); (a=>y)=5;",
+                "pulsestyle_ondetect",
+            ),
+        ] {
+            let err = analyze(items);
+            assert!(err.to_string().contains(expected), "{items}: {err}");
+        }
+        for name in ["a", "missing"] {
+            assert!(matches!(
+                analyze(&format!("pulsestyle_onevent {name}; (a=>y)=5;")),
+                AnalyzerError::InvalidModulePathTerminal { .. }
+            ));
         }
         for name in ["PATHPULSE$a$missing", "PATHPULSE$y$a", "PATHPULSE$a$b"] {
             assert!(matches!(
@@ -746,7 +768,7 @@ mod tests {
             ));
         }
         for items in [
-            "specparam PATHPULSE$=(1,2); (a=>y)=5;",
+            "specparam PATHPULSE$=(1,6); (a=>y)=5;",
             "specparam PATHPULSE$=(1); (a=>y)=(5,6);",
             "specparam PATHPULSE$=(6); (a=>y)=5;",
             "specparam PATHPULSE$a$y=(1); (a=>y)=5; (b=>y)=5;",

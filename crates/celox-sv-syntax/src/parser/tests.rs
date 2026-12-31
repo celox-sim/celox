@@ -51,6 +51,44 @@ endmodule
 }
 
 #[test]
+fn specify_block_keeps_error_limits_with_their_own_parameters() {
+    let syntax = parse(
+        "module M; specify
+            pulsestyle_onevent q, r;
+            specparam PATHPULSE$=(2), PATHPULSE$a$q=(0,3), PATHPULSE$a$r=(1,4);
+        endspecify endmodule",
+    );
+    let BodyItemKind::Specify(block) = &syntax.body_item(syntax.units[0].items[0]).kind else {
+        panic!("expected a specify block");
+    };
+    let fields = &syntax
+        .parameter_declaration(block.declarations[0])
+        .parameters;
+    let [
+        PulseControl::Style {
+            on_detect: false,
+            outputs,
+            ..
+        },
+        PulseControl::ErrorLimit {
+            parameter: q,
+            value: q_error,
+        },
+        PulseControl::ErrorLimit {
+            parameter: r,
+            value: r_error,
+        },
+    ] = block.pulse_controls.as_slice()
+    else {
+        panic!("expected a style and two independent error limits")
+    };
+    assert_eq!(outputs.len(), 2);
+    assert_eq!(fields[1].id, *q);
+    assert_eq!(fields[2].id, *r);
+    assert_ne!(q_error, r_error);
+}
+
+#[test]
 fn specify_block_preserves_directives_between_items() {
     let syntax = parse(
         r#"module M; specify
