@@ -388,6 +388,63 @@ fn demanded_bits_preserve_generated_word_and_field_extractions() {
 }
 
 #[test]
+fn demanded_bits_keep_the_condition_of_a_flag_publication() {
+    use crate::native::{emit, jit_mem::JitCode, mir_legalize, regalloc};
+
+    for fused in [false, true] {
+        let mut regs = VRegAllocator::new();
+        let input = regs.alloc();
+        let masked = regs.alloc();
+        let scratch = regs.alloc();
+        let mut function = MFunction::new(regs, vec![SpillDesc::transient(); 3]);
+        let mut block = MBlock::new(BlockId(0));
+        block.push(MInst::Load {
+            dst: input,
+            base: BaseReg::SimState,
+            offset: 0,
+            size: OpSize::S64,
+        });
+        block.push(MInst::AndImm {
+            dst: masked,
+            src: input,
+            imm: 1,
+        });
+        block.push(MInst::BranchlessFlagPublish {
+            cond: (!fused).then_some(masked),
+            predicate: fused.then_some(BranchPredicate::TestImm {
+                lhs: masked,
+                imm: 3,
+                non_zero: true,
+            }),
+            invert: false,
+            scratch,
+            targets: Box::new([(8, OpSize::S8)]),
+        });
+        block.push(MInst::Return);
+        function.blocks.push(block);
+        function.verify();
+        mir_legalize::legalize(&mut function);
+        fold_demanded(&mut function);
+        function.verify();
+        let allocation = regalloc::run_regalloc(&mut function).unwrap();
+        let emitted = emit::emit(
+            &function,
+            &allocation.assignment,
+            allocation.spill_frame_size,
+        )
+        .unwrap();
+        let code = JitCode::new(&emitted.code).unwrap();
+        for value in [2, 3, 0, 1] {
+            let mut state = [0u8; 64];
+            state[0] = value;
+            state[8] = 0x80;
+            assert_eq!(unsafe { code.call(&mut state) }, 0);
+            assert_eq!(state[8], 0x80 | (value & 1), "fused={fused} input={value}");
+        }
+    }
+}
+
+#[test]
 fn demanded_bits_remove_unused_packed_fields() {
     let mut vregs = VRegAllocator::new();
     for _ in 0..6 {

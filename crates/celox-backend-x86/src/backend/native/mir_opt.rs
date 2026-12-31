@@ -25,6 +25,7 @@ mod circular_scan;
 mod constants;
 mod counted_loop;
 mod dead_code;
+pub(super) use dead_code::removable_definition;
 mod exclusive_loop;
 mod gvn;
 mod gvn_liveness;
