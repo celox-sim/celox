@@ -573,6 +573,9 @@ fn masked_selects_preserve_condition_truth_and_truncated_masks() {
                             .any(|inst| matches!(inst, MInst::Select { .. })),
                         expected_fold
                     );
+                    if expected_fold && word32 {
+                        check_exhaustion(&original, 1, plan_masked_selects);
+                    }
                     let (before, before_size) = compile(original);
                     let (after, after_size) = compile(optimized);
                     let values = [0u64, 1, 2, 3, 1 << 31, 1 << 32, 1 << 63, u64::MAX];
@@ -811,6 +814,9 @@ fn inverted_conjunctions_preserve_boolean_and_wide_truth_values() {
                         .any(|inst| matches!(inst, MInst::BitNot { .. })),
                     bounded && !shared && bmi1
                 );
+                if bounded && !shared && bmi1 {
+                    check_exhaustion(&original, 1, plan_inverted_conjunctions);
+                }
                 let (before, before_size) = compile(original);
                 let (after, after_size) = compile(optimized);
                 for a in [0u64, 1, 2, 3, 1 << 32, 1 << 63, u64::MAX] {
@@ -1168,5 +1174,65 @@ fn pair_bitnot_with_and_sinks_single_use_not_past_intervening_load() {
         assert_eq!(unsafe { before.call(&mut left) }, 0);
         assert_eq!(unsafe { after.call(&mut right) }, 0);
         assert_eq!(&left[8..32], &right[8..32]);
+    }
+}
+
+#[test]
+fn zero_conjunctions_discard_all_helpers_on_exhaustion() {
+    let mut original = conjunction(false);
+    // Force a rematerialized constant, in addition to a masked value,
+    // two ORs, and a comparison with a remaining non-comparison operand.
+    let mask = 0x8000_0000_0000_0001;
+    let code = &mut original.blocks[0].insts;
+    let MInst::CmpImm { lhs, .. } = &mut code[4] else {
+        unreachable!();
+    };
+    *lhs = VReg(11);
+    code.splice(
+        4..4,
+        [
+            MInst::LoadImm {
+                dst: VReg(10),
+                value: mask,
+            },
+            MInst::And {
+                dst: VReg(11),
+                lhs: VReg(0),
+                rhs: VReg(10),
+            },
+        ],
+    );
+    original.spill_descs[10] = SpillDesc::remat(mask);
+    original.verify_result().unwrap();
+
+    let mut folded = original.clone();
+    fold_zero_conjunctions(&mut folded);
+    folded.verify_result().unwrap();
+    assert_eq!(folded.vregs.count(), original.vregs.count() + 5);
+    assert!(matches!(folded.spill_descs[13].kind, SpillKind::Remat { value } if value == mask));
+
+    check_exhaustion(&original, 5, plan_zero_conjunctions);
+}
+
+fn check_exhaustion(
+    original: &MFunction,
+    needed: u32,
+    plan: fn(&MFunction, &mut Rewrites, &mut Helpers) -> Result<(), VRegAllocError>,
+) {
+    for free in 0..needed {
+        let mut f = original.clone();
+        Rewrites::stage(&mut f, |func, edits, helpers| {
+            // Limit only the provisional allocator. Analysis tables still
+            // use the actual inputs, so this needs no billion-entry vectors.
+            helpers.vregs.set_next_for_test(u32::MAX - free);
+            let result = plan(func, edits, helpers);
+            assert_eq!(helpers.descs.len(), free as usize);
+            assert_eq!(result, Err(VRegAllocError));
+            result
+        });
+        f.verify_result().unwrap();
+        assert_eq!(f.vregs.count(), original.vregs.count());
+        assert_eq!(f.spill_descs.len(), original.spill_descs.len());
+        assert_eq!(f.to_string(), original.to_string());
     }
 }
