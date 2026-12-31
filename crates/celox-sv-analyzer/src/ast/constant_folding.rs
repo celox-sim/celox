@@ -46,9 +46,18 @@ pub(super) fn inside_range(
         op,
         right: Box::new(right),
     };
+    let in_selector_context = |bound: ConstExpr| ConstExpr::Mux {
+        condition: Box::new(ConstExpr::Literal("1'b0".into())),
+        then_expr: Box::new(selector.clone()),
+        else_expr: Box::new(bound),
+    };
     match (low, high) {
         (Some(low), Some(high)) => binary(
-            binary(low.clone(), BinaryOp::Le, high.clone()),
+            binary(
+                in_selector_context(low.clone()),
+                BinaryOp::Le,
+                in_selector_context(high.clone()),
+            ),
             BinaryOp::LogicAnd,
             binary(
                 binary(selector.clone(), BinaryOp::Ge, low),

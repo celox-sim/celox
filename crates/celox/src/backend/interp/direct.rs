@@ -1662,19 +1662,22 @@ impl InterpBackend {
                 ) && slots.program.is_none();
                 // A Regular process whose very first action is an immediate wait
                 // on signals outside `comb_writes` (e.g. `initial begin @(posedge clk); ... end`)
+                // or a constant positive delay (e.g. `always #5 clk = ~clk;`)
                 // neither reads nor writes state before suspending and cannot
                 // miss a time-zero `always_comb`/`always_latch` transition.
-                let immediate_external_wait = slots.kind == celox_design::ProcessKind::Regular
-                    && matches!(
-                        kernel.process.actions.first(),
-                        Some(Action::Wait(site))
-                            if kernel.process.waits.get(*site).is_some_and(|terms| {
+                let defers_before_state_access = slots.kind == celox_design::ProcessKind::Regular
+                    && match kernel.process.actions.first() {
+                        Some(Action::Wait(site)) => {
+                            kernel.process.waits.get(*site).is_some_and(|terms| {
                                 terms
                                     .iter()
                                     .all(|&(i, _)| !schema.comb_writes.contains(&addr(i)))
                             })
-                    );
-                starts_at_time_zero && !immediate_external_wait
+                        }
+                        Some(Action::Delay(amount)) => *amount > 0,
+                        _ => false,
+                    };
+                starts_at_time_zero && !defers_before_state_access
             })
             .map(|(kernel, _)| kernel.status)
             .collect();

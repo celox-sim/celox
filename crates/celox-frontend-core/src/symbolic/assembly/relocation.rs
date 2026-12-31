@@ -3,7 +3,8 @@
 mod sampled;
 
 use super::*;
-use crate::symbolic::artifact::EdgeEvaluation;
+use crate::symbolic::artifact::{EdgeEvaluation, SymbolicProcess};
+use celox_sir::{BlockId, RegisterId};
 use celox_slt::next_state::{NextStateForm, Publication, lower_transition};
 
 pub(super) type EventEvaluations =
@@ -245,11 +246,14 @@ pub(super) fn relocate_units(
                 // Only automatically started procedures participate in the
                 // time-zero barrier (IEEE 1800-2023 9.2.2.2). Final procedures
                 // wait for termination, and callable kernels wait for a caller;
-                // neither can release a startup dependency.
+                // neither can release a startup dependency. A Regular process
+                // whose entry immediately suspends on a constant positive delay
+                // (e.g. `always #5 clk = ~clk;`) or finishes without touching
+                // any state cannot observe or mutate time-zero combinational
+                // values before yielding.
                 .filter(|process| match process.slots.kind {
-                    celox_design::ProcessKind::Initializer | celox_design::ProcessKind::Regular => {
-                        true
-                    }
+                    celox_design::ProcessKind::Initializer => true,
+                    celox_design::ProcessKind::Regular => !defers_before_state_access(process),
                     celox_design::ProcessKind::Final | celox_design::ProcessKind::Callable => false,
                 })
                 .map(|process| bindings.locate(*id, process.slots.status))
@@ -894,6 +898,103 @@ impl StartupDeclInfo {
         }
         Some((value, mask))
     }
+}
+
+/// Whether a `Regular` process kernel immediately suspends on a constant
+/// positive delay (such as `always #5 clk = ~clk;`) or completes without
+/// reading or writing any design state. Such a process cannot observe or
+/// mutate time-zero combinational values before yielding.
+fn defers_before_state_access(process: &SymbolicProcess) -> bool {
+    if process.slots.kind != celox_design::ProcessKind::Regular || process.slots.program.is_some() {
+        return false;
+    }
+    let slots = &process.slots;
+    let is_control_slot = |var_id| {
+        var_id == slots.status
+            || var_id == slots.resume
+            || var_id == slots.delay
+            || slots.deadline == Some(var_id)
+    };
+    let is_pure_error_block = |block_id| {
+        process.kernel.blocks.get(&block_id).is_some_and(|block| {
+            matches!(block.terminator, SIRTerminator::Error(_))
+                && block.instructions.iter().all(|inst| {
+                    matches!(
+                        inst,
+                        SIRInstruction::Imm(..)
+                            | SIRInstruction::Binary(..)
+                            | SIRInstruction::Unary(..)
+                            | SIRInstruction::Concat(..)
+                            | SIRInstruction::Slice(..)
+                            | SIRInstruction::Mux(..)
+                    )
+                })
+        })
+    };
+    let mut block_id = BlockId(0);
+    let mut visited = HashSet::default();
+    let mut regs: HashMap<RegisterId, u8> = HashMap::default();
+    let mut stored_status: Option<u8> = None;
+    while visited.insert(block_id) && visited.len() <= 16 {
+        let Some(block) = process.kernel.blocks.get(&block_id) else {
+            return false;
+        };
+        for inst in &block.instructions {
+            match inst {
+                SIRInstruction::Imm(dst, val) => {
+                    if val.mask.bits() == 0
+                        && let Ok(code) = u8::try_from(&val.payload)
+                    {
+                        regs.insert(*dst, code);
+                    }
+                }
+                SIRInstruction::Binary(..)
+                | SIRInstruction::Unary(..)
+                | SIRInstruction::Concat(..)
+                | SIRInstruction::Slice(..)
+                | SIRInstruction::Mux(..) => {}
+                SIRInstruction::Store(addr, SIROffset::Static(0), _, val, triggers, indices)
+                    if triggers.is_empty()
+                        && indices.is_empty()
+                        && is_control_slot(addr.var_id) =>
+                {
+                    if addr.var_id == slots.status {
+                        stored_status = regs.get(val).copied();
+                    }
+                }
+                _ => return false,
+            }
+        }
+        match &block.terminator {
+            SIRTerminator::Return => {
+                let Some(code) = stored_status else {
+                    return false;
+                };
+                if code == celox_design::ProcessStatus::Done.code() {
+                    return true;
+                }
+                return slots.const_delays
+                    && (code == celox_design::ProcessStatus::Delay.code()
+                        || code == celox_design::ProcessStatus::InactiveDelay.code());
+            }
+            SIRTerminator::Jump(next, args) if args.is_empty() => block_id = *next,
+            SIRTerminator::Branch {
+                true_block: (t, t_args),
+                false_block: (f, f_args),
+                ..
+            } if t_args.is_empty() && f_args.is_empty() => {
+                if is_pure_error_block(*t) {
+                    block_id = *f;
+                } else if is_pure_error_block(*f) {
+                    block_id = *t;
+                } else {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    false
 }
 
 /// Whether `path` is the zero-instruction marker emitted by the SV frontend to

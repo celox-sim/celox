@@ -374,15 +374,12 @@ pub(super) fn any_match(mut terms: impl ExactSizeIterator<Item = sv::ir::Expr>) 
     build(&mut terms, count)
 }
 
-/// IEEE 1800-2023 11.4.13: choose equality per value, so that a real
-/// elsewhere in the set does not disable integral wildcard matching.
-pub(super) fn inside_as_comparisons(
+/// Lower a hoisted string `inside` expression to string equality and
+/// `compare()` ordering predicates (IEEE 1800-2023 11.4.13).
+pub(super) fn string_inside_as_comparisons(
     expr: &sv::ir::Expr,
     items: &[sv::ir::InsideItem],
-    strings: bool,
-    is_real: impl Fn(&sv::ir::Expr) -> bool,
 ) -> sv::ir::Expr {
-    let nonintegral = strings || is_real(expr);
     let compare =
         |left: sv::ir::Expr, op: sv::ir::BinaryOp, right: sv::ir::Expr| sv::ir::Expr::Binary {
             left: Box::new(left),
@@ -390,30 +387,19 @@ pub(super) fn inside_as_comparisons(
             right: Box::new(right),
         };
     let ordered = |left: &sv::ir::Expr, op, right: &sv::ir::Expr| {
-        if strings {
-            let ordering = sv::ir::Expr::Call {
-                callee: sv::ir::Callee::String(sv::ir::StringOp::Compare),
-                args: vec![Some(left.clone()), Some(right.clone())],
-                arg_order: Vec::new(),
-            };
-            compare(ordering, op, sv::ir::Expr::Literal("0".into()))
-        } else {
-            compare(left.clone(), op, right.clone())
-        }
+        let ordering = sv::ir::Expr::Call {
+            callee: sv::ir::Callee::String(sv::ir::StringOp::Compare),
+            args: vec![Some(left.clone()), Some(right.clone())],
+            arg_order: Vec::new(),
+        };
+        compare(ordering, op, sv::ir::Expr::Literal("0".into()))
     };
     any_match(items.iter().map(|item| match item {
         sv::ir::InsideItem::Value(value) => {
-            let op = if nonintegral || is_real(value) {
-                sv::ir::BinaryOp::Eq
-            } else {
-                sv::ir::BinaryOp::EqWildcard
-            };
-            compare(expr.clone(), op, value.clone())
+            compare(expr.clone(), sv::ir::BinaryOp::Eq, value.clone())
         }
         sv::ir::InsideItem::Range { low, high } => {
             match (low.is_unbounded_endpoint(), high.is_unbounded_endpoint()) {
-                // IEEE 1800-2023 11.4.13: if low > high, the range is empty
-                // and membership is 1'b0 even when the LHS contains x/z.
                 (false, false) => compare(
                     ordered(low, sv::ir::BinaryOp::Le, high),
                     sv::ir::BinaryOp::LogicAnd,

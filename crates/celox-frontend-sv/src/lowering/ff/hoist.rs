@@ -850,7 +850,41 @@ impl Ff<'_, '_> {
                 matches!(item, sv::ir::InsideItem::Range { low, high } if self.m.expr_is_string(low) || self.m.expr_is_string(high))
             }) => {
                 let selector = self.heap_operand(expr, Some((32, false)), Some(celox_design::ValueKind::StrRef))?;
-                self.hoist(&inside_as_comparisons(&selector, items, true, |_| false))?
+                let hoisted_items = items
+                    .iter()
+                    .map(|item| -> Result<sv::ir::InsideItem, sv::AnalyzerError> {
+                        Ok(match item {
+                            sv::ir::InsideItem::Value(value) => sv::ir::InsideItem::Value(
+                                self.heap_operand(
+                                    value,
+                                    Some((32, false)),
+                                    Some(celox_design::ValueKind::StrRef),
+                                )?,
+                            ),
+                            sv::ir::InsideItem::Range { low, high } => sv::ir::InsideItem::Range {
+                                low: if low.is_unbounded_endpoint() {
+                                    low.clone()
+                                } else {
+                                    self.heap_operand(
+                                        low,
+                                        Some((32, false)),
+                                        Some(celox_design::ValueKind::StrRef),
+                                    )?
+                                },
+                                high: if high.is_unbounded_endpoint() {
+                                    high.clone()
+                                } else {
+                                    self.heap_operand(
+                                        high,
+                                        Some((32, false)),
+                                        Some(celox_design::ValueKind::StrRef),
+                                    )?
+                                },
+                            },
+                        })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                self.hoist(&string_inside_as_comparisons(&selector, &hoisted_items))?
             }
             Expr::Inside { expr, items } => Expr::Inside {
                 expr: Box::new(self.hoist(expr)?),

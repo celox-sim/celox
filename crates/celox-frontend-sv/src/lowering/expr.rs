@@ -1017,10 +1017,9 @@ pub(super) fn lower_bits_with_context(
                 sources,
             ))
         }
-        sv::ir::Expr::Inside { expr, items } => lower_expr_with_context(
-            &inside_as_comparisons(expr, items, false, |e| {
-                floating::precision(e, variables, name_to_id).is_some()
-            }),
+        sv::ir::Expr::Inside { expr, items } => lower_inside_expr(
+            expr,
+            items,
             variables,
             name_to_id,
             constants,
@@ -1095,4 +1094,281 @@ pub(super) fn select_sources<A: std::hash::Hash + Eq + Clone>(
             ))
         })
         .collect()
+}
+
+/// Lower `selector inside { items }` directly to SLT nodes (IEEE 1800-2023
+/// 11.4.13). Bounded ranges `[low:high]` guard against empty ranges (`low > high`)
+/// using the full `(selector, low, high)` width, signedness, and float precision
+/// context, while each membership bound comparison preserves its pair context.
+#[allow(clippy::too_many_arguments)]
+fn lower_inside_expr(
+    selector: &sv::ir::Expr,
+    items: &[sv::ir::InsideItem],
+    variables: &HashMap<SourceVarId, SvVariable>,
+    name_to_id: &VariableNames,
+    constants: &HashMap<String, i128>,
+    parameter_types: &HashMap<String, (usize, bool)>,
+    arena: &mut SLTNodeArena<SourceVarId>,
+    context_width: Option<usize>,
+    context_signed: Option<bool>,
+) -> Option<(celox_slt::NodeId, HashSet<VarAtomBase<SourceVarId>>)> {
+    use celox_sir::{FloatBinaryOp as FB, FloatPrecision as FP};
+
+    let common_fp = |a: Option<FP>, b: Option<FP>| match (a, b) {
+        (Some(FP::F64), _) | (_, Some(FP::F64)) => Some(FP::F64),
+        _ => a.or(b),
+    };
+    let mut sources = HashSet::default();
+    if items.is_empty() {
+        let zero = arena
+            .alloc(SLTNode::Constant(
+                BigUint::default(),
+                BigUint::default(),
+                1,
+                false,
+            ))
+            .ok()?;
+        let coerced =
+            coerce_node_width(arena, zero, context_width, context_signed.unwrap_or(false)).ok()?;
+        return Some((coerced, sources));
+    }
+
+    let sel_fp = floating::precision(selector, variables, name_to_id);
+    let sel_signed =
+        sv_expr_is_signed_with_parameters(selector, variables, name_to_id, parameter_types);
+    let width_of = |e: &sv::ir::Expr| -> Option<Option<usize>> {
+        if expr_unbased_fill_literal(e).is_some() {
+            Some(None)
+        } else {
+            Some(Some(sv_expr_natural_width(
+                e,
+                variables,
+                name_to_id,
+                constants,
+                parameter_types,
+            )?))
+        }
+    };
+    let lower_sized_integral = |e: &sv::ir::Expr,
+                                width: usize,
+                                signed: bool,
+                                arena: &mut SLTNodeArena<SourceVarId>,
+                                sources: &mut HashSet<VarAtomBase<SourceVarId>>|
+     -> Option<celox_slt::NodeId> {
+        if let Some(fill) = expr_unbased_fill_literal(e) {
+            return lower_unbased_fill_literal_slt(arena, fill, width);
+        }
+        let (node, expr_sources) = lower_expr_with_context(
+            e,
+            variables,
+            name_to_id,
+            constants,
+            parameter_types,
+            arena,
+            Some(width),
+            Some(signed),
+        )?;
+        sources.extend(expr_sources);
+        coerce_node_width(arena, node, Some(width), signed).ok()
+    };
+    let lower_binary = |left: &sv::ir::Expr,
+                        op: sv::ir::BinaryOp,
+                        right: &sv::ir::Expr,
+                        arena: &mut SLTNodeArena<SourceVarId>,
+                        sources: &mut HashSet<VarAtomBase<SourceVarId>>|
+     -> Option<celox_slt::NodeId> {
+        let expr = sv::ir::Expr::Binary {
+            left: Box::new(left.clone()),
+            op,
+            right: Box::new(right.clone()),
+        };
+        let (node, expr_sources) = lower_expr_with_context(
+            &expr,
+            variables,
+            name_to_id,
+            constants,
+            parameter_types,
+            arena,
+            Some(1),
+            Some(false),
+        )?;
+        sources.extend(expr_sources);
+        Some(node)
+    };
+    let mut terms = Vec::with_capacity(items.len());
+    for item in items {
+        let term = match item {
+            sv::ir::InsideItem::Value(value) => {
+                let op = if sel_fp.is_some()
+                    || floating::precision(value, variables, name_to_id).is_some()
+                {
+                    sv::ir::BinaryOp::Eq
+                } else {
+                    sv::ir::BinaryOp::EqWildcard
+                };
+                lower_binary(selector, op, value, arena, &mut sources)?
+            }
+            sv::ir::InsideItem::Range { low, high } => {
+                match (low.is_unbounded_endpoint(), high.is_unbounded_endpoint()) {
+                    (true, true) => lower_binary(
+                        selector,
+                        sv::ir::BinaryOp::Eq,
+                        selector,
+                        arena,
+                        &mut sources,
+                    )?,
+                    (false, true) => {
+                        lower_binary(selector, sv::ir::BinaryOp::Ge, low, arena, &mut sources)?
+                    }
+                    (true, false) => {
+                        lower_binary(selector, sv::ir::BinaryOp::Le, high, arena, &mut sources)?
+                    }
+                    (false, false) => {
+                        let lo_fp = floating::precision(low, variables, name_to_id);
+                        let hi_fp = floating::precision(high, variables, name_to_id);
+                        let guard_fp = common_fp(common_fp(sel_fp, lo_fp), hi_fp);
+                        let non_empty = if let Some(p) = guard_fp {
+                            let float_bound =
+                                |bound: &sv::ir::Expr,
+                                 bound_fp: Option<FP>,
+                                 arena: &mut SLTNodeArena<SourceVarId>,
+                                 sources: &mut HashSet<VarAtomBase<SourceVarId>>|
+                                 -> Option<celox_slt::NodeId> {
+                                    if let Some(from) = bound_fp {
+                                        let (node, s) = lower_expr_with_context(
+                                            bound,
+                                            variables,
+                                            name_to_id,
+                                            constants,
+                                            parameter_types,
+                                            arena,
+                                            None,
+                                            None,
+                                        )?;
+                                        sources.extend(s);
+                                        return floating::convert(
+                                            arena,
+                                            node,
+                                            Some(from),
+                                            Some(p),
+                                            0,
+                                            false,
+                                            true,
+                                        );
+                                    }
+                                    let bound_signed = sv_expr_is_signed_with_parameters(
+                                        bound,
+                                        variables,
+                                        name_to_id,
+                                        parameter_types,
+                                    );
+                                    let (node, signed) = if sel_fp.is_some() {
+                                        let (n, s) = lower_expr_with_context(
+                                            bound,
+                                            variables,
+                                            name_to_id,
+                                            constants,
+                                            parameter_types,
+                                            arena,
+                                            None,
+                                            None,
+                                        )?;
+                                        sources.extend(s);
+                                        (n, bound_signed)
+                                    } else {
+                                        let w = width_of(selector)?
+                                            .into_iter()
+                                            .chain(width_of(bound)?)
+                                            .max()
+                                            .unwrap_or(1);
+                                        let s = sel_signed && bound_signed;
+                                        (lower_sized_integral(bound, w, s, arena, sources)?, s)
+                                    };
+                                    floating::convert(arena, node, None, Some(p), 0, signed, true)
+                                };
+                            let l = float_bound(low, lo_fp, arena, &mut sources)?;
+                            let h = float_bound(high, hi_fp, arena, &mut sources)?;
+                            arena
+                                .alloc(SLTNode::Binary(
+                                    l,
+                                    BinaryOp::Float {
+                                        op: FB::Le,
+                                        precision: p,
+                                    },
+                                    h,
+                                ))
+                                .ok()?
+                        } else {
+                            let w_all = [width_of(selector)?, width_of(low)?, width_of(high)?]
+                                .into_iter()
+                                .flatten()
+                                .max()
+                                .unwrap_or(1);
+                            let s_all = sel_signed
+                                && sv_expr_is_signed_with_parameters(
+                                    low,
+                                    variables,
+                                    name_to_id,
+                                    parameter_types,
+                                )
+                                && sv_expr_is_signed_with_parameters(
+                                    high,
+                                    variables,
+                                    name_to_id,
+                                    parameter_types,
+                                );
+                            let l = lower_sized_integral(low, w_all, s_all, arena, &mut sources)?;
+                            let h = lower_sized_integral(high, w_all, s_all, arena, &mut sources)?;
+                            let le_op = if s_all { BinaryOp::LeS } else { BinaryOp::LeU };
+                            arena.alloc(SLTNode::Binary(l, le_op, h)).ok()?
+                        };
+                        let ge_low =
+                            lower_binary(selector, sv::ir::BinaryOp::Ge, low, arena, &mut sources)?;
+                        let le_high = lower_binary(
+                            selector,
+                            sv::ir::BinaryOp::Le,
+                            high,
+                            arena,
+                            &mut sources,
+                        )?;
+                        let in_bounds = arena
+                            .alloc(SLTNode::Binary(ge_low, BinaryOp::LogicAnd, le_high))
+                            .ok()?;
+                        arena
+                            .alloc(SLTNode::Binary(non_empty, BinaryOp::LogicAnd, in_bounds))
+                            .ok()?
+                    }
+                }
+            }
+        };
+        terms.push(term);
+    }
+    fn combine(
+        terms: &mut impl Iterator<Item = celox_slt::NodeId>,
+        count: usize,
+        arena: &mut SLTNodeArena<SourceVarId>,
+    ) -> Option<celox_slt::NodeId> {
+        match count {
+            0 => None,
+            1 => terms.next(),
+            _ => {
+                let half = count / 2;
+                let left = combine(terms, half, arena)?;
+                let right = combine(terms, count - half, arena)?;
+                arena
+                    .alloc(SLTNode::Binary(left, BinaryOp::LogicOr, right))
+                    .ok()
+            }
+        }
+    }
+    let count = terms.len();
+    let result = combine(&mut terms.into_iter(), count, arena)?;
+    let coerced = coerce_node_width(
+        arena,
+        result,
+        context_width,
+        context_signed.unwrap_or(false),
+    )
+    .ok()?;
+    Some((coerced, sources))
 }
