@@ -27,7 +27,39 @@ struct Rewrites {
     instructions: Vec<MInst>,
 }
 
+// Stage allocator state alongside the instruction edits. A failed helper
+// request must discard the whole plan, including prior sites in other blocks.
+struct Helpers {
+    vregs: VRegAllocator,
+    descs: Vec<SpillDesc>,
+}
+
+impl Helpers {
+    fn alloc(&mut self, desc: SpillDesc) -> Result<VReg, VRegAllocError> {
+        let value = self.vregs.try_alloc()?;
+        self.descs.push(desc);
+        Ok(value)
+    }
+}
+
 impl Rewrites {
+    fn stage(
+        func: &mut MFunction,
+        build: impl FnOnce(&MFunction, &mut Self, &mut Helpers) -> Result<(), VRegAllocError>,
+    ) {
+        let mut edits = Self::default();
+        let mut helpers = Helpers {
+            vregs: func.vregs.clone(),
+            descs: Vec::new(),
+        };
+        if build(func, &mut edits, &mut helpers).is_err() {
+            return;
+        }
+        func.vregs = helpers.vregs;
+        func.spill_descs.extend(helpers.descs);
+        edits.apply(&mut func.blocks);
+    }
+
     fn at(&mut self, block: usize, instruction: usize) -> &mut Vec<MInst> {
         self.sites
             .push((block, instruction, self.instructions.len()));
@@ -336,6 +368,14 @@ pub(super) fn fold_inverted_conjunctions(func: &mut MFunction) {
     if !func.target_features.bmi1() {
         return;
     }
+    Rewrites::stage(func, plan_inverted_conjunctions);
+}
+
+fn plan_inverted_conjunctions(
+    func: &MFunction,
+    edits: &mut Rewrites,
+    helpers: &mut Helpers,
+) -> Result<(), VRegAllocError> {
     let zeros = known_bits::known_zeros(func);
     let mut definitions = vec![None; func.vregs.count() as usize];
     let mut uses = vec![0usize; definitions.len()];
@@ -355,7 +395,6 @@ pub(super) fn fold_inverted_conjunctions(func: &mut MFunction) {
         }
     }
     let is_boolean = |value: VReg| zeros[value.0 as usize] & !1 == !1;
-    let mut edits = Rewrites::default();
     for (index, block) in func.blocks.iter().enumerate() {
         for (pc, inst) in block.insts.iter().enumerate() {
             if let MInst::And { dst, lhs, rhs } | MInst::And32 { dst, lhs, rhs } = *inst {
@@ -371,8 +410,7 @@ pub(super) fn fold_inverted_conjunctions(func: &mut MFunction) {
                     }) = definitions[comparison.0 as usize]
                         && is_boolean(*condition)
                     {
-                        let inverted = func.vregs.alloc();
-                        func.spill_descs.push(SpillDesc::transient());
+                        let inverted = helpers.alloc(SpillDesc::transient())?;
                         let block = edits.at(index, pc);
                         block.push(MInst::BitNot {
                             dst: inverted,
@@ -389,12 +427,20 @@ pub(super) fn fold_inverted_conjunctions(func: &mut MFunction) {
             }
         }
     }
-    edits.apply(&mut func.blocks);
+    Ok(())
 }
 
 /// Recover a scalar choice from `b ^ ((a ^ b) & -condition)`. The mask may
 /// truncate a packed field only when the arms cannot differ outside that field.
 pub(super) fn fold_masked_selects(func: &mut MFunction) {
+    Rewrites::stage(func, plan_masked_selects);
+}
+
+fn plan_masked_selects(
+    func: &MFunction,
+    edits: &mut Rewrites,
+    helpers: &mut Helpers,
+) -> Result<(), VRegAllocError> {
     let zeros = known_bits::known_zeros(func);
     let mut definitions = vec![None; func.vregs.count() as usize];
     for block in &func.blocks {
@@ -409,7 +455,6 @@ pub(super) fn fold_masked_selects(func: &mut MFunction) {
         Some(MInst::LoadImm { value, .. }) => Some(*value),
         _ => None,
     };
-    let mut edits = Rewrites::default();
     for (index, block) in func.blocks.iter().enumerate() {
         for (pc, inst) in block.insts.iter().enumerate() {
             let (dst, lhs, rhs, word32) = match *inst {
@@ -498,9 +543,7 @@ pub(super) fn fold_masked_selects(func: &mut MFunction) {
             if let Some((cond, true_val, false_val)) = replacement {
                 let block = edits.at(index, pc);
                 let result = if word32 {
-                    let value = func.vregs.alloc();
-                    func.spill_descs.push(SpillDesc::transient());
-                    value
+                    helpers.alloc(SpillDesc::transient())?
                 } else {
                     dst
                 };
@@ -516,7 +559,7 @@ pub(super) fn fold_masked_selects(func: &mut MFunction) {
             }
         }
     }
-    edits.apply(&mut func.blocks);
+    Ok(())
 }
 
 fn tested_bits(mut value: VReg, definitions: &[Option<&MInst>]) -> (VReg, u64) {
@@ -572,6 +615,14 @@ fn tested_bits(mut value: VReg, definitions: &[Option<&MInst>]) -> (VReg, u64) {
 }
 
 pub(super) fn fold_zero_conjunctions(func: &mut MFunction) {
+    Rewrites::stage(func, plan_zero_conjunctions);
+}
+
+fn plan_zero_conjunctions(
+    func: &MFunction,
+    edits: &mut Rewrites,
+    helpers: &mut Helpers,
+) -> Result<(), VRegAllocError> {
     let mut definitions = vec![None; func.vregs.count() as usize];
     let mut users = vec![User::Unused; func.vregs.count() as usize];
     for block in &func.blocks {
@@ -593,7 +644,6 @@ pub(super) fn fold_zero_conjunctions(func: &mut MFunction) {
         Some(MInst::And { lhs, rhs, .. } | MInst::And32 { lhs, rhs, .. }) => Some((*lhs, *rhs)),
         _ => None,
     };
-    let mut edits = Rewrites::default();
     for (index, block) in func.blocks.iter().enumerate() {
         for (pc, inst) in block.insts.iter().enumerate() {
             let Some(dst) = inst.def() else {
@@ -651,8 +701,7 @@ pub(super) fn fold_zero_conjunctions(func: &mut MFunction) {
                 let value = if mask == u64::MAX {
                     source
                 } else {
-                    let value = func.vregs.alloc();
-                    func.spill_descs.push(SpillDesc::transient());
+                    let value = helpers.alloc(SpillDesc::transient())?;
                     if i32::try_from(mask as i64).is_ok() {
                         block.push(MInst::AndImm {
                             dst: value,
@@ -666,8 +715,7 @@ pub(super) fn fold_zero_conjunctions(func: &mut MFunction) {
                             imm: mask,
                         });
                     } else {
-                        let constant = func.vregs.alloc();
-                        func.spill_descs.push(SpillDesc::remat(mask));
+                        let constant = helpers.alloc(SpillDesc::remat(mask))?;
                         block.push(MInst::LoadImm {
                             dst: constant,
                             value: mask,
@@ -684,8 +732,7 @@ pub(super) fn fold_zero_conjunctions(func: &mut MFunction) {
             }
             let mut combined = tested[0];
             for value in tested.into_iter().skip(1) {
-                let next = func.vregs.alloc();
-                func.spill_descs.push(SpillDesc::transient());
+                let next = helpers.alloc(SpillDesc::transient())?;
                 block.push(MInst::Or {
                     dst: next,
                     lhs: combined,
@@ -696,9 +743,7 @@ pub(super) fn fold_zero_conjunctions(func: &mut MFunction) {
             let comparison = if other.is_empty() {
                 dst
             } else {
-                let value = func.vregs.alloc();
-                func.spill_descs.push(SpillDesc::transient());
-                value
+                helpers.alloc(SpillDesc::transient())?
             };
             block.push(MInst::CmpImm {
                 dst: comparison,
@@ -712,9 +757,7 @@ pub(super) fn fold_zero_conjunctions(func: &mut MFunction) {
                 let next = if position + 1 == count {
                     dst
                 } else {
-                    let value = func.vregs.alloc();
-                    func.spill_descs.push(SpillDesc::transient());
-                    value
+                    helpers.alloc(SpillDesc::transient())?
                 };
                 // One conjunct is a normalized comparison, so only bit zero
                 // of every other conjunct can influence the result.
@@ -727,7 +770,7 @@ pub(super) fn fold_zero_conjunctions(func: &mut MFunction) {
             }
         }
     }
-    edits.apply(&mut func.blocks);
+    Ok(())
 }
 
 /// Fold remaining narrow bitwise and 1-bit boolean idioms after BMI1 `andn`
