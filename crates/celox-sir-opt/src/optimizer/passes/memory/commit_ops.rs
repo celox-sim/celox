@@ -36,15 +36,21 @@ fn resolve_forward_src_from_pred(
     commit_off: usize,
     commit_bits: usize,
 ) -> Option<RegisterId> {
-    let commit_end = commit_off + commit_bits;
+    let commit_end = commit_off.checked_add(commit_bits)?;
 
     for (idx, inst) in pred_block.instructions.iter().enumerate().rev() {
         let (store_addr, store_off, store_bits, store_src) = match inst {
             SIRInstruction::Store(addr, SIROffset::Static(off), bits, src, _, _) => {
                 (*addr, *off, *bits, *src)
             }
-            // A call after the last store may have replaced its value.
-            _ if writes_opaquely(inst, &commit_src) => return None,
+            // A dynamic store, another commit or a call may have
+            // overwritten the value since the last static store.
+            _ if inst
+                .state_writes()
+                .overlaps(&commit_src, commit_off, commit_bits) =>
+            {
+                return None;
+            }
             _ => continue,
         };
 
@@ -52,7 +58,7 @@ fn resolve_forward_src_from_pred(
             continue;
         }
 
-        let store_end = store_off + store_bits;
+        let store_end = store_off.checked_add(store_bits)?;
         let overlaps = commit_off < store_end && store_off < commit_end;
         if !overlaps {
             continue;
@@ -63,7 +69,7 @@ fn resolve_forward_src_from_pred(
         }
 
         let rel_off = commit_off - store_off;
-        if rel_off + commit_bits > store_bits {
+        if commit_end > store_end {
             return None;
         }
 
@@ -83,26 +89,6 @@ fn resolve_forward_src_from_pred(
     }
 
     None
-}
-
-/// Whether `inst` may write `addr` other than through a Store or Commit: a
-/// call whose effects write it, or a native kernel.
-fn writes_opaquely(
-    inst: &SIRInstruction<RegionedAbsoluteAddr>,
-    addr: &RegionedAbsoluteAddr,
-) -> bool {
-    inst.opaque_written_objects()
-        .is_none_or(|mut objects| objects.any(|object| object == addr))
-}
-
-/// Whether `inst` may read or write `addr` other than through a Load, Store
-/// or Commit.
-fn accesses_opaquely(
-    inst: &SIRInstruction<RegionedAbsoluteAddr>,
-    addr: &RegionedAbsoluteAddr,
-) -> bool {
-    inst.opaque_accessed_objects()
-        .is_none_or(|mut objects| objects.any(|object| object == addr))
 }
 
 /// Mark every pending-write segment of `addr` in `bits`, for an access of
@@ -128,10 +114,16 @@ fn commit_merge_predecessors(
     eu: &ExecutionUnit<RegionedAbsoluteAddr>,
 ) -> HashMap<BlockId, CommitMergePredecessors> {
     let mut result: HashMap<BlockId, CommitMergePredecessors> = HashMap::default();
+    // The first visit to the entry has no incoming edge to execute a
+    // relocated store. A self edge would execute it on the wrong visit.
+    result.entry(eu.entry_block_id).or_default().has_non_jump = true;
     for (&predecessor, block) in &eu.blocks {
         match &block.terminator {
             SIRTerminator::Jump(target, _) if *target != predecessor => {
                 result.entry(*target).or_default().jump.push(predecessor);
+            }
+            SIRTerminator::Jump(target, _) => {
+                result.entry(*target).or_default().has_non_jump = true;
             }
             SIRTerminator::Branch {
                 true_block,
@@ -139,9 +131,7 @@ fn commit_merge_predecessors(
                 ..
             } => {
                 for target in [true_block.0, false_block.0] {
-                    if target != predecessor {
-                        result.entry(target).or_default().has_non_jump = true;
-                    }
+                    result.entry(target).or_default().has_non_jump = true;
                 }
             }
             SIRTerminator::Switch { cases, default, .. } => {
@@ -150,12 +140,10 @@ fn commit_merge_predecessors(
                     .map(|case| case.target)
                     .chain(std::iter::once(*default))
                 {
-                    if target != predecessor {
-                        result.entry(target).or_default().has_non_jump = true;
-                    }
+                    result.entry(target).or_default().has_non_jump = true;
                 }
             }
-            SIRTerminator::Jump(..) | SIRTerminator::Return | SIRTerminator::Error(_) => {}
+            SIRTerminator::Return | SIRTerminator::Error(_) => {}
         }
     }
     for predecessors in result.values_mut() {
@@ -168,6 +156,49 @@ fn commit_merge_predecessors(
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct DirectStableStoreHazards {
     ranges: HashMap<AbsoluteAddr, Vec<(usize, usize)>>,
+    exclusive_reads: crate::HashSet<(AbsoluteAddr, usize, usize)>,
+}
+
+/// A redirected Store stops writing WORKING. Its Commit must therefore be
+/// the only instruction that can read the range in the entire event, even
+/// after publication. Keep disjoint fields independently forwardable.
+fn exclusive_working_reads(
+    eu: &ExecutionUnit<RegionedAbsoluteAddr>,
+) -> crate::HashSet<(AbsoluteAddr, usize, usize)> {
+    let mut reads: HashMap<AbsoluteAddr, Vec<(usize, usize)>> = HashMap::default();
+    for inst in eu.blocks.values().flat_map(|block| &block.instructions) {
+        match inst.state_reads() {
+            StateAccess::Access(access) if access.addr.region == WORKING_REGION => {
+                let range = instruction_range(&eu.register_map, access.offset, access.width);
+                reads
+                    .entry(access.addr.absolute_addr())
+                    .or_default()
+                    .push(range);
+            }
+            StateAccess::Objects(objects) => {
+                for object in objects.iter().filter(|a| a.region == WORKING_REGION) {
+                    reads
+                        .entry(object.absolute_addr())
+                        .or_default()
+                        .push((0, usize::MAX));
+                }
+            }
+            StateAccess::Everything => return crate::HashSet::default(),
+            _ => {}
+        }
+    }
+    let mut exclusive = crate::HashSet::default();
+    for (addr, mut ranges) in reads {
+        ranges.sort_unstable();
+        let mut prior_end = 0;
+        for (i, &(start, end)) in ranges.iter().enumerate() {
+            if prior_end <= start && ranges.get(i + 1).is_none_or(|&(next, _)| end <= next) {
+                exclusive.insert((addr, start, end));
+            }
+            prior_end = prior_end.max(end);
+        }
+    }
+    exclusive
 }
 
 impl DirectStableStoreHazards {
@@ -539,7 +570,8 @@ pub(crate) fn schedule_pending_writes(units: &mut [ExecutionUnit<RegionedAbsolut
         let mut last_read = HashMap::default();
         let mut moved = HashMap::default();
         for (index, inst) in block.instructions.iter().enumerate().rev() {
-            if let Some(target) = plain_publication(inst) {
+            if let Some((_, dst, _, _)) = plain_publication(inst) {
+                let target = dst.absolute_addr();
                 if !observed.contains(&target) {
                     publications.insert(target);
                 }
@@ -584,18 +616,46 @@ pub(crate) fn schedule_pending_writes(units: &mut [ExecutionUnit<RegionedAbsolut
     }
 }
 
-fn plain_publication(inst: &SIRInstruction<RegionedAbsoluteAddr>) -> Option<AbsoluteAddr> {
-    match inst {
-        SIRInstruction::Commit(src, dst, SIROffset::Static(_), _, triggers)
-            if src.region == WORKING_REGION
-                && dst.region == STABLE_REGION
-                && src.absolute_addr() == dst.absolute_addr()
-                && triggers.is_empty() =>
-        {
-            Some(src.absolute_addr())
-        }
-        _ => None,
+/// Only a contiguous, unobserved publication may be split or replaced by
+/// direct stores. The interpreter notifies triggers once, after the whole
+/// range is committed. A sparse commit publishes its entire dirty object.
+fn plain_publication(
+    inst: &SIRInstruction<RegionedAbsoluteAddr>,
+) -> Option<(RegionedAbsoluteAddr, RegionedAbsoluteAddr, usize, usize)> {
+    let SIRInstruction::Commit(src, dst, SIROffset::Static(off), bits, triggers) = inst else {
+        return None;
+    };
+    if src.region != WORKING_REGION
+        || dst.region != STABLE_REGION
+        || src.absolute_addr() != dst.absolute_addr()
+        || !triggers.is_empty()
+    {
+        return None;
     }
+    off.checked_add(*bits)?;
+    Some((*src, *dst, *off, *bits))
+}
+
+/// Each part starts exactly at the end of its predecessor. Counting down
+/// the remaining width also rejects overlapping ranges whose sum overflows.
+fn covers_commit(
+    mut next: usize,
+    mut remaining: usize,
+    parts: impl Iterator<Item = (usize, usize)>,
+) -> bool {
+    for (offset, width) in parts {
+        // A trigger-only store has no bits to publish, and zero is
+        // not a legal Commit width.
+        if offset != next || width == 0 || width > remaining {
+            return false;
+        }
+        let Some(end) = next.checked_add(width) else {
+            return false;
+        };
+        next = end;
+        remaining -= width;
+    }
+    remaining == 0
 }
 
 /// Bit ranges for which replacing a WORKING/SPARSE write with an immediate
@@ -616,6 +676,7 @@ pub(crate) fn direct_stable_store_hazards(
     if segments.count == 0 {
         return hazards;
     }
+    hazards.exclusive_reads = exclusive_working_reads(eu);
     let word_count = segments.count.div_ceil(64);
     let mut in_written: HashMap<BlockId, Vec<u64>> = HashMap::default();
     let mut worklist = VecDeque::new();
@@ -638,6 +699,18 @@ pub(crate) fn direct_stable_store_hazards(
             // Record old-state reads before updating the pending-write state
             // for this instruction.
             match inst {
+                SIRInstruction::Store(addr, _, 0, _, _, _)
+                    if addr.region == STABLE_REGION && !inst.state_reads().is_none() =>
+                {
+                    // A trigger-only Store observes the alias despite the empty write.
+                    segments.record_observation(
+                        &mut hazards,
+                        &written,
+                        addr.absolute_addr(),
+                        0,
+                        usize::MAX,
+                    );
+                }
                 SIRInstruction::Load(_, addr, offset, bits) if addr.region == STABLE_REGION => {
                     let (start, end) = instruction_range(&eu.register_map, offset, *bits);
                     segments.record_observation(
@@ -813,15 +886,13 @@ pub(crate) fn inline_commit_forwarding_with_hazards(
         let mut commit_replacements: Vec<(usize, Vec<(usize, RegionedAbsoluteAddr)>)> = Vec::new();
 
         for (ci, inst) in block.instructions.iter().enumerate() {
-            let (src_addr, dst_addr, off, bits) = match inst {
-                SIRInstruction::Commit(src, dst, SIROffset::Static(off), bits, _) => {
-                    (*src, *dst, *off, *bits)
-                }
-                _ => continue,
+            let Some((src_addr, dst_addr, off, bits)) = plain_publication(inst) else {
+                continue;
             };
-            if src_addr.region != WORKING_REGION
-                || dst_addr.region != STABLE_REGION
-                || hazards.overlaps(dst_addr.absolute_addr(), off, bits)
+            if hazards.overlaps(dst_addr.absolute_addr(), off, bits)
+                || !hazards
+                    .exclusive_reads
+                    .contains(&(src_addr.absolute_addr(), off, off + bits))
             {
                 continue;
             }
@@ -835,39 +906,24 @@ pub(crate) fn inline_commit_forwarding_with_hazards(
                         SIROffset::Static(store_off),
                         store_bits,
                         _,
-                        _,
-                        _,
+                        triggers,
+                        sites,
                     ) if *addr == src_addr
+                        && triggers.is_empty()
+                        && sites.is_empty()
                         && *store_off >= off
-                        && store_off + store_bits <= off + bits =>
+                        && store_off
+                            .checked_add(*store_bits)
+                            .is_some_and(|end| end <= off + bits) =>
                     {
                         found_stores.push((si, *store_off, *store_bits));
                     }
-                    SIRInstruction::Store(
-                        addr,
-                        SIROffset::Dynamic(_)
-                        | SIROffset::Element { .. }
-                        | SIROffset::ElementRun { .. },
-                        _,
-                        _,
-                        _,
-                        _,
-                    )
-                    | SIRInstruction::Load(
-                        _,
-                        addr,
-                        SIROffset::Dynamic(_)
-                        | SIROffset::Element { .. }
-                        | SIROffset::ElementRun { .. },
-                        _,
-                    ) if *addr == src_addr => {
-                        safe = false;
-                        break;
-                    }
-                    // A call reading or writing the staged object between
-                    // its stores and their publication sees or changes what
-                    // the redirected stores no longer stage.
-                    other if accesses_opaquely(other, &src_addr) => {
+                    // A competing write can change the value published,
+                    // and a failing call can bypass the publication.
+                    other
+                        if other.may_fail()
+                            || other.state_writes().overlaps(&src_addr, off, bits) =>
+                    {
                         safe = false;
                         break;
                     }
@@ -878,20 +934,11 @@ pub(crate) fn inline_commit_forwarding_with_hazards(
                 continue;
             }
             found_stores.sort_by_key(|(_, offset, _)| *offset);
-            if found_stores
-                .iter()
-                .map(|(_, _, width)| *width)
-                .sum::<usize>()
-                != bits
-            {
-                continue;
-            }
-            let mut expected = off;
-            if !found_stores.iter().all(|(_, store_off, store_bits)| {
-                let contiguous = *store_off == expected;
-                expected += *store_bits;
-                contiguous
-            }) {
+            if !covers_commit(
+                off,
+                bits,
+                found_stores.iter().map(|&(_, start, n)| (start, n)),
+            ) {
                 continue;
             }
             commit_replacements.push((
@@ -942,11 +989,8 @@ pub(in crate::optimizer) fn split_wide_commits(eu: &mut ExecutionUnit<RegionedAb
         let mut replacements: Vec<(usize, Vec<SIRInstruction<RegionedAbsoluteAddr>>)> = Vec::new();
 
         for (idx, inst) in merge_block.instructions.iter().enumerate() {
-            let (src_addr, dst_addr, off, bits) = match inst {
-                SIRInstruction::Commit(src, dst, SIROffset::Static(off), bits, _) => {
-                    (*src, *dst, *off, *bits)
-                }
-                _ => continue,
+            let Some((src_addr, dst_addr, off, bits)) = plain_publication(inst) else {
+                continue;
             };
 
             let already_sinkable = jump_preds.iter().all(|pred_id| {
@@ -974,7 +1018,9 @@ pub(in crate::optimizer) fn split_wide_commits(eu: &mut ExecutionUnit<RegionedAb
                 ) = pred_inst
                     && *addr == src_addr
                     && *store_off >= off
-                    && store_off + store_bits <= off + bits
+                    && store_off
+                        .checked_add(*store_bits)
+                        .is_some_and(|end| end <= off + bits)
                 {
                     sub_ranges.push((*store_off, *store_bits));
                 }
@@ -982,20 +1028,7 @@ pub(in crate::optimizer) fn split_wide_commits(eu: &mut ExecutionUnit<RegionedAb
             sub_ranges.sort_by_key(|(o, _)| *o);
             sub_ranges.dedup();
 
-            let total: usize = sub_ranges.iter().map(|(_, b)| b).sum();
-            if total != bits {
-                continue;
-            }
-            let mut expected = off;
-            let mut contiguous = true;
-            for (sub_off, sub_bits) in &sub_ranges {
-                if *sub_off != expected {
-                    contiguous = false;
-                    break;
-                }
-                expected += sub_bits;
-            }
-            if !contiguous {
+            if !covers_commit(off, bits, sub_ranges.iter().copied()) {
                 continue;
             }
 
@@ -1078,20 +1111,18 @@ pub(crate) fn optimize_commit_sinking_with_hazards(
         let mut sinkable = Vec::new();
 
         for (idx, inst) in merge_block.instructions.iter().enumerate() {
-            let (src_addr, dst_addr, off, bits) = match inst {
-                SIRInstruction::Commit(src, dst, SIROffset::Static(off), bits, _) => {
-                    (*src, *dst, *off, *bits)
-                }
-                _ => continue,
+            let Some((src_addr, dst_addr, off, bits)) = plain_publication(inst) else {
+                continue;
             };
-            if src_addr.region != WORKING_REGION
-                || dst_addr.region != STABLE_REGION
-                || hazards.overlaps(dst_addr.absolute_addr(), off, bits)
-                // The commit publishes what a call before it in the merge
-                // block wrote, not what the predecessors stored.
+            if hazards.overlaps(dst_addr.absolute_addr(), off, bits)
+                // Publish the last value written, including any writes
+                // between entering the merge block and this commit.
                 || merge_block.instructions[..idx]
                     .iter()
-                    .any(|prior| writes_opaquely(prior, &src_addr))
+                    .any(|prior| prior.may_fail()
+                        || prior.state_writes().overlaps(&src_addr, off, bits)
+                        || prior.state_reads().overlaps(&dst_addr, off, bits)
+                        || prior.state_writes().overlaps(&dst_addr, off, bits))
             {
                 continue;
             }
