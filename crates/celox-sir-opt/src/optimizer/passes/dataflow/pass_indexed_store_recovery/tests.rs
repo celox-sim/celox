@@ -68,7 +68,8 @@ fn fixture_ladders(stage_counts: &[usize]) -> Fixture {
     assert!(!stage_counts.is_empty());
     assert!(stage_counts.iter().all(|&count| count <= ELEMENT_COUNT));
     let mut registers = Registers::new();
-    let selector = registers.alloc(logic(SELECTOR_WIDTH));
+    let input = registers.alloc(logic(SELECTOR_WIDTH));
+    let selector = registers.alloc(bit(SELECTOR_WIDTH));
     let mask = registers.alloc(logic(SELECTOR_WIDTH));
     let mut blocks = HashMap::default();
     let mut arms = Vec::new();
@@ -94,6 +95,11 @@ fn fixture_ladders(stage_counts: &[usize]) -> Fixture {
             let condition = registers.alloc(bit(1));
             let mut decision_instructions = Vec::new();
             if ladder_index == 0 && key_value == 0 {
+                decision_instructions.push(SIRInstruction::Unary(
+                    selector,
+                    UnaryOp::ToTwoState,
+                    input,
+                ));
                 decision_instructions.push(SIRInstruction::Imm(
                     mask,
                     SIRValue::new((ELEMENT_COUNT - 1) as u64),
@@ -111,7 +117,7 @@ fn fixture_ladders(stage_counts: &[usize]) -> Fixture {
                 BasicBlock {
                     id: decision,
                     params: if ladder_index == 0 && key_value == 0 {
-                        vec![selector]
+                        vec![input]
                     } else {
                         Vec::new()
                     },
@@ -199,98 +205,64 @@ fn pass() -> IndexedStoreRecoveryPass {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Write {
-    address: RegionedAbsoluteAddr,
-    offset: usize,
-    width: usize,
-    value: u64,
+fn execute(eu: &ExecutionUnit<RegionedAbsoluteAddr>, selector: SIRValue) -> SIRValue {
+    let memory = [(data_address(), SIRValue::new(0x5a5a_1234_dead_beefu64))]
+        .into_iter()
+        .collect();
+    let mut output =
+        crate::optimizer::passes::differential_tests::run_with_memory(eu, &[selector], memory);
+    output
+        .remove(&destination())
+        .unwrap_or_else(|| SIRValue::new(0u8))
 }
 
-fn execute(
-    eu: &ExecutionUnit<RegionedAbsoluteAddr>,
-    selector: RegisterId,
-    value: u64,
-) -> Vec<Write> {
-    let mut registers = HashMap::default();
-    registers.insert(selector, value);
-    let mut writes = Vec::new();
-    let mut current = eu.entry_block_id;
-    let mut steps = 0usize;
-    loop {
-        steps += 1;
-        assert!(steps <= eu.blocks.len() + 1, "test SIR did not terminate");
-        let block = &eu.blocks[&current];
-        for instruction in &block.instructions {
-            match instruction {
-                SIRInstruction::Imm(destination, constant) => {
-                    registers.insert(*destination, constant.payload.to_u64().unwrap_or(0));
-                }
-                SIRInstruction::Binary(destination, lhs, operation, rhs) => {
-                    let lhs = registers[lhs];
-                    let rhs = registers[rhs];
-                    let result = match operation {
-                        BinaryOp::And => lhs & rhs,
-                        BinaryOp::Eq => u64::from(lhs == rhs),
-                        other => panic!("unsupported test binary operation {other:?}"),
-                    };
-                    registers.insert(*destination, result);
-                }
-                SIRInstruction::Unary(destination, operation, source) => {
-                    assert!(matches!(operation, UnaryOp::Ident | UnaryOp::ToTwoState));
-                    registers.insert(*destination, registers[source]);
-                }
-                SIRInstruction::Load(destination, _, SIROffset::Static(0), width) => {
-                    assert_eq!(*width, ELEMENT_WIDTH);
-                    registers.insert(*destination, 0x5a5a_1234_dead_beef);
-                }
-                SIRInstruction::Store(address, offset, width, source, triggers, captures) => {
-                    assert!(triggers.is_empty() && captures.is_empty());
-                    let offset = match offset {
-                        SIROffset::Static(offset) => *offset,
-                        SIROffset::Element {
-                            index,
-                            element_width,
-                            bit_offset,
-                            dynamic_bit_offset: None,
-                        } => registers[index] as usize * element_width + bit_offset,
-                        other => panic!("unsupported test store offset {other:?}"),
-                    };
-                    writes.push(Write {
-                        address: *address,
-                        offset,
-                        width: *width,
-                        value: registers[source],
-                    });
-                }
-                other => panic!("unsupported test instruction {other:?}"),
-            }
-        }
-        match &block.terminator {
-            SIRTerminator::Jump(target, arguments) => {
-                assert!(arguments.is_empty());
-                current = *target;
-            }
-            SIRTerminator::Branch {
-                cond,
-                true_block,
-                false_block,
-            } => {
-                let target = if registers[cond] == 0 {
-                    false_block
-                } else {
-                    true_block
-                };
-                assert!(target.1.is_empty());
-                current = target.0;
-            }
-            SIRTerminator::Switch { .. } => {
-                panic!("unexpected Switch in indexed-store test")
-            }
-            SIRTerminator::Return => return writes,
-            SIRTerminator::Error(code) => panic!("unexpected Error({code})"),
-        }
-    }
+#[test]
+fn masked_entry_selector_does_not_force_a_write() {
+    let mut fixture = fixture(ELEMENT_COUNT);
+    let entry = fixture
+        .eu
+        .blocks
+        .get_mut(&fixture.eu.entry_block_id)
+        .unwrap();
+    let input = entry.params[0];
+    entry.instructions.remove(0);
+    entry.params[0] = fixture.selector;
+    fixture.eu.register_map.remove(&input);
+    let selector = SIRValue::new_four_state(5u8, 1u8);
+    let original = execute(&fixture.eu, selector.clone());
+    assert_eq!(original, SIRValue::new(0u8));
+    pass().run(&mut fixture.eu, &PassOptions::default());
+    assert_eq!(execute(&fixture.eu, selector), original);
+}
+
+#[test]
+fn signed_key_extension_keeps_the_missing_index() {
+    let mut fixture = fixture(ELEMENT_COUNT);
+    // One signed bit set to one widens to 3'b111. The ladder now has
+    // two cases for seven and none for one.
+    let signed = RegisterId(fixture.eu.register_map.len());
+    fixture.eu.register_map.insert(
+        signed,
+        RegisterType::Bit {
+            width: 1,
+            signed: true,
+        },
+    );
+    let block = fixture.eu.blocks.get_mut(&BlockId(3)).unwrap();
+    let SIRInstruction::Imm(key, _) = block.instructions[0] else {
+        unreachable!()
+    };
+    block.instructions.splice(
+        ..1,
+        [
+            SIRInstruction::Imm(signed, SIRValue::new(1u8)),
+            SIRInstruction::Unary(key, UnaryOp::Ident, signed),
+        ],
+    );
+    let original = execute(&fixture.eu, SIRValue::new(1u8));
+    assert_eq!(original, SIRValue::new(0u8));
+    pass().run(&mut fixture.eu, &PassOptions::default());
+    assert_eq!(execute(&fixture.eu, SIRValue::new(1u8)), original);
 }
 
 #[test]
@@ -304,8 +276,8 @@ fn recovers_full_domain_unpacked_array_store_and_preserves_every_selector() {
     optimized.verify_result().unwrap();
     for selector_value in 0..ELEMENT_COUNT as u64 {
         assert_eq!(
-            execute(&original, fixture.selector, selector_value),
-            execute(&optimized, fixture.selector, selector_value),
+            execute(&original, SIRValue::new(selector_value)),
+            execute(&optimized, SIRValue::new(selector_value)),
             "selector={selector_value}"
         );
     }
@@ -354,8 +326,8 @@ fn recovers_multiple_disjoint_ladders_from_one_cfg_analysis() {
     optimized.verify_result().unwrap();
     for selector_value in 0..ELEMENT_COUNT as u64 {
         assert_eq!(
-            execute(&original, fixture.selector, selector_value),
-            execute(&optimized, fixture.selector, selector_value),
+            execute(&original, SIRValue::new(selector_value)),
+            execute(&optimized, SIRValue::new(selector_value)),
             "selector={selector_value}"
         );
     }

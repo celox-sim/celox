@@ -30,6 +30,22 @@ struct Machine {
 }
 
 impl Machine {
+    fn start(access: ResolvedAccess<'_>) -> usize {
+        match access.offset {
+            SIROffset::Element {
+                element_width,
+                bit_offset,
+                dynamic_bit_offset: None,
+                ..
+            } => {
+                let index = access.dynamics[0].unwrap();
+                let index: usize = (&index.payload).try_into().unwrap();
+                index * element_width + bit_offset
+            }
+            offset => offset.constant_bit_offset().unwrap(),
+        }
+    }
+
     fn read(&self, addr: &Addr, start: usize, bits: usize) -> SIRValue {
         let Some(word) = self.memory.get(addr) else {
             return SIRValue::new(0u8);
@@ -44,7 +60,7 @@ impl Machine {
 
 impl InterpMachine<Addr> for Machine {
     fn load(&mut self, addr: &Addr, access: ResolvedAccess<'_>, bits: usize) -> Result<SIRValue> {
-        Ok(self.read(addr, access.offset.constant_bit_offset().unwrap(), bits))
+        Ok(self.read(addr, Self::start(access), bits))
     }
 
     fn store(
@@ -54,7 +70,7 @@ impl InterpMachine<Addr> for Machine {
         bits: usize,
         value: &SIRValue,
     ) -> Result<()> {
-        let start = access.offset.constant_bit_offset().unwrap();
+        let start = Self::start(access);
         let word = self
             .memory
             .entry(*addr)
@@ -1713,6 +1729,23 @@ fn phi_outcome_distinguishes_both_ports_to_the_same_merge() {
             }
         }
     }
+}
+
+/// Run a complete, verified unit with a caller argument and initial memory.
+pub(super) fn run_with_memory(
+    unit: &Unit,
+    args: &[SIRValue],
+    memory: crate::HashMap<Addr, SIRValue>,
+) -> crate::HashMap<Addr, SIRValue> {
+    unit.verify_result().unwrap();
+    let mut m = Machine {
+        memory,
+        ..Default::default()
+    };
+    let result = execute_unit(unit, &mut m, args, false);
+    assert_eq!(result, Ok(UnitExit::Return));
+    assert!(m.events.is_empty());
+    m.memory
 }
 
 fn check_caller(
