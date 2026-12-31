@@ -11,18 +11,20 @@
 //! When both arms are small and have no effect beyond their values, this pass
 //! runs them unconditionally, selects each join argument and each stored
 //! value with a `Mux`, and merges the join into the branching block, so a
-//! chain becomes straight-line code. A SIR `Branch` condition is a canonical
-//! two-state bit, so a `Mux` on it selects exactly the arm the branch would
-//! have taken, in four-state mode too. Stores convert only when both arms
+//! chain becomes straight-line code. A `Branch` tests the payload, while a
+//! `Mux` merges the arms on X or Z. In four-state mode we need a proof
+//! that the condition mask is clear. Stores convert only when both arms
 //! write the same ranges in the same order without triggers or captures, and
 //! no arm reads a range either arm writes. Arms that interact with the host,
 //! call, or access state through a dynamic offset stay branches, as do arms
 //! above the size budget.
 
 use super::pass_manager::ExecutionUnitPass;
-use crate::HashMap;
+use super::shared::next_register_id;
+use super::sir_analysis::proven_clear_registers;
 use crate::PassOptions;
 use crate::ir::*;
+use crate::{HashMap, HashSet};
 
 pub(in crate::optimizer) enum IfConversionPass {
     General,
@@ -44,11 +46,14 @@ impl ExecutionUnitPass for IfConversionPass {
         true
     }
 
-    fn run(&self, eu: &mut ExecutionUnit<RegionedAbsoluteAddr>, _options: &PassOptions) {
+    fn run(&self, eu: &mut ExecutionUnit<RegionedAbsoluteAddr>, options: &PassOptions) {
         let blocks = eu.blocks.len();
+        // Converted arms retain their definitions. New temporaries are
+        // fresh and cannot invalidate the facts for later diamonds.
+        let known = proven_clear_registers(eu, options);
         let converted = match self {
-            Self::General => if_convert(eu, MAX_COST),
-            Self::GuardedSelect => convert(eu, guarded_select_plan),
+            Self::General => if_convert(eu, MAX_COST, known.as_ref()),
+            Self::GuardedSelect => convert(eu, known.as_ref(), guarded_select_plan),
         };
         if converted != 0 {
             tracing::debug!(
@@ -99,14 +104,19 @@ struct Plan {
 
 /// Converts every diamond under `max_cost` to fixpoint and returns how many
 /// branches it removed.
-fn if_convert(eu: &mut ExecutionUnit<RegionedAbsoluteAddr>, max_cost: usize) -> usize {
-    convert(eu, |eu, predecessors, pred| {
+fn if_convert(
+    eu: &mut ExecutionUnit<RegionedAbsoluteAddr>,
+    max_cost: usize,
+    known: Option<&HashSet<RegisterId>>,
+) -> usize {
+    convert(eu, known, |eu, predecessors, pred| {
         plan(eu, predecessors, pred, max_cost)
     })
 }
 
 fn convert(
     eu: &mut ExecutionUnit<RegionedAbsoluteAddr>,
+    known: Option<&HashSet<RegisterId>>,
     planner: impl Fn(
         &ExecutionUnit<RegionedAbsoluteAddr>,
         &HashMap<BlockId, usize>,
@@ -133,10 +143,11 @@ fn convert(
             if !eu.blocks.contains_key(&pred) {
                 continue;
             }
-            if let Some(plan) = planner(eu, &predecessors, pred) {
-                let next = next_register.get_or_insert_with(|| {
-                    eu.register_map.keys().map(|r| r.0 + 1).max().unwrap_or(0)
-                });
+            if let Some(plan) = planner(eu, &predecessors, pred)
+                && known.is_none_or(|clear| clear.contains(&plan.cond))
+            {
+                let next = next_register
+                    .get_or_insert_with(|| eu.register_map.keys().map(|r| r.0).max().unwrap_or(0));
                 apply(eu, plan, next);
                 converted += 1;
             }
@@ -381,8 +392,13 @@ fn plan(
                 .filter(|((_, then_value), (_, else_value))| then_value != else_value)
                 .map(|((_, then_value), _)| chunks(eu, *then_value)),
         )
-        .sum::<usize>();
-    if then_arm.cost + else_arm.cost + selected > max_cost {
+        .try_fold(0usize, usize::checked_add)?;
+    if then_arm
+        .cost
+        .checked_add(else_arm.cost)?
+        .checked_add(selected)?
+        > max_cost
+    {
         return None;
     }
     Some(Plan {
@@ -429,8 +445,7 @@ fn apply(eu: &mut ExecutionUnit<RegionedAbsoluteAddr>, plan: Plan, next_register
             let selected = if merge {
                 param
             } else {
-                let selected = RegisterId(*next_register);
-                *next_register += 1;
+                let selected = next_register_id(&eu.register_map, next_register);
                 eu.register_map
                     .insert(selected, eu.register_map[&param].clone());
                 selected
@@ -444,8 +459,7 @@ fn apply(eu: &mut ExecutionUnit<RegionedAbsoluteAddr>, plan: Plan, next_register
         let value = if then_value == else_value {
             then_value
         } else {
-            let value = RegisterId(*next_register);
-            *next_register += 1;
+            let value = next_register_id(&eu.register_map, next_register);
             // The selected value keeps the arms' masks, so it is four-state
             // unless both arms are two-state.
             let ty = match (&eu.register_map[&then_value], &eu.register_map[&else_value]) {
@@ -622,7 +636,7 @@ mod tests {
     #[test]
     fn a_guarded_mux_uses_its_true_input_and_keeps_the_two_state_guard() {
         let mut eu = guarded_diamond();
-        assert_eq!(convert(&mut eu, guarded_select_plan), 1);
+        assert_eq!(convert(&mut eu, None, guarded_select_plan), 1);
         let entry = &eu.blocks[&BlockId(0)];
         assert_eq!(entry.terminator, SIRTerminator::Return);
         // For X or Z the original branch takes its false edge.
@@ -633,22 +647,22 @@ mod tests {
     fn keeps_guarded_muxes_with_a_different_predicate_or_a_lossy_conversion() {
         let mut eu = guarded_diamond();
         eu.blocks.get_mut(&BlockId(0)).unwrap().instructions[1] = load(0, 2, 1);
-        assert_eq!(convert(&mut eu, guarded_select_plan), 0);
+        assert_eq!(convert(&mut eu, None, guarded_select_plan), 0);
 
         let mut eu = guarded_diamond();
         eu.register_map
             .insert(RegisterId(5), RegisterType::Logic { width: 8 });
-        assert_eq!(convert(&mut eu, guarded_select_plan), 0);
+        assert_eq!(convert(&mut eu, None, guarded_select_plan), 0);
 
         let mut eu = guarded_diamond();
         eu.register_map.insert(RegisterId(5), bit(4));
-        assert_eq!(convert(&mut eu, guarded_select_plan), 0);
+        assert_eq!(convert(&mut eu, None, guarded_select_plan), 0);
     }
 
     #[test]
     fn converts_a_pure_diamond_to_a_mux_and_merges_the_join() {
         let mut eu = reset_diamond();
-        assert_eq!(if_convert(&mut eu, MAX_COST), 1);
+        assert_eq!(if_convert(&mut eu, MAX_COST, None), 1);
         assert_eq!(eu.blocks.len(), 1);
         let entry = &eu.blocks[&BlockId(0)];
         assert_eq!(entry.terminator, SIRTerminator::Return);
@@ -676,7 +690,7 @@ mod tests {
             true_block: (BlockId(1), vec![]),
             false_block: (BlockId(3), vec![RegisterId(2)]),
         };
-        assert_eq!(if_convert(&mut eu, MAX_COST), 1);
+        assert_eq!(if_convert(&mut eu, MAX_COST, None), 1);
         assert_eq!(eu.blocks.len(), 1);
         assert_eq!(
             eu.blocks[&BlockId(0)].instructions,
@@ -693,7 +707,7 @@ mod tests {
     #[test]
     fn converts_matching_stores_of_both_arms_to_one_selected_store() {
         let mut eu = stored_diamond();
-        assert_eq!(if_convert(&mut eu, MAX_COST), 1);
+        assert_eq!(if_convert(&mut eu, MAX_COST, None), 1);
         assert_eq!(eu.blocks.len(), 1);
         assert_eq!(
             eu.blocks[&BlockId(0)].instructions,
@@ -709,15 +723,28 @@ mod tests {
     }
 
     #[test]
+    fn selects_stores_with_a_sparse_register_map() {
+        let mut eu = stored_diamond();
+        eu.register_map.insert(RegisterId(usize::MAX), bit(8));
+        assert_eq!(if_convert(&mut eu, MAX_COST, None), 1);
+        eu.verify_result().unwrap();
+        assert!(
+            eu.blocks[&BlockId(0)]
+                .instructions
+                .contains(&mux(3, 0, 1, 2))
+        );
+    }
+
+    #[test]
     fn keeps_stores_that_only_one_arm_makes_or_that_an_arm_reads() {
         let mut eu = stored_diamond();
         eu.blocks.get_mut(&BlockId(2)).unwrap().instructions = vec![load(2, 2, 8)];
-        assert_eq!(if_convert(&mut eu, MAX_COST), 0);
+        assert_eq!(if_convert(&mut eu, MAX_COST, None), 0);
 
         let mut eu = stored_diamond();
         // The else arm reads the range the then arm writes.
         eu.blocks.get_mut(&BlockId(2)).unwrap().instructions = vec![load(2, 3, 8), store(3, 2, 8)];
-        assert_eq!(if_convert(&mut eu, MAX_COST), 0);
+        assert_eq!(if_convert(&mut eu, MAX_COST, None), 0);
 
         let mut eu = stored_diamond();
         let SIRInstruction::Store(_, _, _, _, triggers, _) =
@@ -729,7 +756,7 @@ mod tests {
             kind: celox_design::DomainKind::ClockPosedge,
             id: 0,
         });
-        assert_eq!(if_convert(&mut eu, MAX_COST), 0);
+        assert_eq!(if_convert(&mut eu, MAX_COST, None), 0);
     }
 
     #[test]
@@ -743,20 +770,20 @@ mod tests {
                 site_id: 0,
                 args: vec![],
             });
-        assert_eq!(if_convert(&mut eu, MAX_COST), 0);
+        assert_eq!(if_convert(&mut eu, MAX_COST, None), 0);
 
         let mut eu = reset_diamond();
         eu.register_map.insert(RegisterId(4), bit(3));
         let dynamic =
             SIRInstruction::Load(RegisterId(2), addr(2), SIROffset::Dynamic(RegisterId(4)), 8);
         eu.blocks.get_mut(&BlockId(2)).unwrap().instructions = vec![dynamic];
-        assert_eq!(if_convert(&mut eu, MAX_COST), 0);
+        assert_eq!(if_convert(&mut eu, MAX_COST, None), 0);
     }
 
     #[test]
     fn keeps_diamonds_over_the_cost_budget() {
         let mut eu = reset_diamond();
-        assert_eq!(if_convert(&mut eu, 2), 0);
+        assert_eq!(if_convert(&mut eu, 2, None), 0);
         assert_eq!(eu.blocks.len(), 4);
     }
 
@@ -776,7 +803,7 @@ mod tests {
         };
         // b3 has three predecessors: the inner diamond converts without
         // merging it, then the outer one merges it.
-        assert_eq!(if_convert(&mut eu, MAX_COST), 2);
+        assert_eq!(if_convert(&mut eu, MAX_COST, None), 2);
         assert_eq!(eu.blocks.len(), 1);
         let entry = &eu.blocks[&BlockId(0)];
         assert_eq!(
@@ -802,7 +829,7 @@ mod tests {
             block(5, vec![], vec![load(5, 6, 8)], jump(6, vec![5])),
             block(6, vec![6], vec![store(7, 6, 8)], SIRTerminator::Return),
         ]);
-        assert_eq!(if_convert(&mut eu, MAX_COST), 2);
+        assert_eq!(if_convert(&mut eu, MAX_COST, None), 2);
         assert_eq!(eu.blocks.len(), 1);
         let entry = &eu.blocks[&BlockId(0)];
         let count = |pattern: fn(&SIRInstruction<RegionedAbsoluteAddr>) -> bool| {
