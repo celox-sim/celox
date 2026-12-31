@@ -178,31 +178,22 @@ pub(super) fn fold_branch_differences(func: &mut MFunction) {
     }
 }
 
-/// Shorten private chains without duplicating any shared subexpression. Fold
-/// complemented leaves with De Morgan's law so an ANDN chain becomes an OR
-/// tree followed by one ANDN, instead of losing the target's NOT/AND fusion.
-pub(super) fn balance_private_bitwise_trees(func: &mut MFunction) {
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    struct Operation {
-        and: bool,
-        word32: bool,
-    }
-    #[derive(Clone, Copy)]
-    enum Definition {
-        Binary(Operation, VReg, VReg),
-        Not(VReg),
-    }
-    fn operands(inst: &MInst) -> Option<(Operation, VReg, VReg)> {
-        let (and, word32, lhs, rhs) = match *inst {
-            MInst::And { lhs, rhs, .. } => (true, false, lhs, rhs),
-            MInst::And32 { lhs, rhs, .. } => (true, true, lhs, rhs),
-            MInst::Or { lhs, rhs, .. } => (false, false, lhs, rhs),
-            MInst::Or32 { lhs, rhs, .. } => (false, true, lhs, rhs),
-            _ => return None,
-        };
-        Some((Operation { and, word32 }, lhs, rhs))
-    }
-    fn instruction(op: Operation, dst: VReg, lhs: VReg, rhs: VReg) -> MInst {
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct TreeOp {
+    and: bool,
+    word32: bool,
+}
+
+fn schedule_bitwise_tree(
+    op: TreeOp,
+    dst: VReg,
+    positive: &[(VReg, usize)],
+    negative: &[(VReg, usize)],
+    vregs: &mut VRegAllocator,
+    descs: &mut Vec<SpillDesc>,
+    scheduled: &mut Vec<(usize, MInst)>,
+) -> Option<MInst> {
+    fn instruction(op: TreeOp, dst: VReg, lhs: VReg, rhs: VReg) -> MInst {
         match (op.and, op.word32) {
             (true, false) => MInst::And { dst, lhs, rhs },
             (true, true) => MInst::And32 { dst, lhs, rhs },
@@ -211,22 +202,88 @@ pub(super) fn balance_private_bitwise_trees(func: &mut MFunction) {
         }
     }
     fn tree(
-        op: Operation,
+        op: TreeOp,
         values: &[(VReg, usize)],
         vregs: &mut VRegAllocator,
-        descs: &mut Vec<SpillDesc>,
         scheduled: &mut Vec<(usize, MInst)>,
-    ) -> (VReg, usize) {
+    ) -> Option<(VReg, usize)> {
         if values.len() == 1 {
-            return values[0];
+            return Some(values[0]);
         }
         let middle = values.len() / 2;
-        let (lhs, lhs_ready) = tree(op, &values[..middle], vregs, descs, scheduled);
-        let (rhs, rhs_ready) = tree(op, &values[middle..], vregs, descs, scheduled);
-        let dst = alloc_transient_vreg(vregs, descs);
+        let (lhs, lhs_ready) = tree(op, &values[..middle], vregs, scheduled)?;
+        let (rhs, rhs_ready) = tree(op, &values[middle..], vregs, scheduled)?;
+        let dst = vregs.try_alloc().ok()?;
         let ready = lhs_ready.max(rhs_ready);
         scheduled.push((ready, instruction(op, dst, lhs, rhs)));
-        (dst, ready)
+        Some((dst, ready))
+    }
+
+    // Several roots may already have scheduled instructions in this block.
+    // On exhaustion rewind just the current root, including both subtrees.
+    let checkpoint = scheduled.len();
+    let mut next = vregs.clone();
+    let root = (|| {
+        let positive = if positive.is_empty() {
+            None
+        } else {
+            Some(tree(op, positive, &mut next, scheduled)?.0)
+        };
+        let result = if negative.is_empty() {
+            positive?
+        } else {
+            let (negative, position) = tree(
+                TreeOp { and: !op.and, ..op },
+                negative,
+                &mut next,
+                scheduled,
+            )?;
+            let inverted = next.try_alloc().ok()?;
+            scheduled.push((
+                position,
+                MInst::BitNot {
+                    dst: inverted,
+                    src: negative,
+                },
+            ));
+            if let Some(positive) = positive {
+                return Some(instruction(op, dst, inverted, positive));
+            }
+            inverted
+        };
+        Some(if op.word32 {
+            MInst::Mov32 { dst, src: result }
+        } else {
+            MInst::Mov { dst, src: result }
+        })
+    })();
+    if root.is_some() {
+        descs.resize_with(next.count() as usize, SpillDesc::transient);
+        *vregs = next;
+    } else {
+        scheduled.truncate(checkpoint);
+    }
+    root
+}
+
+/// Shorten private chains without duplicating any shared subexpression. Fold
+/// complemented leaves with De Morgan's law so an ANDN chain becomes an OR
+/// tree followed by one ANDN, instead of losing the target's NOT/AND fusion.
+pub(super) fn balance_private_bitwise_trees(func: &mut MFunction) {
+    #[derive(Clone, Copy)]
+    enum Definition {
+        Binary(TreeOp, VReg, VReg),
+        Not(VReg),
+    }
+    fn operands(inst: &MInst) -> Option<(TreeOp, VReg, VReg)> {
+        let (and, word32, lhs, rhs) = match *inst {
+            MInst::And { lhs, rhs, .. } => (true, false, lhs, rhs),
+            MInst::And32 { lhs, rhs, .. } => (true, true, lhs, rhs),
+            MInst::Or { lhs, rhs, .. } => (false, false, lhs, rhs),
+            MInst::Or32 { lhs, rhs, .. } => (false, true, lhs, rhs),
+            _ => return None,
+        };
+        Some((TreeOp { and, word32 }, lhs, rhs))
     }
     let mut definitions = vec![None; func.vregs.count() as usize];
     let mut available = vec![None; definitions.len()];
@@ -309,39 +366,16 @@ pub(super) fn balance_private_bitwise_trees(func: &mut MFunction) {
                 block.push(inst);
                 continue;
             }
-            let vregs = &mut func.vregs;
-            let descs = &mut func.spill_descs;
-            let positive =
-                (!positive.is_empty()).then(|| tree(op, &positive, vregs, descs, &mut scheduled));
-            let result = if negative.is_empty() {
-                positive.unwrap().0
-            } else {
-                let (negative, position) = tree(
-                    Operation { and: !op.and, ..op },
-                    &negative,
-                    vregs,
-                    descs,
-                    &mut scheduled,
-                );
-                let inverted = alloc_transient_vreg(vregs, descs);
-                scheduled.push((
-                    position,
-                    MInst::BitNot {
-                        dst: inverted,
-                        src: negative,
-                    },
-                ));
-                if let Some((positive, _)) = positive {
-                    block.push(instruction(op, dst, inverted, positive));
-                    continue;
-                }
-                inverted
-            };
-            block.push(if op.word32 {
-                MInst::Mov32 { dst, src: result }
-            } else {
-                MInst::Mov { dst, src: result }
-            });
+            let root = schedule_bitwise_tree(
+                op,
+                dst,
+                &positive,
+                &negative,
+                &mut func.vregs,
+                &mut func.spill_descs,
+                &mut scheduled,
+            );
+            block.push(root.unwrap_or(inst));
         }
         if !scheduled.is_empty() {
             // Rebuilding at the root would keep every leaf live until then.

@@ -889,17 +889,6 @@ fn emit_partial_load_forward(
     true
 }
 
-pub(super) fn alloc_transient_vreg(
-    vregs: &mut VRegAllocator,
-    spill_descs: &mut Vec<SpillDesc>,
-) -> VReg {
-    let vreg = vregs.alloc();
-    while spill_descs.len() <= vreg.0 as usize {
-        spill_descs.push(SpillDesc::transient());
-    }
-    vreg
-}
-
 #[derive(Default)]
 struct LaterDirectStores {
     sim_state: BTreeMap<i32, u8>,
