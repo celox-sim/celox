@@ -1,1 +1,6 @@
-Address review 5113415575. Detect assignment, increment and decrement syntax before a saved temporary can hide side effects from an asynchronous PLA watcher. Check the diagnostic and preserve synchronous evaluation.
+Revision history for #7757:
+
+rev 2 (content) 2026-12-31 23:38 UTC — Address review 5113415575. Detect assignment, increment and decrement syntax before a saved temporary can hide side effects from an asynchronous PLA watcher. Check the diagnostic and preserve synchronous evaluation.
+rev 1 (initial) 2026-12-31 23:38 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7757,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"dbcf12bb397e5475962320ec6e747159cb096ea3","timestamp_iso":"2026-12-31T23:38:33Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"dbcf12bb397e5475962320ec6e747159cb096ea3","new_sha":"9b893736ea45c49703b7c4fd1d6844c4e5f3dcc5","timestamp_iso":"2026-12-31T23:38:33Z","reason":"Address review 5113415575. Detect assignment, increment and decrement syntax before a saved temporary can hide side effects from an asynchronous PLA watcher. Check the diagnostic and preserve synchronous evaluation.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/dbcf12bb397e5475962320ec6e747159cb096ea3...9b893736ea45c49703b7c4fd1d6844c4e5f3dcc5"}]} -->
