@@ -818,6 +818,49 @@ fn indirect_read_does_not_block_direct_state_dead_store_elimination() {
 }
 
 #[test]
+fn keep_the_partial_load_if_no_shift_register_is_available() {
+    for offset in [i32::MIN, i32::MAX - 7] {
+        let mut func = make_func(
+            vec![
+                MInst::Load {
+                    dst: VReg(0),
+                    base: BaseReg::SimState,
+                    offset,
+                    size: OpSize::S64,
+                },
+                MInst::Load {
+                    dst: VReg(1),
+                    base: BaseReg::SimState,
+                    offset: offset + 7,
+                    size: OpSize::S8,
+                },
+                MInst::Load {
+                    dst: VReg(2),
+                    base: BaseReg::SimState,
+                    offset: offset + 7,
+                    size: OpSize::S8,
+                },
+            ],
+            3,
+        );
+        func.vregs.set_next_for_test(u32::MAX);
+        forward_local_store_loads(&mut func);
+
+        // The retained read can itself forward without allocating a helper.
+        assert_eq!(func.vregs.count(), u32::MAX);
+        assert_eq!(func.spill_descs.len(), 3);
+        assert!(matches!(
+            &func.blocks[0].insts[..],
+            [
+                MInst::Load { dst: VReg(0), .. },
+                MInst::Load { dst: VReg(1), offset: off, .. },
+                MInst::AndImm { dst: VReg(2), src: VReg(1), imm: 0xff },
+            ] if *off == offset + 7
+        ));
+    }
+}
+
+#[test]
 fn partial_load_uses_smallest_covering_value() {
     let mut func = make_func(
         vec![
