@@ -13,14 +13,14 @@
 //! (`Unknown`, one exact constant, `Overdefined`) rather than by path cloning.
 
 use super::pass_manager::ExecutionUnitPass;
-use super::shared::{collect_all_used_registers, def_reg};
+use super::shared::{collect_all_used_registers, def_reg, same_width};
 use crate::PassOptions;
 use crate::ir::cfg::SirCfg;
 use crate::ir::*;
 use crate::{HashMap, HashSet};
 use num_bigint::BigUint;
-use num_traits::{One, ToPrimitive, Zero};
-use std::cmp::{Ordering, Reverse};
+use num_traits::{One, Zero};
+use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -92,20 +92,17 @@ impl ExecutionUnitPass for ControlFlowSimplifyPass {
 
         let mut changed = false;
         loop {
-            let known_two_state =
-                super::sir_analysis::known_two_state_registers_for_options(eu, options);
-            let analysis = analyze(eu, known_two_state.as_ref());
+            let known_two_state = super::sir_analysis::proven_clear_registers(eu, options);
+            let analysis = analyze(eu, known_two_state.as_ref(), options.four_state);
 
             // Rewrite only from the final SCCP lattice.  In particular, an
             // overdefined condition never gets treated as a boolean just
             // because one predecessor happened to carry a constant value.
-            let sccp_changed =
-                apply_sccp_rewrites(eu, &analysis, options.four_state, known_two_state.as_ref());
+            let sccp_changed = apply_sccp_rewrites(eu, &analysis, known_two_state.as_ref());
             drop(analysis);
             drop(known_two_state);
 
-            let known_two_state =
-                super::sir_analysis::known_two_state_registers_for_options(eu, options);
+            let known_two_state = super::sir_analysis::proven_clear_registers(eu, options);
             // Constant propagation handles values known independently of
             // control flow.  The second proof is deliberately different: a
             // block reached only through a dominating branch edge has a known
@@ -120,7 +117,7 @@ impl ExecutionUnitPass for ControlFlowSimplifyPass {
             // is true, later comparisons against different exact constants
             // cannot be true and their pure decision blocks can be bypassed.
             let correlated_thread_changed =
-                thread_correlated_case_edges(eu, options.four_state, known_two_state.as_ref());
+                thread_correlated_case_edges(eu, known_two_state.as_ref());
             if !sccp_changed && !dominated_mux_changed && !correlated_thread_changed {
                 break;
             }
@@ -160,11 +157,10 @@ impl ExecutionUnitPass for PostGvnCfgCleanupPass {
 
         let mut changed = false;
         loop {
-            let known_two_state =
-                super::sir_analysis::known_two_state_registers_for_options(eu, options);
+            let known_two_state = super::sir_analysis::proven_clear_registers(eu, options);
             let dominated_mux_changed = simplify_dominated_muxes(eu, known_two_state.as_ref());
             let correlated_thread_changed =
-                thread_correlated_case_edges(eu, options.four_state, known_two_state.as_ref());
+                thread_correlated_case_edges(eu, known_two_state.as_ref());
             if !dominated_mux_changed && !correlated_thread_changed {
                 break;
             }
@@ -233,7 +229,6 @@ fn remove_unreachable_blocks(eu: &mut ExecutionUnit<RegionedAbsoluteAddr>) -> bo
 fn apply_sccp_rewrites(
     eu: &mut ExecutionUnit<RegionedAbsoluteAddr>,
     analysis: &Analysis,
-    four_state: bool,
     known_two_state: Option<&HashSet<RegisterId>>,
 ) -> bool {
     let mut changed = false;
@@ -248,23 +243,22 @@ fn apply_sccp_rewrites(
             let replacement = def_reg(instruction)
                 .and_then(|dst| match analysis.values.get(&dst) {
                     Some(LatticeValue::Constant(value))
-                        if !matches!(
-                            instruction,
-                            SIRInstruction::Imm(_, current) if current == value
-                        ) =>
+                        if (value.mask.is_zero()
+                            || matches!(
+                                eu.register_map.get(&dst),
+                                Some(RegisterType::Logic { .. })
+                            ))
+                            && !matches!(
+                                instruction,
+                                SIRInstruction::Imm(_, current) if current == value
+                            ) =>
                     {
                         Some(SIRInstruction::Imm(dst, value.clone()))
                     }
                     _ => None,
                 })
                 .or_else(|| {
-                    algebraic_replacement(
-                        instruction,
-                        analysis,
-                        &eu.register_map,
-                        four_state,
-                        known_two_state,
-                    )
+                    algebraic_replacement(instruction, analysis, &eu.register_map, known_two_state)
                 })
                 .or_else(|| match instruction {
                     SIRInstruction::Mux(dst, condition, then_value, else_value) => {
@@ -327,11 +321,27 @@ fn apply_sccp_rewrites(
     changed
 }
 
+// A signed narrow left operand can be sign extended while the right
+// operand is zero extended. The low source bits still cancel.
+fn self_cancels(
+    types: &HashMap<RegisterId, RegisterType>,
+    dst: RegisterId,
+    src: RegisterId,
+) -> bool {
+    types
+        .get(&dst)
+        .zip(types.get(&src))
+        .is_some_and(|(out, arg)| !arg.is_signed() || out.width() <= arg.width())
+}
+
+fn positive_one(signed: bool, width: usize) -> bool {
+    !signed || width > 1
+}
+
 fn algebraic_replacement(
     instruction: &SIRInstruction<RegionedAbsoluteAddr>,
     analysis: &Analysis,
     types: &HashMap<RegisterId, RegisterType>,
-    four_state: bool,
     known_two_state: Option<&HashSet<RegisterId>>,
 ) -> Option<SIRInstruction<RegionedAbsoluteAddr>> {
     let SIRInstruction::Binary(dst, lhs, op, rhs) = instruction else {
@@ -352,16 +362,12 @@ fn algebraic_replacement(
     let identity = |source| {
         same_type(*dst, source).then_some(SIRInstruction::Unary(*dst, UnaryOp::Ident, source))
     };
-    let two_state = |source| {
-        !four_state
-            || matches!(types.get(&source), Some(RegisterType::Bit { .. }))
-            || known_two_state.is_some_and(|known| known.contains(&source))
-    };
+    let two_state = |source| known_two_state.is_none_or(|known| known.contains(&source));
 
     if lhs == rhs {
         match op {
             BinaryOp::And | BinaryOp::Or if two_state(*lhs) => return identity(*lhs),
-            BinaryOp::Sub | BinaryOp::Xor if two_state(*lhs) => {
+            BinaryOp::Sub | BinaryOp::Xor if two_state(*lhs) && self_cancels(types, *dst, *lhs) => {
                 return Some(SIRInstruction::Imm(*dst, SIRValue::new(0u8)));
             }
             _ => {}
@@ -379,7 +385,17 @@ fn algebraic_replacement(
         BinaryOp::Add | BinaryOp::Or | BinaryOp::Xor if is_zero(*rhs) && two_state(*lhs) => {
             identity(*lhs)
         }
-        BinaryOp::Mul if is_one(*lhs) && two_state(*rhs) => identity(*rhs),
+        // A signed one-bit literal with payload 1 represents -1. Promotion
+        // can therefore change the sign of the product.
+        BinaryOp::Mul
+            if is_one(*lhs)
+                && two_state(*rhs)
+                && types
+                    .get(lhs)
+                    .is_some_and(|t| positive_one(t.is_signed(), t.width())) =>
+        {
+            identity(*rhs)
+        }
         BinaryOp::Mul if is_one(*rhs) && two_state(*lhs) => identity(*lhs),
         BinaryOp::Shl | BinaryOp::Shr | BinaryOp::Sar if is_zero(*rhs) => identity(*lhs),
         BinaryOp::And => {
@@ -412,7 +428,7 @@ fn simplify_dominated_muxes(
     let Ok(cfg) = SirCfg::analyze_forward_structure(eu) else {
         return false;
     };
-    let parameter_facts = collect_edge_parameter_facts(eu);
+    let parameter_facts = collect_edge_parameter_facts(eu, known_two_state);
     let mut branch_facts = HashMap::<RegisterId, Vec<(BlockId, BlockId, bool)>>::default();
     for block in eu.blocks.values() {
         if let SIRTerminator::Branch {
@@ -420,7 +436,10 @@ fn simplify_dominated_muxes(
             true_block,
             false_block,
         } = &block.terminator
+            && known_two_state.is_none_or(|known| known.contains(cond))
         {
+            // A branch inspects the payload, while a Mux merges its arms
+            // on X/Z. A taken edge alone cannot establish a clear mask.
             branch_facts.entry(*cond).or_default().extend([
                 (block.id, true_block.0, true),
                 (block.id, false_block.0, false),
@@ -468,7 +487,9 @@ fn simplify_dominated_muxes(
             }
 
             match instruction {
-                SIRInstruction::Unary(dst, UnaryOp::Ident | UnaryOp::ToTwoState, source) => {
+                SIRInstruction::Unary(dst, UnaryOp::Ident | UnaryOp::ToTwoState, source)
+                    if same_width(&eu.register_map, *dst, *source) =>
+                {
                     if let Some(&(root, inverted)) = aliases.get(source) {
                         aliases.insert(*dst, (root, inverted));
                     } else {
@@ -529,6 +550,7 @@ fn branch_edge_dominates_block(
 /// one unproven edge makes the result unknown at the join.
 fn collect_edge_parameter_facts(
     eu: &ExecutionUnit<RegionedAbsoluteAddr>,
+    known_two_state: Option<&HashSet<RegisterId>>,
 ) -> HashMap<(BlockId, RegisterId), bool> {
     let mut incoming =
         HashMap::<BlockId, Vec<(Vec<RegisterId>, Option<(RegisterId, bool)>)>>::default();
@@ -572,6 +594,10 @@ fn collect_edge_parameter_facts(
 
     let mut facts = HashMap::default();
     for (&target, edges) in &incoming {
+        // The entry has another predecessor, the caller.
+        if target == eu.entry_block_id {
+            continue;
+        }
         let Some(block) = eu.blocks.get(&target) else {
             continue;
         };
@@ -583,7 +609,9 @@ fn collect_edge_parameter_facts(
                     valid = false;
                     break;
                 };
-                if arguments.get(index) != Some(condition) {
+                if arguments.get(index) != Some(condition)
+                    || known_two_state.is_some_and(|known| !known.contains(condition))
+                {
                     valid = false;
                     break;
                 }
@@ -754,7 +782,6 @@ struct CaseThreadPlan {
 /// linear in CFG size plus one constant lookup per candidate edge.
 fn thread_correlated_case_edges(
     eu: &mut ExecutionUnit<RegionedAbsoluteAddr>,
-    four_state: bool,
     known_two_state: Option<&HashSet<RegisterId>>,
 ) -> bool {
     let Ok(cfg) = SirCfg::analyze_forward_structure(eu) else {
@@ -769,7 +796,6 @@ fn thread_correlated_case_edges(
         &definitions,
         &repeated_booleans,
         &edges,
-        four_state,
         known_two_state,
     );
     let transparent_targets = transparent_jump_targets(eu, &cfg);
@@ -1205,7 +1231,6 @@ fn analyze_correlated_facts(
     definitions: &HashMap<RegisterId, (BlockId, usize)>,
     repeated_booleans: &HashSet<RegisterId>,
     edges: &[Vec<CorrelatedEdge>],
-    four_state: bool,
     known_two_state: Option<&HashSet<RegisterId>>,
 ) -> Vec<Vec<Option<Arc<CorrelatedFacts>>>> {
     let mut incoming = vec![Vec::<(usize, usize)>::new(); cfg.block_ids.len()];
@@ -1262,7 +1287,6 @@ fn analyze_correlated_facts(
                     cfg.block_ids[source],
                     outgoing.truth,
                     facts,
-                    four_state,
                     known_two_state,
                 )
             });
@@ -1287,7 +1311,6 @@ fn facts_on_correlated_edge(
     source: BlockId,
     truth: Option<bool>,
     facts: &Arc<CorrelatedFacts>,
-    four_state: bool,
     known_two_state: Option<&HashSet<RegisterId>>,
 ) -> Option<Arc<CorrelatedFacts>> {
     let Some(truth) = truth else {
@@ -1306,13 +1329,7 @@ fn facts_on_correlated_edge(
     if let Some((selector, constant, equal_when_true)) =
         exact_equality_predicate(eu, definitions, *cond, known_two_state)
     {
-        // In four-state mode, taking the false edge of `selector != C` can
-        // happen when `selector` has X/Z bits, so only the true edge of a
-        // positive equality (or a selector proven two-state) proves
-        // `selector === C` (zero unknown mask).
-        if truth == equal_when_true
-            && (!four_state || truth || known_two_state.is_none_or(|k| k.contains(&selector)))
-        {
+        if truth == equal_when_true {
             if facts
                 .equalities
                 .get(&selector)
@@ -1383,6 +1400,19 @@ fn repeated_branch_predicates(
         .collect()
 }
 
+// An exact case must not match a masked selector. A case comparison
+// includes the mask. Ordinary comparisons can produce X, and a wildcard
+// comparison can match any unknown bit in its right operand.
+fn proves_equality(
+    known: bool,
+    case_eq: bool,
+    wildcard_rhs: bool,
+    unknown_edge: bool,
+    equal_edge: bool,
+) -> bool {
+    known || case_eq || (!wildcard_rhs && unknown_edge != equal_edge)
+}
+
 /// Return `(selector, constant, condition_is_true_when_equal)` for an exact
 /// equality predicate, following the normal boolean aliases emitted by SIR
 /// lowering.
@@ -1393,9 +1423,13 @@ fn exact_equality_predicate(
     known_two_state: Option<&HashSet<RegisterId>>,
 ) -> Option<(RegisterId, ExactCaseConstant, bool)> {
     let mut inverted = false;
+    // A raw X has payload one. LogicNot preserves X until ToTwoState
+    // maps it to zero. Walking backwards, the conversion nearest to
+    // the comparison determines which edge its X result would take.
+    let mut unknown_edge = true;
     let mut seen = HashSet::default();
     let (lhs, op, rhs) = loop {
-        if !seen.insert(condition) {
+        if !seen.insert(condition) || eu.register_map.get(&condition)?.width() != 1 {
             return None;
         }
         let &(block, index) = definitions.get(&condition)?;
@@ -1404,7 +1438,11 @@ fn exact_equality_predicate(
                 condition = *source;
                 inverted = !inverted;
             }
-            SIRInstruction::Unary(_, UnaryOp::Ident | UnaryOp::ToTwoState, source) => {
+            SIRInstruction::Unary(_, UnaryOp::Ident, source) => {
+                condition = *source;
+            }
+            SIRInstruction::Unary(_, UnaryOp::ToTwoState, source) => {
+                unknown_edge = inverted;
                 condition = *source;
             }
             SIRInstruction::Binary(_, lhs, op, rhs)
@@ -1425,22 +1463,26 @@ fn exact_equality_predicate(
 
     let left_constant = exact_case_constant(eu, definitions, lhs, known_two_state);
     let right_constant = exact_case_constant(eu, definitions, rhs, known_two_state);
-    let (selector, constant) = match (left_constant, right_constant) {
-        (None, Some(constant)) => (
-            canonical_case_register(eu, definitions, lhs, known_two_state),
-            constant,
-        ),
-        (Some(constant), None) => (
-            canonical_case_register(eu, definitions, rhs, known_two_state),
-            constant,
-        ),
+    let (input, constant) = match (left_constant, right_constant) {
+        (None, Some(constant)) => (lhs, constant),
+        (Some(constant), None) => (rhs, constant),
         _ => return None,
     };
+    let selector = canonical_case_register(eu, definitions, input, known_two_state);
     if eu.register_map.get(&selector)?.width() != constant.width {
         return None;
     }
     let raw_equal_when_true = matches!(op, BinaryOp::Eq | BinaryOp::EqCase | BinaryOp::EqWildcard);
-    Some((selector, constant, raw_equal_when_true ^ inverted))
+    let equal_edge = raw_equal_when_true ^ inverted;
+    let wildcard_rhs = matches!(op, BinaryOp::EqWildcard | BinaryOp::NeWildcard) && input == rhs;
+    proves_equality(
+        known_two_state.is_none_or(|known| known.contains(&selector)),
+        op == BinaryOp::EqCase,
+        wildcard_rhs,
+        unknown_edge,
+        equal_edge,
+    )
+    .then_some((selector, constant, equal_edge))
 }
 
 fn exact_case_constant(
@@ -1459,11 +1501,14 @@ fn exact_case_constant(
                     value.payload.to_u64_digits(),
                 ));
             }
-            SIRInstruction::Unary(_, UnaryOp::Ident, source) => {
+            SIRInstruction::Unary(_, UnaryOp::Ident, source)
+                if same_width(&eu.register_map, register, *source) =>
+            {
                 register = *source;
             }
             SIRInstruction::Unary(_, UnaryOp::ToTwoState, source)
-                if known_two_state.is_none_or(|known| known.contains(source)) =>
+                if same_width(&eu.register_map, register, *source)
+                    && known_two_state.is_none_or(|known| known.contains(source)) =>
             {
                 register = *source;
             }
@@ -1485,11 +1530,14 @@ fn canonical_case_register(
             break;
         };
         match &eu.blocks[&block].instructions[index] {
-            SIRInstruction::Unary(_, UnaryOp::Ident, source) => {
+            SIRInstruction::Unary(_, UnaryOp::Ident, source)
+                if same_width(&eu.register_map, register, *source) =>
+            {
                 register = *source;
             }
             SIRInstruction::Unary(_, UnaryOp::ToTwoState, source)
-                if known_two_state.is_none_or(|known| known.contains(source)) =>
+                if same_width(&eu.register_map, register, *source)
+                    && known_two_state.is_none_or(|known| known.contains(source)) =>
             {
                 register = *source;
             }
@@ -1512,11 +1560,14 @@ fn resolve_thread_condition(
             break;
         };
         match &eu.blocks[&block].instructions[index] {
-            SIRInstruction::Unary(_, UnaryOp::Ident, source) => {
+            SIRInstruction::Unary(_, UnaryOp::Ident, source)
+                if same_width(&eu.register_map, register, *source) =>
+            {
                 register = *source;
             }
             SIRInstruction::Unary(_, UnaryOp::ToTwoState, source)
-                if known_two_state.is_none_or(|known| known.contains(source)) =>
+                if same_width(&eu.register_map, register, *source)
+                    && known_two_state.is_none_or(|known| known.contains(source)) =>
             {
                 register = *source;
             }
@@ -1684,13 +1735,12 @@ fn rematerialize_case_values(
         );
     }
 
-    let mut next_register = eu
+    let mut last_register = eu
         .register_map
         .keys()
         .map(|register| register.0)
         .max()
-        .unwrap_or(0)
-        .saturating_add(1);
+        .unwrap_or(0);
 
     let mut first = 0usize;
     while first < requests.len() {
@@ -1707,11 +1757,7 @@ fn rematerialize_case_values(
                 if cloned.contains_key(&old) {
                     continue;
                 }
-                while eu.register_map.contains_key(&RegisterId(next_register)) {
-                    next_register = next_register.saturating_add(1);
-                }
-                let new = RegisterId(next_register);
-                next_register = next_register.saturating_add(1);
+                let new = super::shared::next_register_id(&eu.register_map, &mut last_register);
                 let Some((source, ty)) = source_values.get(&old) else {
                     return;
                 };
@@ -1806,6 +1852,7 @@ fn replace_register_uses_in_block(
 fn analyze(
     eu: &ExecutionUnit<RegionedAbsoluteAddr>,
     known_two_state: Option<&HashSet<RegisterId>>,
+    four_state: bool,
 ) -> Analysis {
     let mut edges = HashMap::<BlockId, Vec<Edge>>::default();
     let users = sccp_use_blocks(eu);
@@ -1849,6 +1896,13 @@ fn analyze(
     // Runtime-dependent values only need a membership bit, not space for two
     // arbitrary-width integers in every hash bucket.
     let mut values = LatticeValues::default();
+    // Function entry arguments come from the caller. Even a constant
+    // backedge cannot restrict the first invocation.
+    if let Some(entry) = eu.blocks.get(&eu.entry_block_id) {
+        for &parameter in &entry.params {
+            values.insert(parameter, LatticeValue::Overdefined);
+        }
+    }
     let mut executable = HashSet::default();
     let mut queued = HashSet::default();
     let mut worklist = VecDeque::new();
@@ -1876,8 +1930,13 @@ fn analyze(
             let Some(dst) = def_reg(instruction) else {
                 continue;
             };
-            let result =
-                evaluate_instruction(instruction, &values, &eu.register_map, known_two_state);
+            let result = evaluate_instruction(
+                instruction,
+                &values,
+                &eu.register_map,
+                known_two_state,
+                four_state,
+            );
             if merge_value(&mut values, dst, result) {
                 if let Some(blocks) = users.get(&dst) {
                     for &user in blocks {
@@ -2002,6 +2061,7 @@ fn evaluate_instruction(
     values: &LatticeValues,
     types: &HashMap<RegisterId, RegisterType>,
     known_two_state: Option<&HashSet<RegisterId>>,
+    four_state: bool,
 ) -> LatticeValue {
     let state = |register: RegisterId| {
         values
@@ -2009,379 +2069,116 @@ fn evaluate_instruction(
             .cloned()
             .unwrap_or(LatticeValue::Unknown)
     };
-    let unary =
-        |source: RegisterId, f: fn(&SIRValue, &RegisterType) -> Option<SIRValue>| match state(
-            source,
-        ) {
-            LatticeValue::Unknown => LatticeValue::Unknown,
-            LatticeValue::Overdefined => LatticeValue::Overdefined,
-            LatticeValue::Constant(value) => types
-                .get(&source)
-                .and_then(|ty| f(&value, ty))
-                .map(LatticeValue::Constant)
-                .unwrap_or(LatticeValue::Overdefined),
-        };
-    let binary = |lhs: RegisterId,
-                  rhs: RegisterId,
-                  f: &dyn Fn(&SIRValue, &SIRValue, &RegisterType) -> Option<SIRValue>,
-                  dst: RegisterId| {
-        match (state(lhs), state(rhs)) {
-            (LatticeValue::Unknown, _) | (_, LatticeValue::Unknown) => LatticeValue::Unknown,
-            (LatticeValue::Overdefined, _) | (_, LatticeValue::Overdefined) => {
-                LatticeValue::Overdefined
-            }
-            (LatticeValue::Constant(lhs), LatticeValue::Constant(rhs)) => types
-                .get(&dst)
-                .and_then(|ty| f(&lhs, &rhs, ty))
-                .map(LatticeValue::Constant)
-                .unwrap_or(LatticeValue::Overdefined),
-        }
-    };
+    let constant =
+        |value: Option<SIRValue>| value.map_or(LatticeValue::Overdefined, LatticeValue::Constant);
 
     match instruction {
-        SIRInstruction::Imm(_, value) => LatticeValue::Constant(value.clone()),
-        SIRInstruction::Unary(dst, op, source) => match op {
-            UnaryOp::Float { .. } | UnaryOp::ToPlanes | UnaryOp::FromPlanes => {
-                LatticeValue::Overdefined
+        SIRInstruction::Imm(_, value) => {
+            // The interpreter drops the mask at materialization in two-state
+            // mode, before any user (including ToTwoState) observes the value.
+            let value = if four_state {
+                value.clone()
+            } else {
+                SIRValue::new(value.payload.clone())
+            };
+            LatticeValue::Constant(value)
+        }
+        SIRInstruction::Unary(dst, op, source) => {
+            if matches!(
+                op,
+                UnaryOp::Float { .. }
+                    | UnaryOp::ToPlanes
+                    | UnaryOp::FromPlanes
+                    | UnaryOp::PopCount
+                    | UnaryOp::CountLeadingZeros
+                    | UnaryOp::CountTrailingZeros
+            ) {
+                return LatticeValue::Overdefined;
             }
-            UnaryOp::Ident => state(*source),
-            UnaryOp::ToTwoState => unary(*source, |value, ty| {
-                let width_mask = width_mask(ty.width());
-                Some(SIRValue::new(
-                    (&value.payload & (&width_mask ^ &value.mask)) & width_mask,
-                ))
-            }),
-            UnaryOp::LogicNot => unary(*source, |value, ty| {
-                let wmask = width_mask(ty.width());
-                let known_ones = (&value.payload & &wmask) & (&wmask ^ (&value.mask & &wmask));
-                if !known_ones.is_zero() {
-                    Some(SIRValue::new(0u8))
-                } else if (&value.mask & &wmask).is_zero() {
-                    Some(SIRValue::new(1u8))
-                } else {
-                    None
-                }
-            }),
-            UnaryOp::Or => unary(*source, |value, ty| {
-                let wmask = width_mask(ty.width());
-                let known_ones = (&value.payload & &wmask) & (&wmask ^ (&value.mask & &wmask));
-                if !known_ones.is_zero() {
-                    Some(SIRValue::new(1u8))
-                } else if (&value.mask & &wmask).is_zero() {
-                    Some(SIRValue::new(0u8))
-                } else {
-                    None
-                }
-            }),
-            UnaryOp::And => unary(*source, |value, ty| {
-                let wmask = width_mask(ty.width());
-                let known_zeros =
-                    (&wmask ^ (&value.payload & &wmask)) & (&wmask ^ (&value.mask & &wmask));
-                if !known_zeros.is_zero() {
-                    Some(SIRValue::new(0u8))
-                } else if (&value.mask & &wmask).is_zero() {
-                    Some(SIRValue::new(1u8))
-                } else {
-                    None
-                }
-            }),
-            UnaryOp::Xor => unary(*source, |value, _| {
-                value.mask.is_zero().then(|| {
-                    let parity = value
-                        .payload
-                        .to_u64_digits()
-                        .into_iter()
-                        .map(|digit| digit.count_ones())
-                        .sum::<u32>()
-                        & 1;
-                    SIRValue::new(parity as u8)
-                })
-            }),
-            UnaryOp::BitNot => unary(*source, |value, ty| {
-                value.mask.is_zero().then(|| {
-                    SIRValue::new(
-                        width_mask(ty.width()) ^ (&value.payload & width_mask(ty.width())),
-                    )
-                })
-            }),
-            UnaryOp::Minus => unary(*source, |value, ty| {
-                value.mask.is_zero().then(|| {
-                    let mask = width_mask(ty.width());
-                    SIRValue::new(((&mask + BigUint::one()) - &value.payload) & mask)
-                })
-            }),
-            UnaryOp::PopCount | UnaryOp::CountLeadingZeros | UnaryOp::CountTrailingZeros => {
-                let _ = dst;
-                LatticeValue::Overdefined
-            }
-        },
+            let LatticeValue::Constant(value) =
+                values.get(source).unwrap_or(&LatticeValue::Unknown)
+            else {
+                return state(*source);
+            };
+            let (Some(src), Some(out)) = (types.get(source), types.get(dst)) else {
+                return LatticeValue::Overdefined;
+            };
+            // Ident can truncate or sign extend both planes. In particular,
+            // the truth of the input need not be the truth of the result.
+            constant(
+                celox_sir::interp::alu_unary(op, value, src.width(), src.is_signed(), out.width())
+                    .ok(),
+            )
+        }
         SIRInstruction::Binary(dst, lhs, op, rhs) => {
             let reg_two_state = |reg: RegisterId| known_two_state.is_none_or(|k| k.contains(&reg));
             if reg_two_state(*lhs) && lhs == rhs {
                 match op {
                     BinaryOp::Eq => return LatticeValue::Constant(SIRValue::new(1u8)),
-                    BinaryOp::Ne | BinaryOp::Sub | BinaryOp::Xor => {
+                    BinaryOp::Ne => return LatticeValue::Constant(SIRValue::new(0u8)),
+                    BinaryOp::Sub | BinaryOp::Xor if self_cancels(types, *dst, *lhs) => {
                         return LatticeValue::Constant(SIRValue::new(0u8));
                     }
                     _ => {}
                 }
             }
+            let left = values.get(lhs);
+            let right = values.get(rhs);
+            let zero = |operand| exact_truth(operand) == Some(false);
+            let unmasked = |reg: RegisterId, operand: Option<&LatticeValue>| {
+                reg_two_state(reg)
+                    || matches!(operand, Some(LatticeValue::Constant(v)) if v.mask.is_zero())
+            };
             match op {
-                BinaryOp::LogicAnd => {
-                    let lhs_state = state(*lhs);
-                    let rhs_state = state(*rhs);
-                    if [&lhs_state, &rhs_state]
-                        .into_iter()
-                        .any(|value| exact_truth(Some(value)) == Some(false))
-                    {
-                        LatticeValue::Constant(SIRValue::new(0u8))
-                    } else {
-                        binary(
-                            *lhs,
-                            *rhs,
-                            &|lhs, rhs, _| {
-                                if lhs.mask.is_zero() && rhs.mask.is_zero() {
-                                    Some(SIRValue::new(
-                                        if !lhs.payload.is_zero() && !rhs.payload.is_zero() {
-                                            1u8
-                                        } else {
-                                            0u8
-                                        },
-                                    ))
-                                } else {
-                                    None
-                                }
-                            },
-                            *dst,
-                        )
-                    }
+                BinaryOp::Float { .. }
+                | BinaryOp::DivU
+                | BinaryOp::DivS
+                | BinaryOp::RemU
+                | BinaryOp::RemS
+                | BinaryOp::Sar => {
+                    return LatticeValue::Overdefined;
                 }
-                BinaryOp::LogicOr => {
-                    let lhs_state = state(*lhs);
-                    let rhs_state = state(*rhs);
-                    if [&lhs_state, &rhs_state]
-                        .into_iter()
-                        .any(|value| exact_truth(Some(value)) == Some(true))
-                    {
-                        LatticeValue::Constant(SIRValue::new(1u8))
-                    } else {
-                        binary(
-                            *lhs,
-                            *rhs,
-                            &|lhs, rhs, _| {
-                                if lhs.mask.is_zero() && rhs.mask.is_zero() {
-                                    Some(SIRValue::new(
-                                        if !lhs.payload.is_zero() || !rhs.payload.is_zero() {
-                                            1u8
-                                        } else {
-                                            0u8
-                                        },
-                                    ))
-                                } else {
-                                    None
-                                }
-                            },
-                            *dst,
-                        )
-                    }
+                BinaryOp::LogicAnd | BinaryOp::And if zero(left) || zero(right) => {
+                    return LatticeValue::Constant(SIRValue::new(0u8));
                 }
-                BinaryOp::Eq | BinaryOp::EqWildcard => binary(
-                    *lhs,
-                    *rhs,
-                    &|lhs, rhs, _| {
-                        (lhs.mask.is_zero() && rhs.mask.is_zero())
-                            .then(|| SIRValue::new((lhs.payload == rhs.payload) as u8))
-                    },
-                    *dst,
-                ),
-                BinaryOp::Ne | BinaryOp::NeWildcard => binary(
-                    *lhs,
-                    *rhs,
-                    &|lhs, rhs, _| {
-                        (lhs.mask.is_zero() && rhs.mask.is_zero())
-                            .then(|| SIRValue::new((lhs.payload != rhs.payload) as u8))
-                    },
-                    *dst,
-                ),
-                BinaryOp::And => {
-                    let lhs_state = state(*lhs);
-                    let rhs_state = state(*rhs);
-                    if [&lhs_state, &rhs_state].into_iter().any(|value| {
-                        matches!(
-                            value,
-                            LatticeValue::Constant(value)
-                                if value.mask.is_zero() && value.payload.is_zero()
-                        )
-                    }) {
-                        LatticeValue::Constant(SIRValue::new(0u8))
-                    } else {
-                        binary(
-                            *lhs,
-                            *rhs,
-                            &|lhs, rhs, ty| {
-                                if !lhs.mask.is_zero() || !rhs.mask.is_zero() {
-                                    return None;
-                                }
-                                Some(SIRValue::new(
-                                    (&lhs.payload & &rhs.payload) & width_mask(ty.width()),
-                                ))
-                            },
-                            *dst,
-                        )
-                    }
-                }
-                BinaryOp::Or | BinaryOp::Xor => binary(
-                    *lhs,
-                    *rhs,
-                    &|lhs, rhs, ty| {
-                        if !lhs.mask.is_zero() || !rhs.mask.is_zero() {
-                            return None;
-                        }
-                        let payload = match op {
-                            BinaryOp::Or => &lhs.payload | &rhs.payload,
-                            BinaryOp::Xor => &lhs.payload ^ &rhs.payload,
-                            _ => unreachable!(),
-                        };
-                        Some(SIRValue::new(payload & width_mask(ty.width())))
-                    },
-                    *dst,
-                ),
-                BinaryOp::Mul
-                    if (matches!(
-                        state(*lhs),
-                        LatticeValue::Constant(value)
-                            if value.mask.is_zero() && value.payload.is_zero()
-                    ) && (reg_two_state(*rhs)
-                        || matches!(state(*rhs), LatticeValue::Constant(v) if v.mask.is_zero())))
-                        || (matches!(
-                            state(*rhs),
-                            LatticeValue::Constant(value)
-                                if value.mask.is_zero() && value.payload.is_zero()
-                        ) && (reg_two_state(*lhs)
-                            || matches!(state(*lhs), LatticeValue::Constant(v) if v.mask.is_zero()))) =>
+                BinaryOp::LogicOr
+                    if exact_truth(left) == Some(true) || exact_truth(right) == Some(true) =>
                 {
-                    LatticeValue::Constant(SIRValue::new(0u8))
+                    return LatticeValue::Constant(SIRValue::new(1u8));
                 }
-                BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul => binary(
-                    *lhs,
-                    *rhs,
-                    &|lhs, rhs, ty| {
-                        if !lhs.mask.is_zero() || !rhs.mask.is_zero() {
-                            return None;
-                        }
-                        let mask = width_mask(ty.width());
-                        let payload = match op {
-                            BinaryOp::Add => &lhs.payload + &rhs.payload,
-                            BinaryOp::Sub => (&lhs.payload + &mask + BigUint::one()) - &rhs.payload,
-                            BinaryOp::Mul => &lhs.payload * &rhs.payload,
-                            _ => unreachable!(),
-                        } & &mask;
-                        Some(SIRValue::new(payload))
-                    },
-                    *dst,
-                ),
-                BinaryOp::EqCase | BinaryOp::NeCase => {
-                    let lw = types.get(lhs).map(RegisterType::width);
-                    let rw = types.get(rhs).map(RegisterType::width);
-                    binary(
-                        *lhs,
-                        *rhs,
-                        &|lval, rval, _| {
-                            let width = lw?.max(rw?);
-                            let mask = width_mask(width);
-                            let equal = (&lval.payload & &mask) == (&rval.payload & &mask)
-                                && (&lval.mask & &mask) == (&rval.mask & &mask);
-                            let result = if matches!(op, BinaryOp::EqCase) {
-                                equal
-                            } else {
-                                !equal
-                            };
-                            Some(SIRValue::new(u8::from(result)))
-                        },
-                        *dst,
-                    )
+                BinaryOp::Mul
+                    if (zero(left) && unmasked(*rhs, right))
+                        || (zero(right) && unmasked(*lhs, left)) =>
+                {
+                    return LatticeValue::Constant(SIRValue::new(0u8));
                 }
-                BinaryOp::LtU | BinaryOp::LeU | BinaryOp::GtU | BinaryOp::GeU => {
-                    let lw = types.get(lhs).map(RegisterType::width);
-                    let rw = types.get(rhs).map(RegisterType::width);
-                    binary(
-                        *lhs,
-                        *rhs,
-                        &|lval, rval, _| {
-                            if !lval.mask.is_zero() || !rval.mask.is_zero() {
-                                return None;
-                            }
-                            let lv = &lval.payload & width_mask(lw?);
-                            let rv = &rval.payload & width_mask(rw?);
-                            let result = match op {
-                                BinaryOp::LtU => lv < rv,
-                                BinaryOp::LeU => lv <= rv,
-                                BinaryOp::GtU => lv > rv,
-                                BinaryOp::GeU => lv >= rv,
-                                _ => unreachable!(),
-                            };
-                            Some(SIRValue::new(u8::from(result)))
-                        },
-                        *dst,
-                    )
-                }
-                BinaryOp::LtS | BinaryOp::LeS | BinaryOp::GtS | BinaryOp::GeS => {
-                    let lw = types.get(lhs).map(RegisterType::width);
-                    let rw = types.get(rhs).map(RegisterType::width);
-                    binary(
-                        *lhs,
-                        *rhs,
-                        &|lval, rval, _| {
-                            if !lval.mask.is_zero() || !rval.mask.is_zero() {
-                                return None;
-                            }
-                            let lw = lw?;
-                            let rw = rw?;
-                            let lv = &lval.payload & width_mask(lw);
-                            let rv = &rval.payload & width_mask(rw);
-                            let ord = compare_signed_biguint(&lv, lw, &rv, rw);
-                            let result = match op {
-                                BinaryOp::LtS => ord == Ordering::Less,
-                                BinaryOp::LeS => ord != Ordering::Greater,
-                                BinaryOp::GtS => ord == Ordering::Greater,
-                                BinaryOp::GeS => ord != Ordering::Less,
-                                _ => unreachable!(),
-                            };
-                            Some(SIRValue::new(u8::from(result)))
-                        },
-                        *dst,
-                    )
-                }
-                BinaryOp::Shl | BinaryOp::Shr => {
-                    let lw = types.get(lhs).map(RegisterType::width);
-                    binary(
-                        *lhs,
-                        *rhs,
-                        &|lval, rval, ty| {
-                            if !lval.mask.is_zero() || !rval.mask.is_zero() {
-                                return None;
-                            }
-                            let shift = rval.payload.to_usize()?;
-                            let lv = &lval.payload & width_mask(lw?);
-                            let out_mask = width_mask(ty.width());
-                            let payload = match op {
-                                BinaryOp::Shl => {
-                                    if shift >= ty.width() {
-                                        BigUint::zero()
-                                    } else {
-                                        (lv << shift) & &out_mask
-                                    }
-                                }
-                                BinaryOp::Shr => (lv >> shift) & &out_mask,
-                                _ => unreachable!(),
-                            };
-                            Some(SIRValue::new(payload))
-                        },
-                        *dst,
-                    )
-                }
-                _ => LatticeValue::Overdefined,
+                _ => {}
             }
+            let (Some(left), Some(right)) = (left, right) else {
+                return LatticeValue::Unknown;
+            };
+            let (LatticeValue::Constant(l), LatticeValue::Constant(r)) = (left, right) else {
+                return LatticeValue::Overdefined;
+            };
+            let (Some(lt), Some(rt), Some(out)) = (types.get(lhs), types.get(rhs), types.get(dst))
+            else {
+                return LatticeValue::Overdefined;
+            };
+            // Reuse the SIR evaluator, including extension to the operation
+            // width before wrapping and truncation to the destination width.
+            constant(
+                celox_sir::interp::alu_binary(
+                    op,
+                    l,
+                    r,
+                    lt.width(),
+                    rt.width(),
+                    out.width(),
+                    lt.is_signed(),
+                    four_state,
+                )
+                .ok(),
+            )
         }
         SIRInstruction::Concat(dst, arguments) => {
             let mut payload = BigUint::zero();
@@ -2450,21 +2247,6 @@ fn evaluate_instruction(
         }
         // State reads and effects are never constant.
         _ => LatticeValue::Overdefined,
-    }
-}
-
-fn compare_signed_biguint(lv: &BigUint, lw: usize, rv: &BigUint, rw: usize) -> Ordering {
-    let l_neg = lw > 0 && lv.bit((lw - 1) as u64);
-    let r_neg = rw > 0 && rv.bit((rw - 1) as u64);
-    match (l_neg, r_neg) {
-        (true, false) => Ordering::Less,
-        (false, true) => Ordering::Greater,
-        (false, false) => lv.cmp(rv),
-        (true, true) => {
-            let l_mag = (BigUint::one() << lw) - lv;
-            let r_mag = (BigUint::one() << rw) - rv;
-            r_mag.cmp(&l_mag)
-        }
     }
 }
 
