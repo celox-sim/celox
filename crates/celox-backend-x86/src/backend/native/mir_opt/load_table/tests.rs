@@ -1,12 +1,16 @@
 use super::*;
 use crate::native::{emit, jit_mem::JitCode, regalloc};
 
+fn transient(f: &mut MFunction) -> VReg {
+    f.spill_descs.push(SpillDesc::transient());
+    f.vregs.alloc()
+}
+
 fn bank(offsets: &[i32; 8]) -> MFunction {
     let mut f = MFunction::new(VRegAllocator::new(), vec![]);
-    let mut reg = || alloc_transient_vreg(&mut f.vregs, &mut f.spill_descs);
-    let key = reg();
-    let base = reg();
-    let target = reg();
+    let key = transient(&mut f);
+    let base = transient(&mut f);
+    let target = transient(&mut f);
     let mut root = MBlock::new(BlockId(0));
     root.push(MInst::Load {
         dst: key,
@@ -28,7 +32,7 @@ fn bank(offsets: &[i32; 8]) -> MFunction {
     let mut sources = vec![];
     f.blocks.push(root);
     for id in 1..=10 {
-        let dst = reg();
+        let dst = transient(&mut f);
         let mut arm = MBlock::new(BlockId(id));
         arm.push(if id <= 8 {
             MInst::Load {
@@ -44,7 +48,7 @@ fn bank(offsets: &[i32; 8]) -> MFunction {
         sources.push((arm.id, dst));
         f.blocks.push(arm);
     }
-    let dst = reg();
+    let dst = transient(&mut f);
     let mut tail = MBlock::new(join);
     tail.phis.push(PhiNode { dst, sources });
     tail.push(MInst::Store {
@@ -150,7 +154,7 @@ fn ineligible_arms_keep_the_jump_table() {
             2 => {
                 // A second entry into a load arm must retain its original fixed address.
                 let mut entry = MBlock::new(BlockId(12));
-                let condition = alloc_transient_vreg(&mut f.vregs, &mut f.spill_descs);
+                let condition = transient(&mut f);
                 entry.push(MInst::Load {
                     dst: condition,
                     base: BaseReg::SimState,

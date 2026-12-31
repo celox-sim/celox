@@ -1236,3 +1236,36 @@ fn check_exhaustion(
         assert_eq!(f.to_string(), original.to_string());
     }
 }
+
+#[test]
+fn tree_exhaustion_keeps_prior_scheduled_roots() {
+    let op = TreeOp {
+        and: true,
+        word32: true,
+    };
+    let inputs = (0..6).map(|i| (VReg(i), i as usize)).collect::<Vec<_>>();
+    for split in [0, 3, 6] {
+        let (positive, negative) = inputs.split_at(split);
+        let needed = 6 - u32::from(split != 0);
+        let build = |alloc: &mut VRegAllocator, descs: &mut Vec<SpillDesc>, queue: &mut Vec<_>| {
+            schedule_bitwise_tree(op, VReg(6), positive, negative, alloc, descs, queue)
+        };
+        let mut alloc = VRegAllocator::new();
+        alloc.set_next_for_test(7);
+        let mut descs = vec![SpillDesc::transient(); 7];
+        let mut queue = vec![];
+        assert!(build(&mut alloc, &mut descs, &mut queue).is_some());
+        assert_eq!(alloc.count(), 7 + needed);
+        assert_eq!(descs.len(), alloc.count() as usize);
+        assert_eq!(queue.len(), needed as usize);
+        let original = format!("{queue:?}");
+
+        for free in 0..needed {
+            alloc.set_next_for_test(u32::MAX - free);
+            assert!(build(&mut alloc, &mut descs, &mut queue).is_none());
+            assert_eq!(alloc.count(), u32::MAX - free);
+            assert_eq!(descs.len(), (7 + needed) as usize);
+            assert_eq!(format!("{queue:?}"), original);
+        }
+    }
+}
