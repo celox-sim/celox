@@ -1416,6 +1416,43 @@ fn sparse_extract_and_parity_replacements_do_not_reuse_an_input() {
     );
 }
 
+#[test]
+fn splitting_a_wide_store_uses_fresh_names_on_sparse_input() {
+    let mut b = SIRBuilder::new();
+    let mut args = Vec::new();
+    for i in 0..6u32 {
+        let part = b.alloc_bit(32, false);
+        b.emit(SIRInstruction::Imm(part, SIRValue::new(i + 1)));
+        args.push(part);
+    }
+    let whole = b.alloc_bit(192, false);
+    b.emit(SIRInstruction::Concat(whole, args));
+    b.emit(SIRInstruction::Store(
+        object(STABLE_REGION),
+        SIROffset::Static(1),
+        192,
+        whole,
+        vec![],
+        vec![],
+    ));
+    let mut unit = sparse_register(finish(b), whole);
+    check(
+        &mut unit,
+        false,
+        &super::SplitCoalescedStoresPass {
+            max_store_width: 64,
+        },
+    );
+    assert_eq!(
+        unit.blocks[&BlockId(0)]
+            .instructions
+            .iter()
+            .filter(|i| matches!(i, SIRInstruction::Store(_, _, 64, ..)))
+            .count(),
+        3
+    );
+}
+
 fn check_entry_signature(pass: &impl ExecutionUnitPass) {
     // The entry has two simultaneous sources of values, the caller on the
     // first visit and the branch on the second. Only the first value is read.

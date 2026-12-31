@@ -4,7 +4,7 @@
 //! the guard inside a lowered loop needlessly scans the array on idle cycles.
 //! This recovers a guard at the loop's incoming edge from the SSA recurrence.
 
-use super::shared::{def_reg, sir_value_to_u64};
+use super::shared::{def_reg, next_register_id, sir_value_to_u64};
 use super::sir_analysis::instruction_uses;
 use crate::ir::*;
 use crate::{HashMap, HashSet};
@@ -66,8 +66,7 @@ pub(super) fn run(eu: &mut ExecutionUnit<RegionedAbsoluteAddr>) -> usize {
         let mut next_reg = eu.register_map.keys().map(|r| r.0).max().unwrap_or(0);
         let preheader = eu.blocks.get_mut(&plan.preheader).unwrap();
         for guard in &plan.guards[1..] {
-            next_reg += 1;
-            let dst = RegisterId(next_reg);
+            let dst = next_register_id(&eu.register_map, &mut next_reg);
             eu.register_map.insert(
                 dst,
                 RegisterType::Bit {
@@ -89,8 +88,7 @@ pub(super) fn run(eu: &mut ExecutionUnit<RegionedAbsoluteAddr>) -> usize {
                 signed: false,
             })
         {
-            next_reg += 1;
-            let dst = RegisterId(next_reg);
+            let dst = next_register_id(&eu.register_map, &mut next_reg);
             eu.register_map.insert(
                 dst,
                 RegisterType::Bit {

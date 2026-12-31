@@ -17,7 +17,7 @@
 
 use super::pass_manager::ExecutionUnitPass;
 use super::pass_vectorize_concat::remove_dead_definitions;
-use super::shared::def_reg;
+use super::shared::{def_reg, next_register_id};
 use crate::PassOptions;
 use crate::ir::*;
 use crate::{HashMap, HashSet, OptimizationContext};
@@ -161,7 +161,18 @@ impl ExecutionUnitPass for MaskedArrayAnyPass {
         // the original block unchanged.  Applying roots in reverse order thus
         // realizes all plans from one O(input) discovery snapshot.
         plans.sort_unstable_by_key(|plan| (plan.block, std::cmp::Reverse(plan.root_index)));
-        let mut next_block = eu.blocks.keys().map(|block| block.0).max().unwrap_or(0) + 1;
+        // Reserve six fixed blocks and one comparison per constant before
+        // changing the first root. Sparse block IDs may exhaust this range.
+        let mut next_block = eu.blocks.keys().map(|block| block.0).max().unwrap_or(0);
+        if plans
+            .iter()
+            .try_fold(next_block, |id, plan| {
+                id.checked_add(6)?.checked_add(plan.constants.len())
+            })
+            .is_none()
+        {
+            return;
+        }
         let mut next_register = eu.register_map.keys().map(|reg| reg.0).max().unwrap_or(0);
         for plan in plans {
             apply_plan(eu, plan, &mut next_block, &mut next_register);
@@ -562,20 +573,14 @@ fn fresh_register(
     next_register: &mut usize,
     ty: RegisterType,
 ) -> RegisterId {
-    loop {
-        *next_register += 1;
-        let register = RegisterId(*next_register);
-        if let std::collections::hash_map::Entry::Vacant(entry) = eu.register_map.entry(register) {
-            entry.insert(ty);
-            return register;
-        }
-    }
+    let register = next_register_id(&eu.register_map, next_register);
+    eu.register_map.insert(register, ty);
+    register
 }
 
 fn fresh_block(next_block: &mut usize) -> BlockId {
-    let block = BlockId(*next_block);
     *next_block += 1;
-    block
+    BlockId(*next_block)
 }
 
 fn unsigned_bit_type(width: usize) -> RegisterType {

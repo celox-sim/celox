@@ -6,7 +6,7 @@
 //! selector exactly once. Then perform its masked update at `selector * width`
 //! directly, retaining all other bits and shared literal definitions.
 //! The native caller excludes four-state mode before invoking this rewrite.
-use super::shared::{def_reg, sir_value_to_u64};
+use super::shared::{def_reg, next_register_id, sir_value_to_u64};
 use super::sir_analysis::instruction_uses;
 use crate::ir::*;
 use crate::{HashMap, HashSet};
@@ -58,10 +58,9 @@ pub(super) fn run(eu: &mut ExecutionUnit<RegionedAbsoluteAddr>) -> usize {
         let Some(plan) = plan(eu, id, &constants, &users) else {
             continue;
         };
-        let mut next = eu.register_map.keys().map(|id| id.0).max().unwrap_or(0) + 1;
+        let mut next = eu.register_map.keys().map(|id| id.0).max().unwrap_or(0);
         let mut fresh = |ty: RegisterType| {
-            let reg = RegisterId(next);
-            next += 1;
+            let reg = next_register_id(&eu.register_map, &mut next);
             eu.register_map.insert(reg, ty);
             reg
         };
