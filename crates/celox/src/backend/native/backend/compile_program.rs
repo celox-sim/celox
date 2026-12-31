@@ -335,6 +335,15 @@ pub(super) fn compile_program_with_outlining_threshold(
     let callee_base = extern_count + sir.sir.functions.len();
     let speculative_callees =
         !capture_trace && super::super::speculative_2s::supports_speculative_2s(sir, options);
+    // Online JIT-PGO is disabled when lane kernels or speculative 2-state
+    // specialization own dispatch, as well as under trace capture or baseline
+    // emission. Skip blueprint capture up front so ineligible builds do not
+    // retain whole-program allocated MIR until image assembly.
+    let capture_pgo = cfg!(all(target_arch = "x86_64", not(feature = "arm64-codegen")))
+        && !capture_trace
+        && !options.x86_options.baseline
+        && !speculative_callees
+        && !(options.compile_lane_kernels && sir.sir.parallel.is_some());
     // Single-threaded, non-speculative x86-64 builds never replace comb/event
     // extern table slots with C-ABI trampolines, so kernels called by both the
     // host and the compiled scheduler can expose a lightweight internal region
@@ -464,6 +473,7 @@ pub(super) fn compile_program_with_outlining_threshold(
         layout,
         options,
         capture_trace,
+        capture_pgo,
         cancel,
     )?;
     let callee_names = scheduler_callee_names(sir, &shared_callees);
@@ -557,6 +567,7 @@ pub(super) fn compile_program_with_outlining_threshold(
             NativeMergeKind::Complete,
             process_options,
             capture_trace,
+            capture_pgo,
             &options.optimize_options.diagnostics,
             cancel,
             false,
@@ -632,6 +643,7 @@ pub(super) fn compile_program_with_outlining_threshold(
             sir,
             layout,
             options,
+            capture_pgo,
             cancel,
             &compile_tasks,
             &task_sizes,
@@ -653,6 +665,7 @@ pub(super) fn compile_program_with_outlining_threshold(
             "eval_comb",
             &options.x86_options,
             capture_trace,
+            capture_pgo,
             &options.optimize_options.diagnostics,
             cancel,
             comb_entry_mode,
@@ -678,6 +691,7 @@ pub(super) fn compile_program_with_outlining_threshold(
                 options.four_state,
                 &options.x86_options,
                 capture_trace,
+                capture_pgo,
                 &options.optimize_options.diagnostics,
                 cancel,
                 entry_mode,
@@ -691,6 +705,7 @@ pub(super) fn compile_program_with_outlining_threshold(
             layout,
             options,
             capture_trace,
+            capture_pgo,
             cancel,
             &compile_tasks,
             &task_order,
@@ -852,6 +867,7 @@ fn scheduler_callee_names(sir: &LaidOutProgram, shared_callees: &[bool]) -> Vec<
 /// the scheduler: those compile first, and its private arena lies above
 /// theirs, as a caller's must. It may not call the settle's own code, which
 /// compiles after the callees.
+#[allow(clippy::too_many_arguments)]
 fn compile_scheduler_callees(
     sir: &LaidOutProgram,
     shared_callees: &[bool],
@@ -860,6 +876,7 @@ fn compile_scheduler_callees(
     layout: &MemoryLayout,
     options: &SimulatorOptions,
     capture_trace: bool,
+    capture_pgo: bool,
     cancel: Option<&CompileCancel>,
 ) -> Result<Vec<CompiledNativeFunction>, SimulatorError> {
     let compiled: Vec<usize> = (0..sir.scheduler_callees.len())
@@ -988,6 +1005,7 @@ fn compile_scheduler_callees(
                     NativeMergeKind::Complete,
                     x86_options,
                     capture_trace,
+                    capture_pgo,
                     &options.optimize_options.diagnostics,
                     cancel,
                     region_entry,
@@ -1214,6 +1232,7 @@ fn compile_ff_task(
     four_state: bool,
     x86_options: &crate::backend::X86BackendOptions,
     capture_trace: bool,
+    capture_pgo: bool,
     diagnostics: &crate::optimizer::SirDiagnostics,
     cancel: Option<&CompileCancel>,
     entry_mode: NativeEntryMode,
@@ -1239,6 +1258,7 @@ fn compile_ff_task(
                 task.merge_kind,
                 x86_options,
                 false,
+                capture_pgo,
                 diagnostics,
                 cancel,
                 entry_mode,
@@ -1254,6 +1274,7 @@ fn compile_ff_task(
             task.merge_kind,
             x86_options,
             capture_trace,
+            capture_pgo,
             diagnostics,
             cancel,
             entry_mode,
@@ -1276,6 +1297,7 @@ fn compile_ff_task(
             task.merge_kind,
             x86_options,
             false,
+            capture_pgo,
             diagnostics,
             cancel,
             NATIVE_REGIONS,
@@ -1309,6 +1331,7 @@ fn compile_ff_task(
         NativeMergeKind::Complete,
         &caller_options,
         false,
+        capture_pgo,
         diagnostics,
         cancel,
         entry_mode,
@@ -1372,6 +1395,7 @@ fn compile_split_comb(
     sir: &LaidOutProgram,
     layout: &MemoryLayout,
     options: &SimulatorOptions,
+    capture_pgo: bool,
     cancel: Option<&CompileCancel>,
     compile_tasks: &[NativeCompileTask<'_>],
     task_sizes: &[(usize, usize)],
@@ -1429,6 +1453,7 @@ fn compile_split_comb(
                 options.four_state,
                 &options.x86_options,
                 false,
+                capture_pgo,
                 &options.optimize_options.diagnostics,
                 cancel,
                 entry_mode,
@@ -1442,6 +1467,7 @@ fn compile_split_comb(
                 NativeMergeKind::Partial,
                 &options.x86_options,
                 false,
+                capture_pgo,
                 &options.optimize_options.diagnostics,
                 cancel,
                 NATIVE_REGIONS && !speculative_callees,
@@ -1487,6 +1513,7 @@ fn compile_split_comb(
         NativeMergeKind::Complete,
         &caller_options,
         false,
+        capture_pgo,
         &options.optimize_options.diagnostics,
         cancel,
         comb_entry_mode,
@@ -1503,11 +1530,13 @@ fn compile_split_comb(
     clippy::disallowed_types,
     reason = "cross-thread: scoped compile worker threads in compile_program claim the next FF/process task from this shared counter"
 )]
+#[allow(clippy::too_many_arguments)]
 fn compile_comb_and_tasks_threaded(
     sir: &LaidOutProgram,
     layout: &MemoryLayout,
     options: &SimulatorOptions,
     capture_trace: bool,
+    capture_pgo: bool,
     cancel: Option<&CompileCancel>,
     compile_tasks: &[NativeCompileTask<'_>],
     task_order: &[usize],
@@ -1549,6 +1578,7 @@ fn compile_comb_and_tasks_threaded(
                 "eval_comb",
                 x86_options,
                 capture_trace,
+                capture_pgo,
                 &options.optimize_options.diagnostics,
                 cancel,
                 comb_entry_mode,
@@ -1591,6 +1621,7 @@ fn compile_comb_and_tasks_threaded(
                             four_state,
                             x86_options,
                             capture_trace,
+                            capture_pgo,
                             &options.optimize_options.diagnostics,
                             cancel,
                             entry_mode,
@@ -1877,6 +1908,27 @@ fn assemble_program_image(
     let mut packed_image = Vec::new();
     let mut code_entries = Vec::with_capacity(1 + compiled_ff_codes.len());
     let mut image_symbols = Vec::new();
+    #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
+    let collect_pgo = !capture_trace && !speculative_callees && lane_kernels.is_none();
+    #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
+    let mut captured_pgo: Vec<super::super::online_pgo::CapturedPgoUnit> = Vec::new();
+    #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
+    let mut record_pgo = |name: String, offset: usize, compiled: &mut CompiledNativeFunction| {
+        if collect_pgo && let Some(func) = compiled.pgo.take() {
+            captured_pgo.push(super::super::online_pgo::CapturedPgoUnit {
+                name,
+                offset,
+                region_entry_offset: compiled.region_entry_offset,
+                func,
+            });
+        }
+    };
+    let mut comb_jit = comb_jit;
+    let mut callee_jits = callee_jits;
+    let mut comb_chunk_jits = comb_chunk_jits;
+    let mut split_chunk_jits = split_chunk_jits;
+    let mut process_jits = process_jits;
+    let mut compiled_ff_codes = compiled_ff_codes;
     let comb_offset = append_native_code(
         &mut packed_image,
         &mut code_entries,
@@ -1884,6 +1936,8 @@ fn assemble_program_image(
         "eval_comb".into(),
         &comb_jit,
     )?;
+    #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
+    record_pgo("eval_comb".into(), comb_offset, &mut comb_jit);
     // The function units' slots come first, then the generated kernels'.
     let mut native_kernel_offsets = Vec::with_capacity(function_jits.len() + lazy_functions + 1);
     native_kernel_offsets.resize(lazy_functions, LAZY_FUNCTION_OFFSET);
@@ -1900,17 +1954,20 @@ fn assemble_program_image(
     let mut comb_chunk_slots: Vec<usize> = Vec::new();
     for ((name, code), &orig_callee_idx) in callee_names
         .into_iter()
-        .zip(&callee_jits)
+        .zip(&mut callee_jits)
         .zip(compiled_callee_indices)
     {
         let kernel_slot = native_kernel_offsets.len();
-        native_kernel_offsets.push(append_native_code(
+        let callee_off = append_native_code(
             &mut packed_image,
             &mut code_entries,
             &mut image_symbols,
-            name,
+            name.clone(),
             code,
-        )?);
+        )?;
+        native_kernel_offsets.push(callee_off);
+        #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
+        record_pgo(name, callee_off, code);
         if pure_rtl_callees[orig_callee_idx] {
             rtl_dispatch_slots.push((
                 kernel_slot,
@@ -1930,29 +1987,37 @@ fn assemble_program_image(
             rtl_dispatch_slots.push((kernel_slot, RtlDispatchTarget::Comb));
         }
     }
-    for (index, code) in comb_chunk_jits.iter().enumerate() {
+    for (index, code) in comb_chunk_jits.iter_mut().enumerate() {
         let kernel_slot = native_kernel_offsets.len();
-        native_kernel_offsets.push(append_native_code(
+        let name = format!("eval_comb_chunk[{index}]");
+        let chunk_off = append_native_code(
             &mut packed_image,
             &mut code_entries,
             &mut image_symbols,
-            format!("eval_comb_chunk[{index}]"),
+            name.clone(),
             code,
-        )?);
+        )?;
+        native_kernel_offsets.push(chunk_off);
+        #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
+        record_pgo(name, chunk_off, code);
         if speculative_callees {
             rtl_dispatch_slots.push((kernel_slot, RtlDispatchTarget::CombChunk(index)));
             comb_chunk_slots.push(kernel_slot);
         }
     }
     // The chunks of split FF tasks, at the slots `compile_ff_task` calls.
-    for (index, code) in split_chunk_jits.iter().enumerate() {
-        native_kernel_offsets.push(append_native_code(
+    for (index, code) in split_chunk_jits.iter_mut().enumerate() {
+        let name = format!("ff_chunk[{index}]");
+        let chunk_off = append_native_code(
             &mut packed_image,
             &mut code_entries,
             &mut image_symbols,
-            format!("ff_chunk[{index}]"),
+            name.clone(),
             code,
-        )?);
+        )?;
+        native_kernel_offsets.push(chunk_off);
+        #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
+        record_pgo(name, chunk_off, code);
     }
     let mut comb_unit_offsets = Vec::with_capacity(comb_unit_jits.len());
     for (index, compiled) in comb_unit_jits.iter().enumerate() {
@@ -1971,15 +2036,19 @@ fn assemble_program_image(
         .scheduler
         .as_ref()
         .and_then(|scheduler| scheduler.unit);
-    for (index, compiled) in process_jits.iter().enumerate() {
+    for (index, compiled) in process_jits.iter_mut().enumerate() {
         let first_symbol = image_symbols.len();
-        process_offsets.push(append_native_code(
+        let name = format!("process[{index}]");
+        let proc_off = append_native_code(
             &mut packed_image,
             &mut code_entries,
             &mut image_symbols,
-            format!("process[{index}]"),
+            name.clone(),
             compiled,
-        )?);
+        )?;
+        process_offsets.push(proc_off);
+        #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
+        record_pgo(name, proc_off, compiled);
         // The names only matter to a perf map (`CELOX_PERF_MAP`).
         if scheduler_unit == Some(index) && options.x86_options.diagnostics.perf_map {
             name_scheduler_blocks(
@@ -1997,13 +2066,18 @@ fn assemble_program_image(
         let index = label_indices.entry(task.label).or_default();
         let name = format!("{}[{index}]", task.label);
         *index += 1;
+        let compiled = compiled_ff_codes
+            .get_mut(&task_id)
+            .expect("compiled FF task");
         let offset = append_native_code(
             &mut packed_image,
             &mut code_entries,
             &mut image_symbols,
-            name,
-            &compiled_ff_codes[&task_id],
+            name.clone(),
+            compiled,
         )?;
+        #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
+        record_pgo(name, offset, compiled);
         task_offsets.insert(task_id, offset);
     }
     let event_callee_first_slot = native_kernel_offsets.len();
@@ -2046,6 +2120,26 @@ fn assemble_program_image(
         }
     }
     let four_state_inits = four_state_init_regions(layout, options);
+    #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
+    let (pgo_archive, pgo_counter_bytes, pgo_in_memory) = if let Some(program) =
+        super::super::online_pgo::build_pgo_program(
+            captured_pgo,
+            scheduler_unit,
+            comb_offset,
+            &process_offsets,
+            &id_to_event,
+            &eval_only_event_map,
+            &apply_event_map,
+            &native_kernel_offsets,
+        ) {
+        let counter_bytes = program.total_counters.saturating_mul(4);
+        let archive = super::super::online_pgo::encode_pgo_program(&program);
+        (archive, counter_bytes, Some(Arc::new(program)))
+    } else {
+        (None, 0, None)
+    };
+    #[cfg(not(all(target_arch = "x86_64", not(feature = "arm64-codegen"))))]
+    let (pgo_archive, pgo_counter_bytes, pgo_in_memory) = (None, 0, None);
 
     Ok((
         NativeProgramImage {
@@ -2076,6 +2170,9 @@ fn assemble_program_image(
             },
             four_state_inits,
             lanes: lane_image,
+            pgo_archive,
+            pgo_counter_bytes,
+            pgo_in_memory,
             rtl_dispatch_slots,
             comb_chunk_slots,
             scheduler_callee_arena_ceiling,

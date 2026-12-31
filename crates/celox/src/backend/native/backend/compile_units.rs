@@ -14,6 +14,9 @@ pub(in crate::backend::native) struct CompiledNativeFunction {
     /// 16-byte-aligned offset of the internal region entry inside `code`, when
     /// compiled with a dual host/region entry.
     pub(in crate::backend::native) region_entry_offset: Option<usize>,
+    /// Retained allocated MIR blueprint for online JIT-PGO re-emission.
+    #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
+    pub(in crate::backend::native) pgo: Option<celox_backend_x86::native::pgo::PgoFunction>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -297,6 +300,7 @@ pub(super) fn compile_units_with_entry(
     label: &str,
     x86_options: &crate::backend::X86BackendOptions,
     capture_trace: bool,
+    capture_pgo: bool,
     diagnostics: &crate::optimizer::SirDiagnostics,
     cancel: Option<&CompileCancel>,
     entry_mode: NativeEntryMode,
@@ -310,6 +314,7 @@ pub(super) fn compile_units_with_entry(
         NativeMergeKind::Complete,
         x86_options,
         capture_trace,
+        capture_pgo,
         diagnostics,
         cancel,
         entry_mode,
@@ -335,6 +340,7 @@ pub(super) fn compile_units(
         label,
         x86_options,
         capture_trace,
+        false,
         diagnostics,
         cancel,
         NativeEntryMode::Host,
@@ -360,6 +366,7 @@ pub(in crate::backend::native) fn compile_unit_refs(
         merge_kind,
         x86_options,
         capture_trace,
+        false,
         diagnostics,
         cancel,
         false,
@@ -380,6 +387,7 @@ pub(in crate::backend::native) fn compile_unit_refs_inspected(
     merge_kind: NativeMergeKind,
     x86_options: &crate::backend::X86BackendOptions,
     capture_trace: bool,
+    capture_pgo: bool,
     diagnostics: &crate::optimizer::SirDiagnostics,
     cancel: Option<&CompileCancel>,
     region_entry: bool,
@@ -399,6 +407,7 @@ pub(in crate::backend::native) fn compile_unit_refs_inspected(
         merge_kind,
         x86_options,
         capture_trace,
+        capture_pgo,
         diagnostics,
         cancel,
         entry_mode,
@@ -416,6 +425,7 @@ pub(in crate::backend::native) fn compile_unit_refs_with_entry(
     merge_kind: NativeMergeKind,
     x86_options: &crate::backend::X86BackendOptions,
     capture_trace: bool,
+    capture_pgo: bool,
     diagnostics: &crate::optimizer::SirDiagnostics,
     cancel: Option<&CompileCancel>,
     entry_mode: NativeEntryMode,
@@ -511,6 +521,8 @@ pub(in crate::backend::native) fn compile_unit_refs_with_entry(
                 all(target_arch = "aarch64", not(feature = "x86_64-codegen"))
             ))]
             region_entry_offset: None,
+            #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
+            pgo: None,
         });
     }
 
@@ -581,10 +593,13 @@ pub(in crate::backend::native) fn compile_unit_refs_with_entry(
         feature = "x86_64-codegen",
         all(target_arch = "x86_64", not(feature = "arm64-codegen"))
     ))]
-    let emit::ImageEmission {
-        native: emit_result,
-        required_state_size,
-    } = if let Some(mut plan) = dual_path_plan {
+    let (
+        emit::ImageEmission {
+            native: emit_result,
+            required_state_size,
+        },
+        pgo_blueprint,
+    ) = if let Some(mut plan) = dual_path_plan {
         finalize_merged_sir_chain(
             &mut plan.fast_sir,
             layout,
@@ -637,7 +652,7 @@ pub(in crate::backend::native) fn compile_unit_refs_with_entry(
                 slow_alloc = slow_alloc.into_dual_entry();
             }
         }
-        emit::emit_dual_path_image(
+        let emitted = emit::emit_dual_path_image(
             fast_alloc,
             slow_alloc,
             &plan.guard,
@@ -651,8 +666,13 @@ pub(in crate::backend::native) fn compile_unit_refs_with_entry(
             } else {
                 codegen_err(CodegenError::NativePipeline { source })
             }
-        })?
+        })?;
+        (emitted, None)
     } else {
+        let capture_pgo = capture_pgo
+            && cfg!(all(target_arch = "x86_64", not(feature = "arm64-codegen")))
+            && !capture_trace
+            && !x86_options.baseline;
         emit::allocate_owned_prepared_eu(
             sir_eu,
             layout,
@@ -668,7 +688,12 @@ pub(in crate::backend::native) fn compile_unit_refs_with_entry(
                 NativeEntryMode::Region => allocated.into_region(),
                 NativeEntryMode::Dual => allocated.into_dual_entry(),
             };
-            allocated.emit_for_image(x86_options.arena_base, trace.as_mut(), || cancelled(cancel))
+            allocated.emit_for_image_with_pgo(
+                x86_options.arena_base,
+                trace.as_mut(),
+                capture_pgo,
+                || cancelled(cancel),
+            )
         })
         .map_err(|source| {
             if matches!(source, emit::ChainedEmitError::Cancelled) {
@@ -746,6 +771,8 @@ pub(in crate::backend::native) fn compile_unit_refs_with_entry(
             all(target_arch = "aarch64", not(feature = "x86_64-codegen"))
         ))]
         region_entry_offset: None,
+        #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
+        pgo: pgo_blueprint,
     })
 }
 

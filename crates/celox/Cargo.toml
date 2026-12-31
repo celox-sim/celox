@@ -105,7 +105,7 @@ tracing-subscriber    = { version = "0.3", default-features = false, features = 
 stacker = "0.1.25"
 
 [target.'cfg(any(target_arch = "x86_64", target_arch = "aarch64"))'.dependencies]
-celox-backend-x86     = { workspace = true, optional = true }
+celox-backend-x86     = { workspace = true, optional = true, features = ["serde"] }
 
 [target.'cfg(target_arch = "x86_64")'.dependencies]
 celox-sir-opt         = { workspace = true, default-features = false, features = ["wide-native-memory"] }
