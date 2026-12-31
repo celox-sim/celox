@@ -411,7 +411,9 @@ pub(super) fn fold_relocated_bit_copy_groups(func: &mut MFunction) {
         };
 
         for plan in plans.into_iter().rev() {
-            let replacement = materialize_relocated_bit_plan(func, &plan);
+            let Some(replacement) = materialize_relocated_bit_plan(func, &plan) else {
+                continue;
+            };
             func.blocks[block_index]
                 .insts
                 .splice(plan.instruction..=plan.instruction, replacement);
@@ -583,121 +585,89 @@ fn linear_bit_copy_path_is_exclusive(
     true
 }
 
-fn materialize_relocated_bit_plan(func: &mut MFunction, plan: &RelocatedBitPlan) -> Vec<MInst> {
+fn materialize_relocated_bit_plan(
+    func: &mut MFunction,
+    plan: &RelocatedBitPlan,
+) -> Option<Vec<MInst>> {
+    // The last OR can still run out of IDs after several groups succeeded.
+    // Keep the allocator and all new descriptors private until it fits.
+    let mut vregs = func.vregs.clone();
+    let mut descs = Vec::new();
+    let mut fresh = |desc| {
+        let value = vregs.try_alloc().ok()?;
+        descs.push(desc);
+        Some(value)
+    };
     let mut instructions = Vec::new();
     let mut values = Vec::with_capacity(plan.groups.len());
     for group in &plan.groups {
-        match *group {
-            RelocatedBitGroup::Existing(value) => values.push(value),
-            RelocatedBitGroup::Discarded => {}
+        let value = match *group {
+            RelocatedBitGroup::Existing(value) => value,
+            RelocatedBitGroup::Discarded => continue,
             RelocatedBitGroup::Rebuild {
                 source,
                 shift,
                 output_mask,
                 ..
-            } => {
-                let value = materialize_relocated_bit_group(
-                    &mut func.vregs,
-                    &mut func.spill_descs,
-                    &mut instructions,
-                    source,
-                    shift,
-                    output_mask,
-                );
-                values.push(value);
-            }
+            } => materialize_relocated_bit_group(
+                &mut fresh,
+                &mut instructions,
+                source,
+                shift,
+                output_mask,
+            )?,
             RelocatedBitGroup::Scatter {
                 source,
                 output_mask,
             } => {
-                let value = materialize_one_bit_scatter(
-                    &mut func.vregs,
-                    &mut func.spill_descs,
-                    &mut instructions,
-                    source,
-                    output_mask,
-                );
-                values.push(value);
+                let neg = fresh(SpillDesc::transient())?;
+                instructions.push(MInst::Neg {
+                    dst: neg,
+                    src: source,
+                });
+                materialize_output_mask(&mut fresh, &mut instructions, neg, output_mask)?
+            }
+        };
+        values.push(value);
+    }
+
+    let dst = plan.destination;
+    let destination = match values.as_slice() {
+        [] => return None,
+        [value] if plan.word32 => MInst::Mov32 { dst, src: *value },
+        [value] => MInst::Mov { dst, src: *value },
+        [first, middle @ .., last] => {
+            let mut lhs = *first;
+            for &rhs in middle {
+                let next = fresh(SpillDesc::transient())?;
+                instructions.push(MInst::Or {
+                    dst: next,
+                    lhs,
+                    rhs,
+                });
+                lhs = next;
+            }
+            let rhs = *last;
+            if plan.word32 {
+                MInst::Or32 { dst, lhs, rhs }
+            } else {
+                MInst::Or { dst, lhs, rhs }
             }
         }
-    }
-
-    let destination = match plan.word32 {
-        false => match values.as_slice() {
-            [value] => MInst::Mov {
-                dst: plan.destination,
-                src: *value,
-            },
-            _ => build_relocated_or_chain(
-                &mut func.vregs,
-                &mut func.spill_descs,
-                &mut instructions,
-                &values,
-                plan.destination,
-                false,
-            ),
-        },
-        true => match values.as_slice() {
-            [value] => MInst::Mov32 {
-                dst: plan.destination,
-                src: *value,
-            },
-            _ => build_relocated_or_chain(
-                &mut func.vregs,
-                &mut func.spill_descs,
-                &mut instructions,
-                &values,
-                plan.destination,
-                true,
-            ),
-        },
     };
     instructions.push(destination);
-    instructions
-}
-
-fn build_relocated_or_chain(
-    vregs: &mut VRegAllocator,
-    spill_descs: &mut Vec<SpillDesc>,
-    instructions: &mut Vec<MInst>,
-    values: &[VReg],
-    destination: VReg,
-    word32: bool,
-) -> MInst {
-    debug_assert!(values.len() >= 2);
-    let mut current = values[0];
-    for &value in &values[1..values.len() - 1] {
-        let dst = alloc_transient_vreg(vregs, spill_descs);
-        instructions.push(MInst::Or {
-            dst,
-            lhs: current,
-            rhs: value,
-        });
-        current = dst;
-    }
-    if word32 {
-        MInst::Or32 {
-            dst: destination,
-            lhs: current,
-            rhs: values[values.len() - 1],
-        }
-    } else {
-        MInst::Or {
-            dst: destination,
-            lhs: current,
-            rhs: values[values.len() - 1],
-        }
-    }
+    func.vregs = vregs;
+    func.spill_descs.extend(descs);
+    Some(instructions)
 }
 
 fn materialize_relocated_bit_group(
-    vregs: &mut VRegAllocator,
-    spill_descs: &mut Vec<SpillDesc>,
+    fresh: &mut impl FnMut(SpillDesc) -> Option<VReg>,
     instructions: &mut Vec<MInst>,
     source: VReg,
     shift: i16,
     output_mask: u64,
-) -> VReg {
+) -> Option<VReg> {
     debug_assert!(output_mask != 0);
     let magnitude = shift.unsigned_abs();
     debug_assert!(magnitude < 64);
@@ -709,7 +679,7 @@ fn materialize_relocated_bit_group(
     let shifted = if shift == 0 {
         source
     } else {
-        let dst = alloc_transient_vreg(vregs, spill_descs);
+        let dst = fresh(SpillDesc::transient())?;
         instructions.push(if shift < 0 {
             MInst::ShrImm {
                 dst,
@@ -726,77 +696,39 @@ fn materialize_relocated_bit_group(
         dst
     };
     if output_mask == shifted_full_mask {
-        return shifted;
+        return Some(shifted);
     }
-
-    let dst = alloc_transient_vreg(vregs, spill_descs);
-    if let Ok(mask) = u32::try_from(output_mask) {
-        instructions.push(MInst::AndImm32 {
-            dst,
-            src: shifted,
-            imm: mask,
-        });
-    } else if and_imm_ok(output_mask) {
-        instructions.push(MInst::AndImm {
-            dst,
-            src: shifted,
-            imm: output_mask,
-        });
-    } else {
-        let mask = alloc_transient_vreg(vregs, spill_descs);
-        spill_descs[mask.0 as usize] = SpillDesc::remat(output_mask);
-        instructions.push(MInst::LoadImm {
-            dst: mask,
-            value: output_mask,
-        });
-        instructions.push(MInst::And {
-            dst,
-            lhs: shifted,
-            rhs: mask,
-        });
-    }
-    dst
+    materialize_output_mask(fresh, instructions, shifted, output_mask)
 }
 
-fn materialize_one_bit_scatter(
-    vregs: &mut VRegAllocator,
-    spill_descs: &mut Vec<SpillDesc>,
+fn materialize_output_mask(
+    fresh: &mut impl FnMut(SpillDesc) -> Option<VReg>,
     instructions: &mut Vec<MInst>,
-    source: VReg,
+    src: VReg,
     output_mask: u64,
-) -> VReg {
-    let neg = alloc_transient_vreg(vregs, spill_descs);
-    instructions.push(MInst::Neg {
-        dst: neg,
-        src: source,
-    });
-    let dst = alloc_transient_vreg(vregs, spill_descs);
-    if let Ok(mask) = u32::try_from(output_mask) {
-        instructions.push(MInst::AndImm32 {
-            dst,
-            src: neg,
-            imm: mask,
-        });
+) -> Option<VReg> {
+    let dst = fresh(SpillDesc::transient())?;
+    if let Ok(imm) = u32::try_from(output_mask) {
+        instructions.push(MInst::AndImm32 { dst, src, imm });
     } else if and_imm_ok(output_mask) {
         instructions.push(MInst::AndImm {
             dst,
-            src: neg,
+            src,
             imm: output_mask,
         });
     } else {
-        let mask = alloc_transient_vreg(vregs, spill_descs);
-        spill_descs[mask.0 as usize] = SpillDesc::remat(output_mask);
+        let mask = fresh(SpillDesc::remat(output_mask))?;
         instructions.push(MInst::LoadImm {
             dst: mask,
             value: output_mask,
         });
         instructions.push(MInst::And {
             dst,
-            lhs: neg,
+            lhs: src,
             rhs: mask,
         });
     }
-    dst
+    Some(dst)
 }
 
 fn collect_reconstructed_terms(
@@ -1028,6 +960,62 @@ pub(super) fn eliminate_redundant_or_terms(func: &mut MFunction) {
                     }
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn relocated_plan_publishes_helpers_only_when_the_whole_plan_fits() {
+    const SHIFTED: u64 = 0x1000_0000_0000_0002;
+    const SCATTER: u64 = 0x8000_0000_0000_0005;
+    let plan = RelocatedBitPlan {
+        instruction: 0,
+        destination: VReg(3),
+        word32: false,
+        groups: vec![
+            RelocatedBitGroup::Rebuild {
+                source: VReg(0),
+                shift: 1,
+                output_mask: SHIFTED,
+                terms: 2,
+                first_expression: VReg(0),
+            },
+            RelocatedBitGroup::Scatter {
+                source: VReg(1),
+                output_mask: SCATTER,
+            },
+            RelocatedBitGroup::Discarded,
+            RelocatedBitGroup::Existing(VReg(2)),
+        ],
+    };
+    let mut regs = VRegAllocator::new();
+    regs.set_next_for_test(4);
+    let mut func = MFunction::new(regs, vec![SpillDesc::transient(); 4]);
+    // Three helpers per mask group plus one for the first OR.
+    for available in 0..7 {
+        let next = u32::MAX - available;
+        func.vregs.set_next_for_test(next);
+        assert!(materialize_relocated_bit_plan(&mut func, &plan).is_none());
+        assert_eq!(func.vregs.count(), next);
+        assert_eq!(func.spill_descs.len(), 4);
+    }
+    func.vregs.set_next_for_test(4);
+    let emitted = materialize_relocated_bit_plan(&mut func, &plan).unwrap();
+    assert_eq!(func.vregs.count(), 11);
+    assert_eq!(func.spill_descs.len(), 11);
+    assert_eq!(emitted.len(), 8);
+    assert_eq!(emitted.last().unwrap().def(), Some(plan.destination));
+    for inst in &emitted[..7] {
+        let dst = inst.def().unwrap();
+        match inst {
+            MInst::LoadImm { value, .. } => assert!(matches!(
+                func.spill_descs[dst.0 as usize].kind,
+                SpillKind::Remat { value: mask } if mask == *value
+            )),
+            _ => assert!(matches!(
+                func.spill_descs[dst.0 as usize].kind,
+                SpillKind::Stack
+            )),
         }
     }
 }
