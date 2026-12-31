@@ -15,11 +15,11 @@ pub struct NativeCodeEntry {
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-pub(super) struct NativeEventImageRef {
-    pub(super) func_offset: usize,
-    pub(super) comb_apply_offset: Option<usize>,
-    pub(super) addr: AbsoluteAddr,
-    pub(super) id: usize,
+pub(in crate::backend::native) struct NativeEventImageRef {
+    pub(in crate::backend::native) func_offset: usize,
+    pub(in crate::backend::native) comb_apply_offset: Option<usize>,
+    pub(in crate::backend::native) addr: AbsoluteAddr,
+    pub(in crate::backend::native) id: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -134,6 +134,14 @@ pub struct NativeProgramImage {
     pub(super) four_state_inits: Vec<(usize, usize)>,
     /// Lane-partitioned kernels, one function per task.
     pub(super) lanes: Option<super::super::lanes::NativeLaneImage>,
+    /// Serialized online JIT-PGO blueprints for x86-64 re-emission on cached loads.
+    pub(super) pgo_archive: Option<Vec<u8>>,
+    /// Counter buffer byte size (`total_counters * 4`) required for online JIT-PGO.
+    pub(super) pgo_counter_bytes: usize,
+    /// In-memory decoded PGO blueprints retained directly for fresh compilations
+    /// (avoiding a redundant deserialize pass).
+    #[serde(skip)]
+    pub(super) pgo_in_memory: Option<Arc<super::super::online_pgo::PgoProgram>>,
     /// In-process metadata for speculative two-state RTL dispatch patching.
     /// Omitted from serialized image containers.
     #[serde(skip)]
@@ -176,6 +184,10 @@ pub(super) struct PostcardNativeProgramImage {
     pub(super) four_state_inits: Vec<(usize, usize)>,
     /// Lane-partitioned kernels, one function per task.
     pub(super) lanes: Option<super::super::lanes::NativeLaneImage>,
+    pub(super) pgo_archive: Option<Vec<u8>>,
+    pub(super) pgo_counter_bytes: usize,
+    #[serde(skip)]
+    pub(super) pgo_in_memory: Option<Arc<super::super::online_pgo::PgoProgram>>,
     #[serde(skip)]
     pub(super) rtl_dispatch_slots: Vec<(usize, RtlDispatchTarget)>,
     #[serde(skip)]
