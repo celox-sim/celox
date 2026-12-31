@@ -5,6 +5,8 @@ mod compile_resources;
 mod executable_mapping;
 mod image_file;
 mod lanes;
+#[path = "pgo.rs"]
+pub(crate) mod online_pgo;
 pub(crate) mod parallel_jit;
 mod runtime_image;
 pub(crate) mod speculative_2s;
