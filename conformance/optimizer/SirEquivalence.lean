@@ -118,6 +118,7 @@ theorem lower_rewrite (four : Bool) (stage : Stage) (u : ExecutionUnit) :
     lower four (rewriteUnit four stage u) = lower four u := by
   unfold lower
   congr 1
+  · simp [signature, rewriteUnit, Option.map_map, Function.comp_def]
   funext pc s
   simp only [finish_rewrite]
   simp only [rewriteUnit]

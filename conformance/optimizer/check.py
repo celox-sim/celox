@@ -5,6 +5,9 @@ import os
 import re
 import subprocess
 import tempfile
+from collections import deque
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from graphlib import TopologicalSorter
 from pathlib import Path
 
 from project_rules import from_source, project
@@ -20,65 +23,58 @@ MODULES = {
     "SirExtract": ["extract_sound"],
     "SirPipeline": ["pipeline_sound"],
     "SirTrace": [
-        "eval_complete",
-        "eval_sound",
-        "finished_unique",
-        "simulation_sound",
-        "divergence_iff",
-        "silent",
+        "eval_complete", "eval_sound", "finished_unique", "simulation_sound", "divergence_iff", "silent",
     ],
-    "SirExecution": ["load_store"],
+    "SirExecution": ["load_bit", "load_store"],
     "SirExamples": ["two_state_imm", "loaded_word", "loop_diverges", "rejects_bad_mux"],
     "SvSpec": ["two_idempotent"],
     "SvValues": ["decode_encode", "encode_decode", "canonical_sound", "immediate_sound", "resize_sound"],
     "SvOperators": [
-        "truth_sound",
-        "conditional_sound",
-        "direct_mux_iff",
+        "xor_sound", "parity_sound", "field_sound", "truth_sound", "conditional_sound", "direct_mux_iff",
         "shared_z_counterexample",
-        "xor_sound",
-        "parity_sound",
-        "field_sound",
     ],
     "X86Predicate": [
-        "low_byte_sound", "movzx_sound", "full_test_counterexample",
-        "clean_setcc", "masked_byte", "extended_byte",
+        "low_byte_sound", "movzx_sound", "full_test_counterexample", "clean_setcc", "masked_byte",
+        "extended_byte",
     ],
     "MirIdentity": ["identities_sound", "mov32_required"],
     "MirDce": ["mark_least", "mark_sound", "dce_sound", "dce_fixed"],
     "MirPipeline": ["pipeline_sound"],
-    "Projected": ["arm64_eq", "x86_eq", "mux_eq", "extract_guard", "parity_guard"],
-    # Imports the generated rules, so this follows Projected.
+    "Projected": ["arm64_eq", "x86_eq", "select_eq", "mux_eq", "extract_guard", "parity_guard"],
     "SirEquivalence": [
-        "projected_parity",
-        "valid_optimize",
-        "bypass_empty_jump",
-        "optimizer_correct",
-        "divergence",
+        "projected_parity", "valid_optimize", "bypass_empty_jump", "optimizer_correct", "divergence",
         "equivalent_of_simulations",
     ],
     "SvNBA": ["swap", "last_write"],
     "SirXorScan": [
-        "traced", "tree", "sound", "replays", "all_inputs", "with_facts",
-        "repeated", "mixed_sources", "budget",
+        "replays", "all_inputs", "with_facts", "traced", "tree", "sound", "repeated", "mixed_sources",
+        "budget",
+    ],
+    "SirSimulation": [
+        "aligned", "stutter_sound", "lockstep_sound", "equivalent_aligned", "equivalent_on",
+        "equivalent_of_units",
     ],
     "SvLowerNBA": [
-        "view_memory",
-        "source_to_optimized",
-        "shared_z_observable",
-        "normalize_sound",
-        "capture_sound",
-        "publish_sound",
-        "slot_sound",
-        "valid_program",
-        "optimized_slot",
+        "normalize_sound", "view_memory", "source_to_optimized", "shared_z_observable", "capture_sound",
+        "publish_sound", "slot_sound", "valid_program", "optimized_slot",
     ],
 }
 ALLOWED = {"propext", "Classical.choice", "Quot.sound"}
 
 # These edits must reach Lean successfully and fail a correspondence proof.
+SCCP = "celox-sir-opt/src/optimizer/passes/control_flow/pass_control_flow_simplify.rs"
 MUTATIONS = [
     (
+        "select_eq",
+        "celox-backend-x86/src/backend/native/mir_opt.rs",
+        "dst: *dst,\n                    src: *true_val,",
+        "dst: *dst,\n                    src: *dst,",
+        "mir_opt::simplify_equal_value_selects",
+        r"(_\d+ = copy \(\*)(_\d+)(\);\s+_\d+ = copy \(\*)_\d+(\);\s+_\d+ = native::mir::MInst::Mov )",
+        r"\g<1>\2\3\2\4",
+    ),
+    (
+        "arm64_eq",
         "celox-backend-arm64/src/mir_opt.rs",
         "Some(MInst::Mov32 { dst, src })",
         "Some(MInst::Mov { dst, src })",
@@ -87,6 +83,7 @@ MUTATIONS = [
         "mir::MInst::Mov ",
     ),
     (
+        "x86_eq",
         "celox-backend-x86/src/backend/native/mir_opt/algebraic.rs",
         "if *imm == u64::MAX {",
         "if *imm == 1 {",
@@ -95,6 +92,7 @@ MUTATIONS = [
         r"Eq(move \1, const 1_u64)",
     ),
     (
+        "extract_guard",
         "celox-sir-opt/src/optimizer/passes/dataflow/pass_bit_extract_peephole.rs",
         "ty.width() < w.min(result_width)",
         "ty.width() > w.min(result_width)",
@@ -103,6 +101,7 @@ MUTATIONS = [
         "_0 = Gt",
     ),
     (
+        "parity_guard",
         "celox-sir-opt/src/optimizer/passes/dataflow/pass_xor_chain_folding.rs",
         "mask.count_ones() != bits.len() as u64",
         "mask.count_ones() == bits.len() as u64",
@@ -111,7 +110,8 @@ MUTATIONS = [
         r"\1Eq",
     ),
     (
-        "celox-sir-opt/src/optimizer/passes/control_flow/pass_control_flow_simplify.rs",
+        "mux_eq",
+        SCCP,
         "if then_value == else_value {",
         "if then_value != else_value {",
         "apply_sccp_rewrites::{closure#3}",
@@ -121,7 +121,7 @@ MUTATIONS = [
 ]
 
 
-def check(lean, out, source, negative=False):
+def check(lean, out, source, negative=None):
     result = subprocess.run(
         [
             lean,
@@ -140,11 +140,7 @@ def check(lean, out, source, negative=False):
         check=False,
     )
     if negative:
-        if result.returncode != 1 or not re.search(
-            r"error: (unsolved goals|Tactic .rfl. failed|omega could not prove the goal)",
-            result.stdout,
-        ):
-            raise SystemExit(f"Expected an equality proof failure in {source}\n{result.stdout}")
+        check_negative(negative, result.returncode, result.stdout)
         return
 
     print(result.stdout, end="", flush=True)
@@ -152,27 +148,68 @@ def check(lean, out, source, negative=False):
     check_axioms(source, result.stdout)
 
 
-def check_axioms(source, output):
-    reports = re.findall(
+def reports(output):
+    return re.findall(
         r"^'([^'\n]+)' (?:does not depend on any axioms|depends on axioms: \[([^\]]*)\])$",
         output,
         re.MULTILINE,
     )
-    if {name.split(".")[-1] for name, _ in reports} != set(MODULES[source.stem]):
+
+
+def check_negative(theorem, code, output):
+    # Lean recovers from a failed tactic with sorryAx in the affected theorem.
+    # A parse error, timeout or failure in a different proof is not evidence.
+    failed = {name.split(".")[-1] for name, deps in reports(output) if "sorryAx" in deps.split(", ")}
+    errors = re.findall(r"^.*?:\d+:\d+: error(?:\([^)]+\))?: (.*)$", output, re.MULTILINE)
+    tactic = r"(unsolved goals|Tactic .rfl. failed|Tactic .decide. proved|omega could not prove the goal|`grind` failed)"
+    if code != 1 or failed != {theorem} or not errors or any(not re.match(tactic, e) for e in errors):
+        raise SystemExit(f"Expected a failed equality proof in {theorem}\n{output}")
+
+
+def check_axioms(source, output):
+    rows = reports(output)
+    if sorted(name.split(".")[-1] for name, _ in rows) != sorted(MODULES[source.stem]):
         raise SystemExit(f"Missing or unexpected axiom report for {source}")
-    for name, axioms in reports:
+    for name, axioms in rows:
         dependencies = {a.strip() for a in axioms.split(",")} if axioms else set()
         if extra := dependencies - ALLOWED:
             raise SystemExit(f"{name} uses unapproved axioms {extra}")
 
 
-def mutations(lean, out, mir):
-    for file, *_ in MUTATIONS:
+def negative_source(generated, mutant):
+    """Recheck every changed section and the declarations it depends on.
+
+    The positive check elaborates the entire projection. Repeating that work
+    for hundreds of single-site mutants dominates a CI run. The emitters
+    delimit independent sections with top-level namespace declarations.
+    A missed dependency fails the mutation test as a Lean elaboration error.
+    """
+    boundary = r"(?m)(?=^namespace Optimizer(?:\.|$))"
+    original = re.split(boundary, generated)
+    edited = re.split(boundary, mutant)
+    if len(original) != len(edited) or original[0] != edited[0]:
+        raise SystemExit("Mutation changed the projection structure")
+    if generated == mutant:
+        raise SystemExit("Mutation had no effect on the projected Lean rules")
+    required = set()
+    parts = []
+    for before, after in reversed(list(zip(original[1:], edited[1:], strict=True))):
+        names = re.findall(r"^(?:def|theorem|abbrev|structure|inductive) (\w+)", after, re.MULTILINE)
+        if before != after or not required.isdisjoint(names):
+            parts.append(after)
+            required.update(re.findall(r"\w+", after))
+    return original[0] + "".join(reversed(parts))
+
+
+def mutants(out, mir):
+    generated = (out / "Projected.lean").read_text()
+    support = {"celox-sir/src/lib.rs", "celox-backend-arm64/src/mir.rs", "celox-backend-x86/src/backend/native/mir.rs"}
+    for file in support | {file for _, file, *_ in MUTATIONS}:
         path = out / "crates" / file
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text((ROOT / "crates" / file).read_text())
 
-    for file, old, new, function, pattern, replacement in MUTATIONS:
+    for index, (theorem, file, old, new, function, pattern, replacement) in enumerate(MUTATIONS):
         path = out / "crates" / file
         text = path.read_text()
         if text.count(old) != 1:
@@ -181,24 +218,77 @@ def mutations(lean, out, mir):
         # Make the equivalent edit in the compiler output, scoped to one
         # function. The two readers must agree even on the incorrect rule.
         crate = file.split("/")[0]
-        original = body(mir[crate], function)
+        if callable(function):
+            function = function(mir[crate])
+        original = body(mir[crate], function, const="::promoted[" in function)
         changed, count = re.subn(pattern, replacement, original)
         if count != 1:
             raise SystemExit(f"Expected one MIR mutation site in {function}, got {count}")
         mutant = project({**mir, crate: mir[crate].replace(original, changed)})
         if mutant != from_source(out):
             raise SystemExit(f"Rust source and rustc MIR mutations disagree in {file}")
-        source = out / "Mutant.lean"
-        source.write_text(mutant)
-        check(lean, out, source, negative=True)
-        print(f"Rejected mutation in {file}")
+        source = out / f"Mutant{index}.lean"
+        source.write_text(negative_source(generated, mutant))
         path.write_text(text)
+        yield source, theorem, file
+
+
+def mutations(lean, out, mir, jobs):
+    # Only the producer edits the scratch Rust tree. A Lean process reads
+    # its own immutable file and the previously checked positive modules.
+    def rejected(item):
+        source, theorem, file = item
+        check(lean, out, source, negative=theorem)
+        print(f"{theorem} rejected mutation in {file}", flush=True)
+
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        pending = set()
+        for mutant in mutants(out, mir):
+            pending.add(pool.submit(rejected, mutant))
+            if len(pending) == jobs:
+                completed, pending = wait(pending, return_when=FIRST_COMPLETED)
+                for task in completed:
+                    task.result()
+        for task in pending:
+            task.result()
+
+
+def imports(text):
+    return set(re.findall(r"^import (\w+)$", text, re.MULTILINE)) - {"Std"}
+
+
+def proofs(lean, out, projected, jobs):
+    """Compile independent modules in parallel. Each imports checked oleans."""
+    sources = {m: projected if m == "Projected" else HERE / f"{m}.lean" for m in MODULES}
+    order = TopologicalSorter()
+    for name, source in sources.items():
+        required = imports(source.read_text())
+        if missing := required - sources.keys():
+            raise SystemExit(f"Unregistered imports in {name}: {sorted(missing)}")
+        order.add(name, *sorted(required))
+    order.prepare()
+    ready = deque()
+    running = {}
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        while order.is_active():
+            ready.extend(order.get_ready())
+            while ready and len(running) < jobs:
+                name = ready.popleft()
+                running[pool.submit(check, lean, out, sources[name])] = name
+            completed, _ = wait(running, return_when=FIRST_COMPLETED)
+            for job in completed:
+                job.result()
+                order.done(running.pop(job))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lean", default="lean")
+    parser.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 1),
+                        help="maximum number of simultaneous Lean checks")
     args = parser.parse_args()
+    if args.jobs < 1:
+        parser.error("--jobs must be positive")
     work = ROOT / "work"
     work.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=work) as directory:
@@ -207,12 +297,10 @@ def main():
         mir = compile_mir(ROOT, out)
         generated = project(mir)
         projected.write_text(generated)
-        for module in MODULES:
-            source = projected if module == "Projected" else HERE / f"{module}.lean"
-            check(args.lean, out, source)
         if generated != from_source(ROOT):
             raise SystemExit("Rust source and rustc MIR projections disagree")
-        mutations(args.lean, out, mir)
+        proofs(args.lean, out, projected, args.jobs)
+        mutations(args.lean, out, mir, args.jobs)
 
 
 if __name__ == "__main__":
