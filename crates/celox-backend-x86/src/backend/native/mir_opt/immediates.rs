@@ -2,7 +2,12 @@
 
 use super::*;
 
-pub(super) fn fold_imm_use(inst: &MInst, imm_vreg: VReg, value: u64) -> Option<MInst> {
+pub(super) fn fold_imm_use(
+    inst: &MInst,
+    imm_vreg: VReg,
+    value: u64,
+    window: Option<FrameWindow>,
+) -> Option<MInst> {
     match inst {
         MInst::Mul { dst, lhs, rhs } if *rhs == imm_vreg || *lhs == imm_vreg => {
             sign_extended_i32(value).map(|imm| MInst::MulImm {
@@ -138,6 +143,7 @@ pub(super) fn fold_imm_use(inst: &MInst, imm_vreg: VReg, value: u64) -> Option<M
         } if *index == imm_vreg => sign_extended_i32(value)
             .and_then(|index| index.checked_mul(i32::from(*scale)))
             .and_then(|index| offset.checked_add(index))
+            .filter(|&adjusted| same_address_base(window, *base, *offset, adjusted))
             .map(|offset| MInst::Load {
                 dst: *dst,
                 base: *base,
@@ -153,6 +159,7 @@ pub(super) fn fold_imm_use(inst: &MInst, imm_vreg: VReg, value: u64) -> Option<M
             ..
         } if *index == imm_vreg => sign_extended_i32(value)
             .and_then(|index| offset.checked_add(index))
+            .filter(|&adjusted| same_address_base(window, *base, *offset, adjusted))
             .map(|offset| MInst::Store {
                 base: *base,
                 offset,
@@ -237,7 +244,7 @@ pub(super) fn lower_to_imm_forms(func: &mut MFunction) {
                 let Some(&value) = consts.get(&use_vreg) else {
                     continue;
                 };
-                let Some(folded) = fold_imm_use(inst, use_vreg, value) else {
+                let Some(folded) = fold_imm_use(inst, use_vreg, value, func.frame_window) else {
                     continue;
                 };
                 *inst = folded;

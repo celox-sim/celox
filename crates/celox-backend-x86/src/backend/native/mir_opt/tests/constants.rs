@@ -121,7 +121,7 @@ fn multiply_immediates_preserve_full_and_low_word_constant_semantics() {
                         rhs,
                     }
                 };
-                let folded = fold_imm_use(&inst, VReg(0), value);
+                let folded = fold_imm_use(&inst, VReg(0), value, None);
                 if !word32 && (value as i32 as u64) != value {
                     assert!(
                         folded.is_none(),

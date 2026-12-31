@@ -776,6 +776,81 @@ fn keeps_store_before_unknown_memory_access() {
 }
 
 #[test]
+fn constant_index_folding_respects_frame_boundaries_before_and_after_allocation() {
+    use crate::native::function_unit::FrameWindow;
+    for (offset, delta, fold) in [
+        (127, 1, false),
+        (128, -1, false),
+        (191, 1, false),
+        (192, -1, false),
+        (128, 31, true),
+        (48, -1, true),
+    ] {
+        for store in [false, true] {
+            for allocated in [false, true] {
+                let access = if store {
+                    MInst::StoreIndexed {
+                        base: BaseReg::SimState,
+                        offset,
+                        index: VReg(1),
+                        src: VReg(0),
+                        size: OpSize::S8,
+                        alias_range: None,
+                    }
+                } else {
+                    MInst::LoadIndexed {
+                        dst: VReg(2),
+                        base: BaseReg::SimState,
+                        offset,
+                        index: VReg(1),
+                        scale: 2,
+                        size: OpSize::S8,
+                        alias_range: None,
+                    }
+                };
+                let mut func = make_func(
+                    vec![
+                        MInst::Load {
+                            dst: VReg(0),
+                            base: BaseReg::SimState,
+                            offset: 8,
+                            size: OpSize::S8,
+                        },
+                        MInst::LoadImm {
+                            dst: VReg(1),
+                            value: delta as u64,
+                        },
+                        access,
+                        MInst::Return,
+                    ],
+                    3,
+                );
+                func.frame_window = Some(FrameWindow {
+                    base: 128,
+                    size: 64,
+                });
+                let before = func.blocks[0].insts.clone();
+                if allocated {
+                    post_regalloc_peephole(&mut func, &AssignmentMap::default());
+                } else {
+                    lower_to_imm_forms(&mut func);
+                }
+                func.verify_result().unwrap();
+                if fold {
+                    let expected = offset + if store { delta } else { 2 * delta };
+                    let insts = &func.blocks[0].insts;
+                    assert!(
+                        matches!(insts[insts.len() - 2], MInst::Load { offset, .. } | MInst::Store { offset, .. } if offset == expected)
+                    );
+                } else {
+                    assert_eq!(func.blocks[0].insts, before);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn constant_index_folding_preserves_scale_and_rejects_displacement_overflow() {
     for scale in [1, 2, 4, 8] {
         let instruction = MInst::LoadIndexed {
@@ -788,10 +863,12 @@ fn constant_index_folding_preserves_scale_and_rejects_displacement_overflow() {
             alias_range: MemoryAliasRange::new(0, 128),
         };
         for index in [-2i32, 0, 3] {
-            assert!(matches!(fold_imm_use(&instruction, VReg(0), index as u64),
-                Some(MInst::Load { offset, .. }) if offset == 64 + index * i32::from(scale)));
+            assert!(
+                matches!(fold_imm_use(&instruction, VReg(0), index as u64, None),
+                Some(MInst::Load { offset, .. }) if offset == 64 + index * i32::from(scale))
+            );
         }
-        assert!(fold_imm_use(&instruction, VReg(0), i32::MAX as u64).is_none());
+        assert!(fold_imm_use(&instruction, VReg(0), i32::MAX as u64, None).is_none());
     }
 }
 
