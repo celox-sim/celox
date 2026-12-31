@@ -318,4 +318,60 @@ sv_backends! {
         assert_eq!(sim.get_four_state(sim.signal("h_note")), (0u8.into(), 0u8.into()));
         assert_eq!(sim.get_four_state(sim.signal("t0_note")), (1u8.into(), 0u8.into()));
     }
+
+    fn combined_checks_use_limit_order_and_share_one_notifier_per_check(sim) {
+        @setup {
+            let source = r#"
+                `timescale 1ns/1ns
+                module Check(input wire d, clk, en, output bit sh, rr, off);
+                    specify
+                        specparam EARLY=3, LATE=2;
+                        $setuphold(posedge clk &&& en, posedge d &&& en, EARLY, LATE, sh);
+                        $recrem(posedge clk &&& en, posedge d &&& en, LATE, EARLY, rr);
+                        $setuphold(posedge clk, posedge d, 0, 0, off);
+                    endspecify
+                endmodule
+                module Top(output wire sh, rr, off);
+                    bit d, clk, en;
+                    Check dut(d, clk, en, sh, rr, off);
+                    initial begin
+                        en=1;
+                        #8 d=1; #2 clk=1;
+                        #2 {clk,d}=0;
+                        #5 d=1; #3 clk=1;
+                        #2 {clk,d}=0;
+                        #8 clk=1; #2 d=1;
+                        #2 {clk,d}=0;
+                        #6 clk=1; #1 d=1;
+                        #2 {clk,d}=0;
+                        #7 {clk,d}=3;
+                        #2 {clk,d}=0; en=0;
+                        #8 {clk,d}=3;
+                    end
+                endmodule"#;
+        }
+        @build Simulation::from_sv_sources(vec![(source, Path::new("combined.sv"))], "Top");
+        for (tick, state, expected) in [
+            (10, 1u8, Some("2 ticks before reference, required 3")),
+            (20, 1, None),
+            (32, 1, None),
+            (41, 0, Some("1 ticks after reference, required 2")),
+            (50, 1, Some("0 ticks after reference, required 2")),
+            (60, 1, None),
+        ] {
+            sim.run_until(tick).unwrap();
+            for name in ["sh", "rr"] {
+                assert_eq!(sim.get(sim.signal(name)), state.into(), "{name} at {tick}");
+            }
+            assert_eq!(sim.get(sim.signal("off")), 0u8.into());
+            let messages = warnings(sim.drain_runtime_events());
+            assert_eq!(messages.len(), 2 * usize::from(expected.is_some()), "tick {tick}: {messages:?}");
+            if let Some(detail) = expected {
+                for check in ["$setuphold", "$recrem"] {
+                    let text = format!("{check} violation: {detail}");
+                    assert!(messages.iter().any(|m| m.contains(&text)), "{messages:?}");
+                }
+            }
+        }
+    }
 }

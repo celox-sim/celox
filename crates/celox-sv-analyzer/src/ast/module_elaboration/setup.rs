@@ -1,4 +1,4 @@
-//! IEEE 1800-2023 31.3.1, 31.3.2, 31.3.4 and 31.3.5. Observe both terminals in one process
+//! IEEE 1800-2023 31.3. Observe both terminals in one process per window
 //! so simultaneous transitions cannot race two timestamp updates.
 use super::*;
 use crate::procedural::{LoopKind, SystemTaskArg};
@@ -29,13 +29,17 @@ pub(super) fn lower(
             _ => continue,
         };
         let scope = parameters::specify_block_paths(block, tree, session, dimensions)?;
-        for check in &block.setup_checks {
+        for (index, check) in block.setup_checks.iter().enumerate() {
             let name = check.name(native);
             let limit =
                 timescales::constant_delay(check.limit, tree, session, &scope.dimensions, || {
-                    AnalyzerError::Parse(format!(
-                        "{name} requires a nonnegative constant limit in simulation ticks"
-                    ))
+                    if matches!(name, "$setuphold" | "$recrem") {
+                        unsupported(format!("{name} with a negative or unrepresentable limit"))
+                    } else {
+                        AnalyzerError::Parse(format!(
+                            "{name} requires a nonnegative constant limit in simulation ticks"
+                        ))
+                    }
                 })?;
             let notifier = check
                 .notifier
@@ -74,8 +78,21 @@ pub(super) fn lower(
             let reference = Event::bind(&check.reference, tree, session, &scope.dimensions)?;
             // The interval is empty for a zero limit. Validate even then.
             if limit != 0 {
+                // For nonnegative limits each combined check is equivalent
+                // to two independent windows (31.3.3, 31.3.6). Their order
+                // differs: setup precedes hold, recovery precedes removal.
+                let second = index > 0 && block.setup_checks[index - 1].tokens == check.tokens;
+                let after_reference = match name {
+                    "$setuphold" => second,
+                    "$recrem" => !second,
+                    _ => matches!(name, "$hold" | "$recovery"),
+                };
+                let window = Window {
+                    limit,
+                    after_reference,
+                };
                 initial.push(process(
-                    check, tree, signals, data, reference, limit, notifier,
+                    check, tree, signals, data, reference, window, notifier,
                 ));
             }
         }
@@ -249,17 +266,25 @@ impl<'a> Event<'a> {
     }
 }
 
+struct Window {
+    limit: u64,
+    after_reference: bool,
+}
+
 fn process(
     check: &SetupCheck,
     tree: &AnalysisContext<'_>,
     signals: &mut Vec<Signal>,
     data: Event<'_>,
     reference: Event<'_>,
-    limit: u64,
+    window: Window,
     notifier: Option<String>,
 ) -> InitialProcess {
     let name = check.name(tree.declarations());
-    let after_reference = matches!(name, "$hold" | "$recovery");
+    let Window {
+        limit,
+        after_reference,
+    } = window;
     let relation = if after_reference { "after" } else { "before" };
     let mut signal = |suffix, ty| {
         let prefix = name.trim_start_matches('$');

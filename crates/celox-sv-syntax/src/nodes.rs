@@ -877,8 +877,9 @@ pub struct SpecifyBlock {
     pub unsupported: Option<String>,
     pub declarations: Vec<ParameterDeclarationId>,
     pub paths: Vec<ModulePath>,
-    /// Two-event setup, hold, recovery and removal checks in source order.
-    /// See [`SetupCheck::name`].
+    /// Timing windows in source order. A combined check contributes
+    /// two adjacent entries with the same source range, in limit order
+    /// (setup then hold or recovery then removal). See [`SetupCheck::name`].
     pub setup_checks: Vec<SetupCheck>,
 }
 
@@ -902,8 +903,8 @@ pub struct TimingCheckEvent {
     pub condition: Option<ExprId>,
 }
 
-/// A single-limit timing check. Both events are named by their role,
-/// regardless of argument order (31.3.1, 31.3.2, 31.3.4, 31.3.5).
+/// One timing window. Both events are named by their role regardless of
+/// argument order (31.3). Combined checks retain their authored name.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SetupCheck {
     pub data: TimingCheckEvent,
