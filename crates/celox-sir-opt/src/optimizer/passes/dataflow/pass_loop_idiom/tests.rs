@@ -451,3 +451,150 @@ fn leaves_growing_or_reductions_unchanged_in_four_state_mode() {
     assert_eq!(unit.blocks, original.blocks);
     assert_eq!(unit.register_map, original.register_map);
 }
+
+fn compare_count(mut unit: ExecutionUnit<RegionedAbsoluteAddr>, args: &[SIRValue], value: u8) {
+    use crate::optimizer::passes::differential_tests::run_with_memory;
+    let memory = HashMap::from_iter([(addr(), SIRValue::new(value))]);
+    let expected = run_with_memory(&unit, args, memory.clone());
+    run(&mut unit);
+    assert_eq!(run_with_memory(&unit, args, memory), expected);
+}
+
+#[test]
+fn a_masked_source_cannot_replace_procedural_priority_tests() {
+    for normalized in [true, false] {
+        let mut unit = priority_unit(true, normalized, &[3, 2, 1, 0], &[0, 1, 2, 3]);
+        let block = unit.blocks.get_mut(&BlockId(0)).unwrap();
+        block.instructions.remove(0);
+        block.params.push(RegisterId(0));
+        compare_count(unit, &[SIRValue::new_four_state(1u8, 1u8)], 0);
+    }
+}
+
+#[test]
+fn a_masked_increment_can_merge_only_part_of_the_count() {
+    let mut b = UnitBuilder::new();
+    let source = b.reg(4);
+    let one = b.imm(3, 1);
+    let mut acc = b.imm(3, 0);
+    for i in 0..4 {
+        let bit = b.slice(source, i);
+        let next = b.binary(3, acc, BinaryOp::Add, one);
+        acc = b.mux(3, bit, next, acc);
+    }
+    let mut unit = b.finish(acc, 3);
+    unit.blocks
+        .get_mut(&BlockId(0))
+        .unwrap()
+        .params
+        .push(source);
+    compare_count(unit, &[SIRValue::new_four_state(8u8, 8u8)], 0);
+}
+
+#[test]
+fn padding_below_a_bit_is_not_a_zero_extension() {
+    let mut b = UnitBuilder::new();
+    let source = b.source(4);
+    let mut acc = b.imm(4, 0);
+    let padding = b.imm(3, 0);
+    for i in 0..4 {
+        let bit = b.slice(source, i);
+        let term = b.reg(4);
+        b.instructions
+            .push(SIRInstruction::Concat(term, vec![bit, padding]));
+        acc = b.binary(4, acc, BinaryOp::Add, term);
+    }
+    compare_count(b.finish(acc, 4), &[], 1);
+}
+
+#[test]
+fn signed_one_bit_terms_are_negative_on_the_left_and_when_widened() {
+    for widen in [false, true] {
+        let mut b = UnitBuilder::new();
+        let source = b.source(4);
+        let mut acc = b.imm(4, 0);
+        for i in 0..4 {
+            let bit = b.slice(source, i);
+            b.types.insert(
+                bit,
+                RegisterType::Bit {
+                    width: 1,
+                    signed: true,
+                },
+            );
+            let term = if widen {
+                b.unary(4, UnaryOp::Ident, bit)
+            } else {
+                bit
+            };
+            acc = b.binary(4, term, BinaryOp::Add, acc);
+        }
+        compare_count(b.finish(acc, 4), &[], 1);
+    }
+}
+
+#[test]
+fn signed_negative_one_does_not_increment() {
+    let mut b = UnitBuilder::new();
+    let source = b.source(4);
+    let one = b.imm(1, 1);
+    b.types.insert(
+        one,
+        RegisterType::Bit {
+            width: 1,
+            signed: true,
+        },
+    );
+    let mut acc = b.imm(4, 0);
+    for i in 0..4 {
+        let bit = b.slice(source, i);
+        let next = b.binary(4, one, BinaryOp::Add, acc);
+        acc = b.mux(4, bit, next, acc);
+    }
+    compare_count(b.finish(acc, 4), &[], 1);
+}
+
+#[test]
+fn one_bit_sign_extension_can_change_equality_with_one() {
+    let mut b = UnitBuilder::new();
+    let source = b.source(4);
+    let one = b.imm(3, 1);
+    let mut acc = b.imm(3, 4);
+    for i in (0..4).rev() {
+        let bit = b.slice(source, i);
+        b.types.insert(
+            bit,
+            RegisterType::Bit {
+                width: 1,
+                signed: true,
+            },
+        );
+        let value = b.unary(3, UnaryOp::Ident, bit);
+        let cond = b.binary(1, value, BinaryOp::Eq, one);
+        let index = b.imm(3, i as u64);
+        acc = b.mux(3, cond, index, acc);
+    }
+    compare_count(b.finish(acc, 3), &[], 1);
+}
+
+#[test]
+fn finds_bits_under_deep_alias_and_extension_chains() {
+    let mut b = UnitBuilder::new();
+    let source = b.source(4);
+    let mut acc = b.imm(3, 0);
+    for i in 0..4 {
+        let mut term = b.slice(source, i);
+        if i == 0 {
+            for width in [1, 3] {
+                for _ in 0..8192 {
+                    term = b.unary(width, UnaryOp::Ident, term);
+                }
+            }
+        }
+        acc = b.binary(3, acc, BinaryOp::Add, term);
+    }
+    let mut unit = b.finish(acc, 3);
+    unit.verify();
+    run(&mut unit);
+    assert_eq!(count_op(&unit), Some((UnaryOp::PopCount, source)));
+}
