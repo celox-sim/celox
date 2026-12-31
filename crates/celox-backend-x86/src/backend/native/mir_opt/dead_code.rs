@@ -3,6 +3,17 @@
 use super::ValueDefinition;
 use crate::native::mir::*;
 
+/// Only unused scalar results may be discarded. The scratch register of
+/// a flag publication is a real definition for allocation, but its value
+/// says nothing about whether the target bytes are observed.
+pub(crate) fn removable_definition(inst: &MInst) -> Option<VReg> {
+    if matches!(inst, MInst::BranchlessFlagPublish { .. }) {
+        None
+    } else {
+        inst.def()
+    }
+}
+
 pub(super) fn eliminate(func: &mut MFunction, remove_unused_phis: bool) {
     let value_count = func.vregs.count() as usize;
     let mut definitions = vec![None; value_count];
@@ -27,15 +38,14 @@ pub(super) fn eliminate(func: &mut MFunction, remove_unused_phis: bool) {
             }
         }
         for (instruction, inst) in block.insts.iter().enumerate() {
-            if let Some(dst) = inst.def() {
+            if let Some(dst) = removable_definition(inst) {
                 definitions[dst.0 as usize] = Some(ValueDefinition::Instruction {
                     block: block_index,
                     instruction,
                 });
             } else {
-                // Stores, control flow, memory pseudos, and SIMD operations
-                // have no scalar definition. Preserve them and their scalar
-                // inputs; vector liveness belongs to the SIMD pipeline.
+                // Keep scalar inputs to all observable operations, including
+                // flag publications. SIMD tracks vector liveness separately.
                 for source in inst.uses() {
                     mark(source, &mut live, &mut work);
                 }
@@ -65,7 +75,7 @@ pub(super) fn eliminate(func: &mut MFunction, remove_unused_phis: bool) {
     for block in &mut func.blocks {
         block
             .insts
-            .retain(|inst| inst.def().is_none_or(|dst| live[dst.0 as usize]));
+            .retain(|inst| removable_definition(inst).is_none_or(|dst| live[dst.0 as usize]));
         if remove_unused_phis {
             block.phis.retain(|phi| live[phi.dst.0 as usize]);
         }
@@ -75,6 +85,51 @@ pub(super) fn eliminate(func: &mut MFunction, remove_unused_phis: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flag_publication_and_its_inputs_are_live_with_unused_scratch() {
+        for remove_phis in [true, false] {
+            for use_register in [true, false] {
+                let mut regs = VRegAllocator::new();
+                let lhs = regs.alloc();
+                let rhs = regs.alloc();
+                let scratch = regs.alloc();
+                let mut function = MFunction::new(regs, vec![SpillDesc::transient(); 3]);
+                let mut block = MBlock::new(BlockId(0));
+                block.push(MInst::LoadImm { dst: lhs, value: 1 });
+                block.push(MInst::LoadImm { dst: rhs, value: 2 });
+                block.push(MInst::BranchlessFlagPublish {
+                    cond: use_register.then_some(lhs),
+                    predicate: (!use_register).then_some(BranchPredicate::Compare {
+                        lhs,
+                        rhs,
+                        kind: CmpKind::LtU,
+                    }),
+                    invert: false,
+                    scratch,
+                    targets: Box::new([(0, OpSize::S8)]),
+                });
+                block.push(MInst::Return);
+                function.blocks.push(block);
+                function.verify();
+
+                eliminate(&mut function, remove_phis);
+
+                function.verify();
+                let insts = &function.blocks[0].insts;
+                assert!(
+                    insts
+                        .iter()
+                        .any(|inst| matches!(inst, MInst::BranchlessFlagPublish { .. }))
+                );
+                assert!(insts.iter().any(|inst| inst.def() == Some(lhs)));
+                assert_eq!(
+                    insts.iter().any(|inst| inst.def() == Some(rhs)),
+                    !use_register
+                );
+            }
+        }
+    }
 
     fn loop_function(observe_recurrence: bool) -> MFunction {
         let mut vregs = VRegAllocator::new();

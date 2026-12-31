@@ -7,6 +7,7 @@ use crate::native::memory_effect::{self, UnknownMemory};
 use crate::native::mir::{
     BaseReg, BlockId, MBlock, MFunction, MInst, OpSize, PhiNode, SpillDesc, SpillKind, VReg,
 };
+use crate::native::mir_opt::removable_definition;
 
 use super::cfg::NormalizedCfg;
 use super::materialized_state_home::{MaterializedStateReload, MaterializedStateStore};
@@ -708,7 +709,7 @@ fn eliminate_dead_definitions(
         }
         for instruction in &block.insts {
             let inputs = instruction.uses().into_iter().collect::<Vec<_>>();
-            if let Some(definition) = instruction.def() {
+            if let Some(definition) = removable_definition(instruction) {
                 definition_inputs.insert(definition, inputs);
             } else {
                 work.extend(inputs);
@@ -734,8 +735,7 @@ fn eliminate_dead_definitions(
     for block in &mut func.blocks {
         block.phis.retain(|phi| required.contains(&phi.dst));
         block.insts.retain(|instruction| {
-            instruction
-                .def()
+            removable_definition(instruction)
                 .is_none_or(|definition| required.contains(&definition))
         });
     }
