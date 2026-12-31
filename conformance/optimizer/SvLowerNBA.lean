@@ -1,6 +1,6 @@
 import SvNBA
 import SvOperators
-import SirEquivalence
+import SirOptimization
 
 namespace Optimizer.SV.NBA
 open Sir.Execution
@@ -202,6 +202,72 @@ theorem source_to_optimized (s : State w) (xs : List Assignment) (stages : List 
       (.finished [.completed request (slot s xs)] (.returned, slot s xs)) := by
   simpa only [view_memory] using
     optimized_slot xs (memory s) stages (w := w)
+
+def finite (w : Nat) (xs : List Assignment) : FiniteUnit where
+  code := unit w xs
+  keys := [0]
+  covers := by
+    intro pc b hb
+    cases pc <;> simp_all [unit]
+  valid :=
+    (valid_program w xs).2 0 .transition [unit w xs] rfl _ List.mem_cons_self
+
+def roots (w : Nat) (xs : List Assignment) : Roots FiniteUnit :=
+  ⟨[], fun event entry => match event, entry with
+    | 0, .transition => some [finite w xs]
+    | _, _ => none⟩
+
+theorem source_to_pipeline (s : State w) (xs : List Assignment) (phases : List Pipeline.Phase) :
+    observe true (view w) (Pipeline.optimize true phases (roots w xs)) (memory s) inputs
+      (.finished [.completed request (slot s xs)] (.returned, slot s xs)) := by
+  have original : (roots w xs).map FiniteUnit.code = program w xs := by
+    unfold Roots.map roots program
+    congr 1
+    funext event entry
+    cases event <;> cases entry <;> rfl
+  rw [← Pipeline.sound true (view w) phases (roots w xs) (memory s) inputs, original]
+  exact source_to_optimized s xs []
+
+#print axioms source_to_pipeline
+
+def interface (exposed : List Nat) : Optimization.Context Unit where
+  ids := [()]
+  complete := by simp
+  roots := ⟨[], fun event entry => match event, entry with
+    | 0, .transition => some [()]
+    | _, _ => none⟩
+  comb := fun _ => false
+  exposed := exposed
+
+def readout (w : Nat) (rows : List (Nat → Cell)) : List (Vec w) :=
+  rows.map fun row => decode (load (fun _ => row) 0 0 w)
+
+/-- The caller can observe any finite set of signals. Each intermediate
+    optimization derives its own guards from its current input. -/
+theorem source_to_optimizer (s : State w) (xs : List Assignment) (exposed : List Nat)
+    (phases : List Optimization.Phase) :
+    let c := interface exposed
+    let final := exposed.map (slot s xs)
+    observe true (c.view (readout w)) (c.program (c.run true phases (fun _ => finite w xs)))
+      (memory s) inputs (.finished [.completed request final] (.returned, final)) := by
+  intro c final
+  have original : c.program (fun _ => finite w xs) = program w xs := by
+    unfold Optimization.Context.program Roots.map program
+    congr 1
+    funext event entry
+    cases event <;> cases entry <;> rfl
+  let project := fun st : State w => exposed.map st
+  have watched : c.view (readout w) = project ∘ view w := by
+    funext m
+    simp only [Optimization.Context.view, readout, List.map_map, Function.comp_def]
+    rfl
+  rw [← c.sound true (readout w) phases (fun _ => finite w xs) (memory s) inputs,
+      original, watched]
+  have result := Sir.Trace.eval_sound (completed project xs (memory s))
+  rw [view_memory] at result
+  exact result
+
+#print axioms source_to_optimizer
 
 -- The selector is 2'b0x. The two arms are 2'bz0 and 2'bz1. The
 -- completed request must expose X at the shared Z position.
