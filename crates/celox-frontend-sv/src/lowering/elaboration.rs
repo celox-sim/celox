@@ -618,19 +618,9 @@ pub(crate) fn elaborate_instances(
         }));
     // Combinational processes may read the time too.
     module.time_slot = signal_names.get(TIME_SLOT).copied();
-    let mut sample_shadows: Vec<_> = parent_variables
-        .iter()
-        .filter_map(|(&copy, variable)| variable.sampled_from.map(|variable| (variable, copy)))
-        .collect();
-    sample_shadows.sort_by_key(|&(variable, copy)| (variable.0, copy.0));
+    let (sample_shadows, initial_copies) =
+        procedural::sampled_and_initial_copies(&lowered.source, &parent_variables);
     module.sample_shadows = sample_shadows;
-    let mut initial_copies: Vec<_> = parent_variables
-        .iter()
-        .filter_map(|(&copy, variable)| {
-            variable.history_of.as_ref().map(|key| (key.variable, copy))
-        })
-        .collect();
-    initial_copies.sort_by_key(|&(variable, copy)| (variable.0, copy.0));
     module.initial_copies = initial_copies;
     add_forced_net_drivers(module, &parent_variables, &lowered.source)?;
     join_interconnect_drivers(

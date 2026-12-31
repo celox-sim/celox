@@ -303,6 +303,16 @@ impl Context<'_> {
         let [Some(arg)] = args else { return None };
         let value = self.operand(arg)?;
         let bits = value.width;
+        let bind = matches!(function, Isunknown | Clog2) && !stateful::pure(&value);
+        let value = if bind {
+            Expr {
+                width: bits,
+                signed: value.signed,
+                op: Op::Index(Some(0), Box::new(value)),
+            }
+        } else {
+            value
+        };
         let known = Expr {
             width: bits,
             signed: false,
@@ -376,6 +386,15 @@ impl Context<'_> {
             }
             _ => return None,
         };
-        Some(Expr { width, signed, op })
+        let result = Expr { width, signed, op };
+        Some(if bind {
+            Expr {
+                width,
+                signed,
+                op: Op::Index(None, Box::new(result)),
+            }
+        } else {
+            result
+        })
     }
 }

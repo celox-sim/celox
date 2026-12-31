@@ -37,14 +37,21 @@ impl Ff<'_, '_> {
             for (index, arg) in args.iter_mut().enumerate() {
                 let context = match op {
                     StringOp::FromBits | StringOp::Concat => None,
-                    StringOp::Itoa(_) => Some((32, true)),
-                    // A `real` argument, not a string handle (6.16.15).
-                    StringOp::Realtoa => Some((64, false)),
+                    // A `real` argument, not a string handle (6.16.15); keep
+                    // its natural width, signedness, and float precision for
+                    // conversion to `f64` below.
+                    StringOp::Realtoa => None,
+                    StringOp::Itoa(_) if self.m.expr_float_precision(arg).is_some() => None,
+                    StringOp::Itoa(_) => Some((32, self.expr_signed(arg))),
                     _ if index == 0 || matches!(op, StringOp::Compare | StringOp::ICompare) => {
                         Some((32, false))
                     }
-                    StringOp::Putc if index == 2 => Some((64, false)),
-                    _ => Some((64, true)),
+                    _ if self.m.expr_float_precision(arg).is_some() => None,
+                    StringOp::Putc if index == 2 => Some((8, self.expr_signed(arg))),
+                    StringOp::Getc | StringOp::Putc | StringOp::Substr => {
+                        Some((32, self.expr_signed(arg)))
+                    }
+                    _ => Some((64, self.expr_signed(arg))),
                 };
                 *arg = self.heap_operand(arg, context, None)?;
             }
@@ -108,7 +115,7 @@ impl Ff<'_, '_> {
             }
             StringOp::Replicate => {
                 let string = self.handle(&args[0])?;
-                let count = self.integer(&args[1], true)?;
+                let count = self.string_int_argument(&args[1], 64, false)?;
                 let buffer = self.heap_call(ops::REPLICATE, &[string, count]);
                 self.heap_call(ops::FREEZE, &[buffer])
             }
@@ -142,21 +149,24 @@ impl Ff<'_, '_> {
             }
             StringOp::Getc => {
                 let string = self.handle(&args[0])?;
-                let index = self.integer(&args[1], true)?;
+                // Index formal parameter is 32-bit signed `int` (6.16.3).
+                let index = self.string_int_argument(&args[1], 32, true)?;
                 self.heap_call(ops::GETC, &[string, index])
             }
             StringOp::Putc => {
                 let string = self.handle(&args[0])?;
-                let index = self.integer(&args[1], true)?;
-                let character = self.integer(&args[2], false)?;
+                // Formal parameters are `int i` and `byte c` (6.16.2).
+                let index = self.string_int_argument(&args[1], 32, true)?;
+                let character = self.string_int_argument(&args[2], 8, false)?;
                 let buffer = self.heap_call(ops::COPY, &[string]);
                 let buffer = self.heap_call(ops::PUTC, &[buffer, index, character]);
                 self.heap_call(ops::FREEZE, &[buffer])
             }
             StringOp::Substr => {
                 let string = self.handle(&args[0])?;
-                let first = self.integer(&args[1], true)?;
-                let last = self.integer(&args[2], true)?;
+                // Index formal parameters are 32-bit signed `int` (6.16.8).
+                let first = self.string_int_argument(&args[1], 32, true)?;
+                let last = self.string_int_argument(&args[2], 32, true)?;
                 let buffer = self.heap_call(ops::SUBSTR, &[string, first, last]);
                 self.heap_call(ops::FREEZE, &[buffer])
             }
@@ -177,7 +187,7 @@ impl Ff<'_, '_> {
             }
             StringOp::Itoa(radix) => {
                 // The argument is an `integer` (6.16.11).
-                let value = self.integer_of_width(&args[0], 32, true)?;
+                let value = self.string_int_argument(&args[0], 32, false)?;
                 let parameter = ops::radix_parameter(radix_value(radix), 32, true);
                 let buffer = self.heap_call(ops::encode(ops::ITOA, parameter), &[value]);
                 self.heap_call(ops::FREEZE, &[buffer])
@@ -187,9 +197,25 @@ impl Ff<'_, '_> {
                 self.heap_call(ops::ATOREAL, &[string])
             }
             StringOp::Realtoa => {
-                // The argument is a `real` (6.16.15); its payload bits are
-                // its 64-bit value.
-                let value = self.integer_of_width(&args[0], 64, false)?;
+                // The argument is a `real` (6.16.15); convert integral or
+                // `shortreal` operands to `f64` before formatting.
+                let arg = self.hoist(&args[0])?;
+                let from = self.m.expr_float_precision(&arg);
+                let signed = self.expr_signed(&arg);
+                let mut arena = SLTNodeArena::new();
+                let node = self.expr_slt(&arg, None, &mut arena)?;
+                let node = floating::convert(
+                    &mut arena,
+                    node,
+                    from,
+                    Some(celox_sir::FloatPrecision::F64),
+                    64,
+                    signed,
+                    true,
+                )
+                .ok_or_else(|| unsupported("realtoa real conversion"))?;
+                let raw = self.lower_slt(&arena, node)?;
+                let value = self.extend_integer(raw, 64, false);
                 let buffer = self.heap_call(ops::REALTOA, &[value]);
                 self.heap_call(ops::FREEZE, &[buffer])
             }
@@ -317,13 +343,49 @@ impl Ff<'_, '_> {
         self.integer_of_width(expr, celox_design::HANDLE_WIDTH, false)
     }
 
-    /// Integral `expr` as a 64-bit operand, sign-extended if `signed`.
-    fn integer(
+    /// Convert a string method argument to its formal parameter width
+    /// (`int` = 32 bits, `byte` = 8 bits), then widen to a 64-bit heap
+    /// operand, sign-extending when `sign_extend` is set. Unknown bits read
+    /// as zero.
+    fn string_int_argument(
         &mut self,
         expr: &sv::ir::Expr,
-        signed: bool,
+        width: usize,
+        sign_extend: bool,
     ) -> Result<RegisterId, sv::AnalyzerError> {
-        self.integer_of_width(expr, 64, signed)
+        let expr = self.hoist(expr)?;
+        let value = if let Some(from) = self.m.expr_float_precision(&expr) {
+            let mut arena = SLTNodeArena::new();
+            let node = self.expr_slt(&expr, None, &mut arena)?;
+            let node = floating::convert(&mut arena, node, Some(from), None, width, true, true)
+                .ok_or_else(|| unsupported("string method real argument conversion"))?;
+            self.lower_slt(&arena, node)?
+        } else {
+            // Evaluate with the argument's own signedness (assignment-like
+            // conversion to the formal width) so narrower unsigned values
+            // zero-extend rather than sign-extending.
+            let expr_signed = self.expr_signed(&expr);
+            self.eval(&expr, Some((width, expr_signed)))?
+        };
+        let word = self.extend_integer(value, width, sign_extend);
+        if sign_extend && width < 64 {
+            // Explicitly sign-extend from `width` to 64 bits so backends
+            // where `UnaryOp::Ident` does not sign-extend (e.g. native x86)
+            // still pass a signed `i64` to the heap op.
+            let shift = self.constant64((64 - width) as u64);
+            let shifted = self.b.alloc_bit(64, false);
+            self.b
+                .emit(SIRInstruction::Binary(shifted, word, BinaryOp::Shl, shift));
+            let extended = self.b.alloc_bit(64, false);
+            self.b.emit(SIRInstruction::Binary(
+                extended,
+                shifted,
+                BinaryOp::Sar,
+                shift,
+            ));
+            return Ok(extended);
+        }
+        Ok(word)
     }
 
     /// `expr` converted to `width` bits, then extended to a 64-bit operand.

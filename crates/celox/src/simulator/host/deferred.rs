@@ -213,10 +213,11 @@ impl<B: SimBackend> Simulator<B> {
     }
 
     /// Before the first time slot, start the `$past` histories and the
-    /// sampled copies with the values of their variables, the default
-    /// sampled values (IEEE 1800-2023 16.5.1).
+    /// sampled copies of static variables with their declaration values
+    /// (IEEE 1800-2023 16.5.1). Nets are omitted from `initial_copies` so
+    /// their copies retain their Table 6-7 data-type default (`'x`/`'0`).
     pub(crate) fn initialize_copies(&mut self) {
-        if !self.slot_end.work && self.program.runtime_schema.initial_copies.is_empty() {
+        if self.program.runtime_schema.initial_copies.is_empty() {
             return;
         }
         for (variable, copy) in self.program.runtime_schema.initial_copies.clone() {
@@ -224,7 +225,6 @@ impl<B: SimBackend> Simulator<B> {
             let copy = self.backend.resolve_signal(&copy);
             celox_runtime::copy_signal(&mut self.backend, variable, copy);
         }
-        self.sample_values();
     }
 
     /// Copy each sampled variable into its copy (IEEE 1800-2023

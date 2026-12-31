@@ -35,8 +35,6 @@ impl Sampling {
     pub(super) fn declare(
         module: &sv::ir::Module,
         pm: &mut procedural::ProcModule<'_>,
-        copies: &mut Vec<(usize, usize)>,
-        shadows: &mut Vec<(usize, usize)>,
         names: &mut HashSet<String>,
     ) -> Option<Self> {
         let mut result = Self::default();
@@ -99,13 +97,7 @@ impl Sampling {
             };
             let mut chains = ff::sampled::allocate_history(pm, process, body, true).ok()?;
             for chain in &mut chains {
-                let src = pm.id(&chain.name)?.0 as usize;
-                for stage in &chain.chain {
-                    let register = pm.id(&stage.register)?.0 as usize;
-                    copies.push((src, register));
-                    shadows.push((register, pm.id(&stage.prior)?.0 as usize));
-                }
-                if !key.0 && chain.gate.is_some() {
+                if chain.gate.is_some() {
                     chain.gate_value = Some(pm.temp("history_gate", 1, false, true).1);
                 }
             }

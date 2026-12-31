@@ -126,6 +126,7 @@ pub(super) fn lower_comb_processes(
     sv::AnalyzerError,
 > {
     let mut comb_blocks = Vec::new();
+    let mut after_initials_targets: Vec<VarAtomBase<SourceVarId>> = Vec::new();
     let mut alternatives = Vec::new();
     let mut observers = Vec::new();
     let mut sites = Vec::new();
@@ -444,6 +445,11 @@ pub(super) fn lower_comb_processes(
             }
             continue;
         }
+        let after_initials = matches!(
+            process.kind(),
+            sv::ir::CombProcessKind::AlwaysComb | sv::ir::CombProcessKind::AlwaysLatch
+        ) || (process.kind() == sv::ir::CombProcessKind::AlwaysStar
+            && !four_state);
         match lowered {
             // In a design with a wait, a variable the process stores twice
             // may be watched, so it also gets its imperative alternative.
@@ -479,6 +485,9 @@ pub(super) fn lower_comb_processes(
                 } else {
                     None
                 };
+                if after_initials {
+                    after_initials_targets.extend(targets.iter().copied());
+                }
                 comb_blocks.extend(paths);
                 if let Some(watchable) = &watchable
                     && targets
@@ -539,6 +548,14 @@ pub(super) fn lower_comb_processes(
                     }
                     comb_blocks.extend(paths);
                     continue;
+                }
+                if after_initials {
+                    after_initials_targets.extend(paths.iter().filter_map(
+                        |path| match &path.target {
+                            LogicPathTarget::Var(target) => Some(*target),
+                            _ => None,
+                        },
+                    ));
                 }
                 if !hierarchical_nets.is_empty() {
                     for (offset, path) in paths.iter().enumerate() {
@@ -758,6 +775,52 @@ pub(super) fn lower_comb_processes(
             None,
         )?);
         sites = std::mem::take(&mut pm.runtime.event_sites);
+    }
+    if !after_initials_targets.is_empty() {
+        after_initials_targets.sort_unstable();
+        after_initials_targets.dedup();
+        let (marker, _) = pm.temp("comb_after_initials", 1, false, false);
+        let marker_atom = VarAtomBase::new(marker, 0, 0);
+        let marker_expr = arena
+            .alloc(SLTNode::Input {
+                variable: marker,
+                signed: false,
+                index: Vec::new(),
+                access: BitAccess::new(0, 0),
+            })
+            .map_err(procedural::slt_error)?;
+        let mut b = SIRBuilder::<SourceVarId>::new();
+        b.seal_block(SIRTerminator::Return);
+        let (blocks, register_map, _) = b.drain();
+        let unit = ExecutionUnit {
+            entry_block_id: BlockId(0),
+            blocks,
+            register_map,
+        };
+        comb_blocks.push(LogicPath {
+            transparent_copy: false,
+            target: LogicPathTarget::Process {
+                process: marker,
+                after_initials: true,
+                sensitivity_counters: Vec::new(),
+                written_excluded_inputs: after_initials_targets
+                    .into_iter()
+                    .map(|target| (target, marker))
+                    .collect(),
+                startup: None,
+                target: marker_atom,
+                unit: Box::new(unit),
+            },
+            sources: HashSet::default(),
+            previous_sources: HashSet::default(),
+            address_sources: HashSet::default(),
+            local_inputs: Vec::new(),
+            order_before: HashSet::default(),
+            comb_capture_enable_sites: Vec::new(),
+            comb_capture_enable_always: false,
+            pre_lower_nodes: Vec::new(),
+            expr: marker_expr,
+        });
     }
     *runtime_errors = std::mem::take(&mut pm.runtime.errors);
     *extern_functions = std::mem::take(&mut pm.externs.functions);

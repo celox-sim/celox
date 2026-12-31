@@ -443,7 +443,8 @@ pub(super) fn lower(
         } => {
             let p = precision(expr, variables, names)?;
             let (condition_node, mut sources) = recur(condition, arena)?;
-            let condition_node = if let Some(p) = precision(condition, variables, names) {
+            let float_condition = precision(condition, variables, names);
+            let condition_node = if let Some(p) = float_condition {
                 arena
                     .alloc(SLTNode::Unary(
                         UnaryOp::Float {
@@ -460,16 +461,26 @@ pub(super) fn lower(
             sources.extend(other);
             let (else_expr, other) = operand(else_expr, p, arena)?;
             sources.extend(other);
-            Some((
+            // Non-integral conditional with an ambiguous predicate compares
+            // numerically and defaults to 0.0 instead of bitwise X-merging
+            // IEEE 754 payloads (IEEE 1800-2023 11.4.11, Table 7-1).
+            let node = if float_condition.is_some() {
                 arena
                     .alloc(SLTNode::Mux {
                         cond: condition_node,
                         then_expr,
                         else_expr,
                     })
-                    .ok()?,
-                sources,
-            ))
+                    .ok()?
+            } else {
+                let layout = sv::ir::ConditionalLayout {
+                    width: p.width(),
+                    element_width: p.width(),
+                    element: sv::ir::ConditionalElement::Real(p),
+                };
+                lower_element_conditional(arena, condition_node, then_expr, else_expr, &layout)?
+            };
+            Some((node, sources))
         }
         E::Resize {
             expr,

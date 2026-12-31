@@ -639,51 +639,75 @@ impl Ff<'_, '_> {
                 .m
                 .comparison_width(&selector, &selector)
                 .is_some_and(|width| procedural::covers_four_state_domain(items, width));
+        let casez_shape = if kind == sv::ir::CaseKind::Z {
+            let mut all_signed = self.m.expr_signed(&selector);
+            let mut width = self.m.comparison_width(&selector, &selector);
+            for item in items {
+                for label in &item.labels {
+                    let sv::ir::CaseLabel::Value(value) = label else {
+                        return Err(unsupported("range label outside case inside"));
+                    };
+                    all_signed &= self.m.expr_signed(value);
+                    if let Some(w) = self.m.comparison_width(&selector, value) {
+                        width = Some(width.map_or(w, |prev| prev.max(w)));
+                    }
+                }
+            }
+            Some((width, all_signed))
+        } else {
+            None
+        };
         let join = self.b.new_block();
         let mut any_falls = false;
         for (index, item) in items.iter().enumerate() {
-            let mut terms = Vec::new();
-            for label in &item.labels {
-                terms.push(match (kind, label) {
-                    (sv::ir::CaseKind::Inside, label) => sv::ir::Expr::Inside {
-                        expr: Box::new(selector.clone()),
-                        items: vec![match label {
-                            sv::ir::CaseLabel::Value(value) => {
-                                sv::ir::InsideItem::Value(value.clone())
-                            }
-                            sv::ir::CaseLabel::Range { low, high } => sv::ir::InsideItem::Range {
-                                low: low.clone(),
-                                high: high.clone(),
-                            },
-                        }],
-                    },
-                    (sv::ir::CaseKind::X, sv::ir::CaseLabel::Value(value)) => {
-                        sv::ir::Expr::Binary {
-                            left: Box::new(sv::ir::Expr::Binary {
-                                left: Box::new(selector.clone()),
-                                op: sv::ir::BinaryOp::EqWildcard,
-                                right: Box::new(value.clone()),
-                            }),
-                            op: sv::ir::BinaryOp::NeCase,
-                            right: Box::new(sv::ir::Expr::Literal("1'b0".to_string())),
-                        }
-                    }
-                    (_, sv::ir::CaseLabel::Value(value)) => sv::ir::Expr::Binary {
-                        left: Box::new(selector.clone()),
-                        op: if kind == sv::ir::CaseKind::Exact {
-                            sv::ir::BinaryOp::EqCase
-                        } else {
-                            sv::ir::BinaryOp::EqWildcard
+            let (truth, constant) = if let Some((case_width, all_signed)) = casez_shape {
+                self.eval_casez_item(&selector, &item.labels, case_width, all_signed)?
+            } else {
+                let mut terms = Vec::new();
+                for label in &item.labels {
+                    terms.push(match (kind, label) {
+                        (sv::ir::CaseKind::Inside, label) => sv::ir::Expr::Inside {
+                            expr: Box::new(selector.clone()),
+                            items: vec![match label {
+                                sv::ir::CaseLabel::Value(value) => {
+                                    sv::ir::InsideItem::Value(value.clone())
+                                }
+                                sv::ir::CaseLabel::Range { low, high } => {
+                                    sv::ir::InsideItem::Range {
+                                        low: low.clone(),
+                                        high: high.clone(),
+                                    }
+                                }
+                            }],
                         },
-                        right: Box::new(value.clone()),
-                    },
-                    (_, sv::ir::CaseLabel::Range { .. }) => {
-                        return Err(unsupported("range label outside case inside"));
-                    }
-                });
-            }
-            let condition = any_match(terms.into_iter());
-            let (truth, constant) = self.eval_truth(&condition)?;
+                        (sv::ir::CaseKind::X, sv::ir::CaseLabel::Value(value)) => {
+                            sv::ir::Expr::Binary {
+                                left: Box::new(sv::ir::Expr::Binary {
+                                    left: Box::new(selector.clone()),
+                                    op: sv::ir::BinaryOp::EqWildcard,
+                                    right: Box::new(value.clone()),
+                                }),
+                                op: sv::ir::BinaryOp::NeCase,
+                                right: Box::new(sv::ir::Expr::Literal("1'b0".to_string())),
+                            }
+                        }
+                        (_, sv::ir::CaseLabel::Value(value)) => sv::ir::Expr::Binary {
+                            left: Box::new(selector.clone()),
+                            op: if kind == sv::ir::CaseKind::Exact {
+                                sv::ir::BinaryOp::EqCase
+                            } else {
+                                sv::ir::BinaryOp::EqWildcard
+                            },
+                            right: Box::new(value.clone()),
+                        },
+                        (_, sv::ir::CaseLabel::Range { .. }) => {
+                            return Err(unsupported("range label outside case inside"));
+                        }
+                    });
+                }
+                let condition = any_match(terms.into_iter());
+                self.eval_truth(&condition)?
+            };
             // The direct selector is captured before its labels are
             // evaluated. Keep their continuation entries even if the
             // scheduled expression folds. The branch itself still folds
@@ -740,5 +764,169 @@ impl Ff<'_, '_> {
             return Ok(false);
         }
         Ok(true)
+    }
+
+    /// Lower an operand for `casez` while preserving literal `x`/`z` bits even
+    /// in two-state simulations (IEEE 1800-2023 12.5.1).
+    fn expr_slt_preserve_literals(
+        &mut self,
+        expr: &sv::ir::Expr,
+        context: Option<(usize, bool)>,
+        arena: &mut SLTNodeArena<SourceVarId>,
+    ) -> Result<NodeId, sv::AnalyzerError> {
+        let expr = expr_for_state_mode(expr, true);
+        let expr = if self.m.calls(&expr) {
+            std::borrow::Cow::Owned(self.hoist(&expr)?)
+        } else {
+            expr
+        };
+        let expr = if self.scope.overlay.is_empty() {
+            expr
+        } else {
+            std::borrow::Cow::Owned(self.propagate(&expr))
+        };
+        let expr = match out_of_range_constant_selects(
+            &expr,
+            self.m.variables,
+            self.m.name_to_id,
+            self.m.constants,
+            self.m.parameter_types,
+            self.m.four_state,
+            false,
+        ) {
+            Some(rewritten) => std::borrow::Cow::Owned(rewritten),
+            None => expr,
+        };
+        let expr = if !self.m.forces_reads() {
+            expr
+        } else {
+            std::borrow::Cow::Owned(force_reads(&expr, self.m))
+        };
+        if let (sv::ir::Expr::Literal(literal), Some((width, _))) = (expr.as_ref(), context)
+            && let Some(fill) = unbased_fill_literal(literal)
+        {
+            return lower_unbased_fill_literal_slt(arena, fill, width)
+                .ok_or_else(|| unsupported(format!("expression `{literal}`")));
+        }
+        let (node, _) = lower_expr_with_context(
+            &expr,
+            self.m.variables,
+            self.m.name_to_id,
+            self.m.constants,
+            self.m.parameter_types,
+            arena,
+            context.map(|(width, _)| width),
+            context.map(|(_, signed)| signed),
+        )
+        .ok_or_else(|| unsupported("always_ff expression"))?;
+        Ok(node)
+    }
+
+    fn eval_casez_label(
+        &mut self,
+        selector: &sv::ir::Expr,
+        label: &sv::ir::Expr,
+        case_width: Option<usize>,
+        all_signed: bool,
+    ) -> Result<(RegisterId, Option<bool>), sv::AnalyzerError> {
+        let mut arena = SLTNodeArena::new();
+        let mut consts = ConstCache::default();
+        let context = case_width.map(|width| (width, all_signed));
+        let sel_node = self.expr_slt_preserve_literals(selector, context, &mut arena)?;
+        let lbl_node = self.expr_slt_preserve_literals(label, context, &mut arena)?;
+        let width = case_width.unwrap_or_else(|| {
+            celox_slt::get_width(sel_node, &arena).max(celox_slt::get_width(lbl_node, &arena))
+        });
+        let sel_node =
+            coerce_node_width(&mut arena, sel_node, Some(width), all_signed).map_err(slt_error)?;
+        let lbl_node =
+            coerce_node_width(&mut arena, lbl_node, Some(width), all_signed).map_err(slt_error)?;
+        let matched = casez_match_slt(
+            &mut arena,
+            &mut consts,
+            sel_node,
+            lbl_node,
+            self.m.four_state,
+        )
+        .map_err(slt_error)?;
+        let truth = slt_truth(&mut arena, matched)?;
+        let constant = slt_bool(&arena, &mut consts, truth);
+        Ok((self.lower_slt(&arena, truth)?, constant))
+    }
+
+    fn eval_casez_item(
+        &mut self,
+        selector: &sv::ir::Expr,
+        labels: &[sv::ir::CaseLabel<sv::ir::Expr>],
+        case_width: Option<usize>,
+        all_signed: bool,
+    ) -> Result<(RegisterId, Option<bool>), sv::AnalyzerError> {
+        if labels.is_empty() {
+            let zero = self.b.alloc_bit(1, false);
+            self.b.emit(SIRInstruction::Imm(zero, SIRValue::new(0u8)));
+            return Ok((zero, Some(false)));
+        }
+        let any_later_calls = labels
+            .iter()
+            .skip(1)
+            .any(|label| matches!(label, sv::ir::CaseLabel::Value(value) if self.m.calls(value)));
+        if !any_later_calls {
+            let mut arena = SLTNodeArena::new();
+            let mut consts = ConstCache::default();
+            let context = case_width.map(|width| (width, all_signed));
+            let sel_node = self.expr_slt_preserve_literals(selector, context, &mut arena)?;
+            let mut combined: Option<NodeId> = None;
+            for label in labels {
+                let sv::ir::CaseLabel::Value(value) = label else {
+                    return Err(unsupported("range label outside case inside"));
+                };
+                let lbl_node = self.expr_slt_preserve_literals(value, context, &mut arena)?;
+                let width = case_width.unwrap_or_else(|| {
+                    celox_slt::get_width(sel_node, &arena)
+                        .max(celox_slt::get_width(lbl_node, &arena))
+                });
+                let sel_w = coerce_node_width(&mut arena, sel_node, Some(width), all_signed)
+                    .map_err(slt_error)?;
+                let lbl_w = coerce_node_width(&mut arena, lbl_node, Some(width), all_signed)
+                    .map_err(slt_error)?;
+                let matched =
+                    casez_match_slt(&mut arena, &mut consts, sel_w, lbl_w, self.m.four_state)
+                        .map_err(slt_error)?;
+                combined = Some(match combined {
+                    None => matched,
+                    Some(prev) => slt_or(&mut arena, &mut consts, prev, matched)?,
+                });
+            }
+            let truth = slt_truth(&mut arena, combined.expect("nonempty labels"))?;
+            let constant = slt_bool(&arena, &mut consts, truth);
+            return Ok((self.lower_slt(&arena, truth)?, constant));
+        }
+        // Multiple labels where a later label has calls: short-circuit left to
+        // right so later labels are skipped if an earlier one matches (12.5).
+        let (matched_slot, matched_name) = self.m.temp("casez_match", 1, false, false);
+        let init = self.b.alloc_bit(1, false);
+        self.b.emit(SIRInstruction::Imm(init, SIRValue::new(0u8)));
+        self.store(matched_slot, SIROffset::Static(0), 1, init);
+        let done = self.b.new_block();
+        for (idx, label) in labels.iter().enumerate() {
+            let sv::ir::CaseLabel::Value(value) = label else {
+                return Err(unsupported("range label outside case inside"));
+            };
+            let (hit, _) = self.eval_casez_label(selector, value, case_width, all_signed)?;
+            self.store(matched_slot, SIROffset::Static(0), 1, hit);
+            if idx + 1 < labels.len() {
+                let next = self.b.new_block();
+                self.b.seal_block(SIRTerminator::Branch {
+                    cond: hit,
+                    true_block: (done, Vec::new()),
+                    false_block: (next, Vec::new()),
+                });
+                self.b.switch_to_block(next);
+            }
+        }
+        self.jump(done);
+        self.b.switch_to_block(done);
+        let (result, _) = self.eval_truth(&sv::ir::Expr::Ident(matched_name))?;
+        Ok((result, None))
     }
 }

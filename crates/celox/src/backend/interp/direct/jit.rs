@@ -1629,9 +1629,10 @@ impl Compiler<'_> {
             // Link the wide conversion through the direct runtime service.
             Op::Unary(UnaryOp::Float { .. }, a) if a.width > 64 || w > 64 => return None,
             Op::Unary(op, a) if !a.signed || w <= a.width => I::Unary(r, *op, self.expr(a)?),
-            Op::ElementOffset(a, ..) | Op::Window(a, ..) | Op::Index(_, a) if w == a.width => {
+            Op::ElementOffset(a, ..) | Op::Window(a, ..) | Op::Index(None, a) if w == a.width => {
                 return self.expr(a);
             }
+            Op::Index(Some(_), _) => return None,
             Op::Slice(a, index)
                 if let Op::Read(i) = a.op
                     && (self

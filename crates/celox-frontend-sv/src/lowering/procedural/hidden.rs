@@ -373,6 +373,81 @@ pub(in crate::lowering) fn register_locals(
     Ok(())
 }
 
+/// Whether `id` denotes a non-hidden module net or net port (whose pre-time-0
+/// storage is `'z`, whereas its IEEE 1800-2023 §16.5.1 default sampled value
+/// is its Table 6-7 data-type default `'x`/`'0`).
+pub(in crate::lowering) fn is_net_variable(
+    module: &sv::ir::Module,
+    variables: &HashMap<SourceVarId, SvVariable>,
+    id: SourceVarId,
+) -> bool {
+    let Some(variable) = variables.get(&id) else {
+        return false;
+    };
+    if variable.hidden {
+        return false;
+    }
+    let Some(name) = variable.path.first() else {
+        return false;
+    };
+    module
+        .signals()
+        .iter()
+        .any(|signal| signal.name() == name && signal.is_net())
+        || module
+            .ports()
+            .iter()
+            .any(|port| port.name() == name && port.is_net())
+}
+
+/// Collect `(source, copy)` pairs for `sample_shadows` (refreshed at every
+/// time-slot boundary) and `initial_copies` (copied once before time 0).
+///
+/// Static variables copy their declaration value into their sampled shadows
+/// and `$past` histories before time 0; nets are omitted from `initial_copies`
+/// so their shadows and histories retain their Table 6-7 data-type default
+/// (`'x` for 4-state nets, not pre-time-0 `'z`; IEEE 1800-2023 16.5.1).
+pub(in crate::lowering) fn sampled_and_initial_copies(
+    module: &sv::ir::Module,
+    variables: &HashMap<SourceVarId, SvVariable>,
+) -> (
+    Vec<(SourceVarId, SourceVarId)>,
+    Vec<(SourceVarId, SourceVarId)>,
+) {
+    let root_of = |mut id: SourceVarId| {
+        while let Some(variable) = variables.get(&id) {
+            if let Some(key) = &variable.history_of {
+                id = key.variable;
+            } else if let Some(from) = variable.sampled_from {
+                id = from;
+            } else {
+                break;
+            }
+        }
+        id
+    };
+    let mut sample_shadows = Vec::new();
+    let mut initial_copies = Vec::new();
+    for (&copy, variable) in variables {
+        if let Some(source) = variable.sampled_from {
+            sample_shadows.push((source, copy));
+            let root = root_of(source);
+            if !is_net_variable(module, variables, root) {
+                initial_copies.push((root, copy));
+            }
+        }
+        if let Some(key) = &variable.history_of {
+            let root = root_of(key.variable);
+            if !is_net_variable(module, variables, root) {
+                initial_copies.push((root, copy));
+            }
+        }
+    }
+    sample_shadows.sort_by_key(|&(variable, copy)| (variable.0, copy.0));
+    initial_copies.sort_by_key(|&(variable, copy)| (variable.0, copy.0));
+    (sample_shadows, initial_copies)
+}
+
 impl ProcModule<'_> {
     /// The counter that the stores of `field` bump, for the waits that read
     /// it: a watched class property's (see `ff::property_changes`) or a
