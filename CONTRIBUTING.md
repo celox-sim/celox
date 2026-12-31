@@ -253,7 +253,14 @@ mixed Rust changes and unknown paths retain their existing coverage.
 
 
 Pull requests use `scripts/ci-changes.mjs` to select jobs and scope Rust tests
-by affected crates. Windows and ARM64 checks run during release/daily/manual full validation. Queue drafts and legacy merge groups
+by affected crates. When a nonempty diff changes only Lean modules, Python
+files or `README.md` directly in `conformance/optimizer/`, the required
+`Lint & Format` job runs the optimizer checks alone. It runs the Python tests,
+regenerates typed MIR from Rust and checks all Lean proofs and mutations.
+Queue validation requires that step to succeed. Rust files, SMT inputs, mixed
+diffs and full validation keep their usual coverage.
+
+Windows and ARM64 checks run during release/daily/manual full validation. Queue drafts and legacy merge groups
 use the bounded integration checks described below. Mergify checks up to five batches concurrently
 across three queue rules. Parallel mode separates independent file scopes while
 retaining combined-tree validation for overlapping scopes:

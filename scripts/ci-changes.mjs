@@ -250,6 +250,14 @@ export function classifyFiles(files, { releasePlease = false } = {}) {
   return affected;
 }
 
+// Apply the exemption once per diff. rustTestScope calls classifyFiles on
+// individual paths, where ignoring a proof would narrow mixed Rust changes.
+function optimizerOnly(files) {
+  return files !== null && files.length > 0 && files.every((path) =>
+    /^conformance\/optimizer\/(?:[A-Za-z0-9_]+\.(?:lean|py)|README\.md)$/.test(path),
+  );
+}
+
 function changedFiles(base, head) {
   const sha = /^[0-9a-f]{40,64}$/i;
   if (!sha.test(base) || !sha.test(head) || /^0+$/.test(base)) {
@@ -260,7 +268,8 @@ function changedFiles(base, head) {
     const output = execFileSync(
       "git",
       // Diff from the merge base: a PR's base.sha is the current base tip.
-      ["diff", "--name-only", "-z", `${base}...${head}`],
+      // Include both paths of a rename, including deletions outside the proof suite.
+      ["diff", "--no-renames", "--name-only", "-z", `${base}...${head}`],
       { encoding: "utf8" },
     );
     return output.split("\0").filter(Boolean);
@@ -299,6 +308,8 @@ if (
           heliodor_arm64: affectsHeliodorArm64(files),
           workflow_lockfile: affectsWorkflowLockfile(files),
         };
+  const proofs = optimizerOnly(files);
+  if (proofs) affected.rust = false;
   const scope = rustScopeOutputs(
     process.env.GITHUB_EVENT_NAME === "pull_request" &&
       !scheduledFull &&
@@ -310,6 +321,7 @@ if (
     queue,
     full_validation: scheduledFull,
     fast_queue: queue && !scheduledFull,
+    optimizer_only: proofs,
     rust_backend_filter: backendTestFilter(files, { full: scheduledFull }),
     ...affected,
     ...scope,

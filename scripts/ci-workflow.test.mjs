@@ -349,6 +349,29 @@ test("full runs on long-lived branches report every job's result", () => {
   assert.match(report, /run: node scripts\/report-full-ci\.mjs/);
 });
 
+test("the required lint job runs the full optimizer checker on proof-only diffs", () => {
+  assert.match(job("changes"), /optimizer_only: \$\{\{ steps\.classify\.outputs\.optimizer_only \}\}/);
+  const lint = job("lint");
+  assert.match(lint, /^    if: .*outputs\.optimizer_only == 'true'/m);
+  assert.match(lint, /uses: \$\/\.github\/actions\/setup-rust\n        if: .*outputs\.optimizer_only == 'true'/);
+  const proof = lint.split("      - name: Check optimizer proofs against rustc MIR\n")[1].split("\n      - ")[0];
+  assert.match(proof, /id: optimizer-proofs/);
+  assert.match(proof, /if: >-\n          needs\.changes\.outputs\.optimizer_only == 'true' \|\|/);
+  assert.match(proof, /outputs\.rust == 'true' &&/);
+  for (const name of ["celox-sir-opt", "celox-backend-arm64", "celox-backend-x86"]) {
+    assert.ok(proof.includes(name));
+  }
+  assert.match(proof, /python3 -B -m unittest discover -s conformance\/optimizer/);
+  assert.match(proof, /python3 -B conformance\/optimizer\/check\.py --lean "\$RUNNER_TEMP\/lean\/bin\/lean"\s*$/);
+  assert.doesNotMatch(proof, /continue-on-error|--skip/);
+  assert.match(lint, /optimizer_proofs: \$\{\{ steps\.optimizer-proofs\.outcome \}\}/);
+  for (const id of ["rust-tests", "rust-default-tests", "sv-tests", "rtlmeter", "rust"]) {
+    const guard = job(id).match(/^    if: (.*)$/m)[1];
+    assert.match(guard, /outputs\.rust == 'true'/);
+    assert.doesNotMatch(guard, /optimizer_only/);
+  }
+});
+
 test("queue validation rejects missing coverage, producer failures and detection failure", () => {
   const lockfileJob = job("workflow-lockfile");
   assert.match(lockfileJob, /uses: \.\/\.github\/workflows\/verify-lockfile\.yml/);
@@ -390,6 +413,22 @@ test("queue validation rejects missing coverage, producer failures and detection
     const badLockfile = structuredClone(docs);
     badLockfile["workflow-lockfile"].result = result;
     assert.equal(passes(badLockfile), false, `docs workflow-lockfile: ${result}`);
+  }
+  // The proof lane runs inside Lint & Format. Require the proof step
+  // itself even when all product jobs are intentionally skipped.
+  const proofs = structuredClone(docs);
+  proofs.docs.result = "skipped";
+  proofs.changes.outputs.docs = "false";
+  proofs.changes.outputs.optimizer_only = "true";
+  proofs.lint = { result: "success", outputs: { optimizer_proofs: "success" } };
+  assert.equal(passes(proofs), true);
+  for (const result of ["skipped", "cancelled", "failure", undefined]) {
+    const missing = structuredClone(proofs);
+    missing.lint.outputs.optimizer_proofs = result;
+    assert.equal(passes(missing), false, "optimizer proof step: " + result);
+    const failed = structuredClone(proofs);
+    failed.lint.result = result;
+    assert.equal(passes(failed), false, "optimizer proof job: " + result);
   }
   const workflowBatch = structuredClone(docs);
   workflowBatch.changes.outputs.workflow_lockfile = "true";
