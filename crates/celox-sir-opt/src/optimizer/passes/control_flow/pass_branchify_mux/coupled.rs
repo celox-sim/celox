@@ -572,6 +572,7 @@ fn find_coupled_short_circuit(
                 crate::ir::UnaryOp::Ident | crate::ir::UnaryOp::ToTwoState,
                 source,
             ) if *dst == current
+                && same_width(&eu.register_map, current, *source)
                 && allowed_conditions.is_none_or(|allowed| allowed.contains(source)) =>
             {
                 removed_defs.push(index);

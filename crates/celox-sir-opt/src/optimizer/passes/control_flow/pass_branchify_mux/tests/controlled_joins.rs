@@ -72,6 +72,7 @@ fn removes_mux_at_cfg_controlled_join() {
         register_map,
     };
 
+    crate::optimizer::passes::differential_tests::normalize_entry_arguments(&mut eu);
     BranchifyMuxPass.run(&mut eu, &PassOptions::default());
 
     assert_eq!(eu.verify_result(), Ok(()));
@@ -320,6 +321,7 @@ fn uses_per_edge_path_facts_for_reconvergent_mux() {
         register_map,
     };
 
+    crate::optimizer::passes::differential_tests::normalize_entry_arguments(&mut eu);
     BranchifyMuxPass.run(&mut eu, &PassOptions::default());
 
     assert_eq!(eu.verify_result(), Ok(()));

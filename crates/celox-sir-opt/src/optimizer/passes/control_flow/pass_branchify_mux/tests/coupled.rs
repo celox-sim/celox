@@ -179,6 +179,7 @@ fn branchifies_coupled_state_updates_with_interleaved_conditions() {
         }],
     );
 
+    crate::optimizer::passes::differential_tests::normalize_entry_arguments(&mut eu);
     BranchifyMuxPass.run(&mut eu, &PassOptions::default());
 
     assert_eq!(eu.verify_result(), Ok(()));
@@ -258,6 +259,7 @@ fn branchifies_a_coupled_priority_chain_outermost_first() {
         }],
     );
 
+    crate::optimizer::passes::differential_tests::normalize_entry_arguments(&mut eu);
     BranchifyMuxPass.run(&mut eu, &PassOptions::default());
 
     assert_eq!(eu.verify_result(), Ok(()));

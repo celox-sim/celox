@@ -556,6 +556,7 @@ fn existing_cfg_moves_a_state_read_only_with_memoryssa_proof() {
         register_map,
     };
 
+    crate::optimizer::passes::differential_tests::normalize_entry_arguments(&mut eu);
     BranchifyMuxPass.run(&mut eu, &PassOptions::default());
 
     assert_eq!(eu.verify_result(), Ok(()));

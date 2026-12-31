@@ -13,8 +13,11 @@ pub(super) fn inline_param_only_jump_blocks(eu: &mut ExecutionUnit<RegionedAbsol
             .filter(|&block_id| block_id != eu.entry_block_id)
             .filter(|block_id| param_only_replacement(eu, *block_id, &use_blocks).is_some())
             .filter(|block_id| {
-                let jump_count = jump_preds.get(block_id).map_or(0, Vec::len);
-                jump_count > 0 && pred_counts.get(block_id).copied().unwrap_or(0) == jump_count
+                jump_preds.get(block_id).is_some_and(|preds| {
+                    !preds.is_empty()
+                        && pred_counts.get(block_id) == Some(&preds.len())
+                        && branch_type_preserved(eu, *block_id, preds)
+                })
             })
             .collect::<Vec<_>>();
         eligible.sort();
@@ -90,6 +93,28 @@ pub(super) fn inline_param_only_jump_blocks(eu: &mut ExecutionUnit<RegionedAbsol
     }
 }
 
+// Edge arguments only have to match widths. A raw Branch requires
+// an unsigned bit<1>, including after argument substitution.
+fn branch_type_preserved(
+    eu: &ExecutionUnit<RegionedAbsoluteAddr>,
+    id: BlockId,
+    preds: &[BlockId],
+) -> bool {
+    let block = &eu.blocks[&id];
+    let SIRTerminator::Branch { cond, .. } = &block.terminator else {
+        return true;
+    };
+    let Some(index) = block.params.iter().position(|param| param == cond) else {
+        return true;
+    };
+    preds.iter().all(|pred| {
+        let SIRTerminator::Jump(_, args) = &eu.blocks[pred].terminator else {
+            return false;
+        };
+        eu.register_map.get(&args[index]) == eu.register_map.get(cond)
+    })
+}
+
 fn param_only_replacement(
     eu: &ExecutionUnit<RegionedAbsoluteAddr>,
     block_id: BlockId,
@@ -107,6 +132,8 @@ fn param_only_replacement(
         return None;
     }
     match &block.terminator {
+        // Substituting an edge to this block would leave a dangling target.
+        SIRTerminator::Jump(target, _) if *target == block_id => None,
         SIRTerminator::Jump(_, _) | SIRTerminator::Branch { .. } | SIRTerminator::Switch { .. } => {
             Some(block.terminator.clone())
         }

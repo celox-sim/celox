@@ -269,7 +269,7 @@ fn peel_selector_boolean_alias(
                 _,
                 crate::ir::UnaryOp::Ident | crate::ir::UnaryOp::ToTwoState,
                 source,
-            ) => Some(*source),
+            ) if same_width(&eu.register_map, register, *source) => Some(*source),
             SIRInstruction::Unary(_, crate::ir::UnaryOp::And | crate::ir::UnaryOp::Or, source)
                 if eu
                     .register_map
