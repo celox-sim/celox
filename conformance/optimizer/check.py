@@ -50,6 +50,7 @@ MODULES = {
     "Projected": ["arm64_eq", "x86_eq", "mux_eq", "extract_guard", "parity_guard"],
     # Imports the generated rules, so this follows Projected.
     "SirEquivalence": [
+        "projected_parity",
         "valid_optimize",
         "bypass_empty_jump",
         "optimizer_correct",
@@ -57,6 +58,10 @@ MODULES = {
         "equivalent_of_simulations",
     ],
     "SvNBA": ["swap", "last_write"],
+    "SirXorScan": [
+        "traced", "tree", "sound", "replays", "all_inputs", "with_facts",
+        "repeated", "mixed_sources", "budget",
+    ],
     "SvLowerNBA": [
         "view_memory",
         "source_to_optimized",
