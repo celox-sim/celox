@@ -201,3 +201,29 @@ fn bitmap_worklists_keep_observable_skips_and_exported_iteration_indices() {
     function.verify();
     assert_eq!(format!("{function:?}"), original);
 }
+
+#[test]
+fn bitmap_worklist_checks_all_temporaries_before_editing() {
+    for width in [8, 32, 33, 63, 64] {
+        let mut success = shared_condition_fixture(width);
+        let plan = find_plan(&success).unwrap();
+        let before = success.vregs.count();
+        assert!(plan.apply(&mut success));
+        success.verify();
+        let required = success.vregs.count() - before;
+        assert!(required >= 4);
+        let mut exact = shared_condition_fixture(width);
+        let plan = find_plan(&exact).unwrap();
+        exact.vregs.set_next_for_test(u32::MAX - required);
+        assert!(plan.apply(&mut exact));
+        assert_eq!(exact.vregs.count(), u32::MAX);
+        for free in 0..required {
+            let mut function = shared_condition_fixture(width);
+            let plan = find_plan(&function).unwrap();
+            function.vregs.set_next_for_test(u32::MAX - free);
+            let before = format!("{function:?}");
+            assert!(!plan.apply(&mut function));
+            assert_eq!(format!("{function:?}"), before);
+        }
+    }
+}
