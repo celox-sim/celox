@@ -325,6 +325,25 @@ pub(super) fn run(func: &mut MFunction) {
     // stale phi sources from an earlier rewrite.
     for _ in 0..64 {
         let Some(plan) = find_plan(func) else { break };
+        if !plan.apply(func) {
+            break;
+        }
+    }
+}
+
+impl Plan {
+    fn apply(self, func: &mut MFunction) -> bool {
+        // Combine the words, mask unused lanes, then build the four
+        // worklist registers. Width 64 needs no mask.
+        let mask_regs = match self.width {
+            64 => 0,
+            0..=32 => 1,
+            _ => 2,
+        };
+        let required = self.words.len() - 1 + mask_regs + 4;
+        if !has_vreg_capacity(&func.vregs, required) {
+            return false;
+        }
         let Some(id) = func
             .blocks
             .iter()
@@ -333,11 +352,11 @@ pub(super) fn run(func: &mut MFunction) {
             .and_then(|id| id.checked_add(1))
             .map(BlockId)
         else {
-            break;
+            return false;
         };
         let mut setup = Vec::new();
-        let mut bitmap = plan.words[0];
-        for &word in &plan.words[1..] {
+        let mut bitmap = self.words[0];
+        for &word in &self.words[1..] {
             let dst = temporary(func);
             setup.push(MInst::And {
                 dst,
@@ -346,10 +365,10 @@ pub(super) fn run(func: &mut MFunction) {
             });
             bitmap = dst;
         }
-        if plan.width < 64 {
-            let mask = (1u64 << plan.width) - 1;
+        if self.width < 64 {
+            let mask = (1u64 << self.width) - 1;
             let dst = temporary(func);
-            if plan.width <= 32 {
+            if self.width <= 32 {
                 setup.push(MInst::AndImm32 {
                     dst,
                     src: bitmap,
@@ -377,15 +396,15 @@ pub(super) fn run(func: &mut MFunction) {
         let header = func
             .blocks
             .iter_mut()
-            .find(|block| block.id == plan.header)
+            .find(|block| block.id == self.header)
             .unwrap();
         guard.phis = std::mem::take(&mut header.phis)
             .into_iter()
-            .filter(|phi| phi.dst != plan.index)
+            .filter(|phi| phi.dst != self.index)
             .collect();
         guard.phis.push(PhiNode {
             dst: pending,
-            sources: vec![(plan.entry, bitmap), (plan.latch, remaining)],
+            sources: vec![(self.entry, bitmap), (self.latch, remaining)],
         });
         guard.push(MInst::CmpImm {
             dst: nonzero,
@@ -395,21 +414,21 @@ pub(super) fn run(func: &mut MFunction) {
         });
         guard.push(MInst::Branch {
             cond: nonzero,
-            true_bb: plan.header,
-            false_bb: plan.exit,
+            true_bb: self.header,
+            false_bb: self.exit,
         });
         header.insts.insert(
             0,
             MInst::Bsf {
-                dst: plan.index,
+                dst: self.index,
                 src: pending,
             },
         );
-        func.spill_descs[plan.index.0 as usize] = SpillDesc::transient();
+        func.spill_descs[self.index.0 as usize] = SpillDesc::transient();
         let entry = func
             .blocks
             .iter_mut()
-            .find(|block| block.id == plan.entry)
+            .find(|block| block.id == self.entry)
             .unwrap();
         entry.insts.pop();
         entry.insts.extend(setup);
@@ -417,7 +436,7 @@ pub(super) fn run(func: &mut MFunction) {
         let latch = func
             .blocks
             .iter_mut()
-            .find(|block| block.id == plan.latch)
+            .find(|block| block.id == self.latch)
             .unwrap();
         latch.insts.pop();
         latch.push(MInst::SubImm {
@@ -432,18 +451,18 @@ pub(super) fn run(func: &mut MFunction) {
         });
         latch.push(MInst::Jump { target: id });
         for block in &mut func.blocks {
-            if plan.blocks.contains(&block.id) {
+            if self.blocks.contains(&block.id) {
                 continue;
             }
             for inst in &mut block.insts {
-                rewrite_uses(inst, &plan.outputs);
+                rewrite_uses(inst, &self.outputs);
             }
             for phi in &mut block.phis {
                 for (pred, source) in &mut phi.sources {
-                    if let Some(&replacement) = plan.outputs.get(source) {
+                    if let Some(&replacement) = self.outputs.get(source) {
                         *source = replacement;
                     }
-                    if block.id == plan.exit && *pred == plan.latch {
+                    if block.id == self.exit && *pred == self.latch {
                         *pred = id;
                     }
                 }
@@ -452,8 +471,9 @@ pub(super) fn run(func: &mut MFunction) {
         let position = func
             .blocks
             .iter()
-            .position(|block| block.id == plan.header)
+            .position(|block| block.id == self.header)
             .unwrap();
         func.blocks.insert(position, guard);
+        true
     }
 }
