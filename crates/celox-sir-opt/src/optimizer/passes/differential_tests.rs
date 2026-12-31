@@ -2,7 +2,7 @@
 //! interpreter for both executions. Keep storage independent of layout.
 
 use super::{
-    CoalesceStoresPass, ControlFlowSimplifyPass, PartialForwardPass, ReschedulePass,
+    CoalesceStoresPass, ControlFlowSimplifyPass, GvnPass, PartialForwardPass, ReschedulePass,
     StoreLoadForwardingPass,
 };
 use crate::PassOptions;
@@ -874,6 +874,51 @@ fn sparse_ids_execute_before_and_after_optimization() {
     }
 }
 
+#[test]
+fn gvn_considers_operand_order_before_sign_extension() {
+    for four in [false, true] {
+        for (left_width, right_width, dst_width) in [
+            (4, 8, 8),
+            (4, 4, 8),
+            (8, 4, 8),
+            (4, 8, 4),
+            (4, 4, 64),
+            (4, 4, 65),
+        ] {
+            let mut b = SIRBuilder::new();
+            let x = b.alloc_bit(left_width, true);
+            let y = b.alloc_bit(right_width, true);
+            b.emit(SIRInstruction::Imm(x, SIRValue::new(15u8)));
+            b.emit(SIRInstruction::Imm(y, SIRValue::new(9u8)));
+            let mut args = Vec::new();
+            for op in [
+                BinaryOp::Add,
+                BinaryOp::Mul,
+                BinaryOp::And,
+                BinaryOp::Or,
+                BinaryOp::Xor,
+            ] {
+                for (l, r) in [(x, y), (y, x)] {
+                    let d = b.alloc_bit(dst_width, false);
+                    b.emit(SIRInstruction::Binary(d, l, op, r));
+                    args.push(d);
+                }
+            }
+            b.emit(SIRInstruction::RuntimeEvent { site_id: 0, args });
+            let mut unit = finish(b);
+            check(&mut unit, four, &GvnPass);
+            if dst_width <= left_width.min(right_width) {
+                let count = unit.blocks[&BlockId(0)]
+                    .instructions
+                    .iter()
+                    .filter(|i| matches!(i, SIRInstruction::Binary(..)))
+                    .count();
+                assert_eq!(count, 5);
+            }
+        }
+    }
+}
+
 fn check_caller(
     u: &Unit,
     arg: &SIRValue,
@@ -1046,5 +1091,40 @@ fn sccp_does_not_treat_a_taken_edge_as_an_unmasked_caller_argument() {
         let x = SIRValue::new_four_state(1u8, 1u8);
         let actual = check_caller(&u, &x, four, &ControlFlowSimplifyPass);
         assert_eq!(actual, [Event::Runtime(17, vec![x])]);
+    }
+}
+
+#[test]
+fn gvn_keeps_the_mask_of_a_caller_when_packing_different_types() {
+    let mut b = SIRBuilder::new();
+    let arg = b.alloc_bit(1, false);
+    let bit = b.alloc_bit(2, false);
+    let logic = b.alloc_logic(2);
+    b.emit(SIRInstruction::Concat(bit, vec![arg, arg]));
+    b.emit(SIRInstruction::Concat(logic, vec![arg, arg]));
+    b.emit(SIRInstruction::RuntimeEvent {
+        site_id: 31,
+        args: vec![bit, logic],
+    });
+    let unit = finish_with_params(b, vec![arg]);
+    for four_state in [false, true] {
+        let mut after = unit.clone();
+        GvnPass.run(
+            &mut after,
+            &PassOptions {
+                four_state,
+                ..Default::default()
+            },
+        );
+        assert!(matches!(
+            after.blocks[&BlockId(0)].instructions[1],
+            SIRInstruction::Concat(_, _)
+        ));
+        for payload in [0u8, 1] {
+            let arg = SIRValue::new_four_state(payload, 1u8);
+            let packed = SIRValue::new_four_state(3 * payload, 3u8);
+            let events = check_caller(&unit, &arg, four_state, &GvnPass);
+            assert_eq!(events, [Event::Runtime(31, vec![packed.clone(), packed])]);
+        }
     }
 }

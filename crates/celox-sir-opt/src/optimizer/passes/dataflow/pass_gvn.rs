@@ -38,8 +38,7 @@ impl ExecutionUnitPass for GvnPass {
                 .unwrap_or_default()
         };
         drop(candidates);
-        let known_two_state =
-            super::sir_analysis::known_two_state_registers_for_options(eu, options);
+        let known_two_state = super::sir_analysis::proven_clear_registers(eu, options);
         let cfg = GvnCfg::new(eu);
         let mut state = GvnState::default();
         let mut removed_defs = Vec::new();
@@ -625,7 +624,18 @@ fn resolve_canonical(
     register
 }
 
-fn pure_expression_key(inst: &SIRInstruction<RegionedAbsoluteAddr>) -> Option<PureExprKey> {
+// The narrow ALU can sign extend the left operand while it always
+// zero extends the right one. Swapping is safe when neither operand
+// can introduce sign bits within the observable result width.
+fn order_independent(dst: &RegisterType, lhs: &RegisterType, rhs: &RegisterType) -> bool {
+    (!lhs.is_signed() || dst.width() <= lhs.width())
+        && (!rhs.is_signed() || dst.width() <= rhs.width())
+}
+
+fn pure_expression_key(
+    inst: &SIRInstruction<RegionedAbsoluteAddr>,
+    register_types: &HashMap<RegisterId, RegisterType>,
+) -> Option<PureExprKey> {
     if !inst.is_pure() {
         return None;
     }
@@ -634,8 +644,13 @@ fn pure_expression_key(inst: &SIRInstruction<RegionedAbsoluteAddr>) -> Option<Pu
             payload: value.payload.to_u64_digits(),
             mask: value.mask.to_u64_digits(),
         }),
-        SIRInstruction::Binary(_, lhs, op, rhs) => {
-            let (lhs, rhs) = if op.is_commutative() && lhs > rhs {
+        SIRInstruction::Binary(dst, lhs, op, rhs) => {
+            let (lhs, rhs) = if op.is_commutative()
+                && lhs > rhs
+                && matches!(
+                    (register_types.get(dst), register_types.get(lhs), register_types.get(rhs)),
+                    (Some(d), Some(l), Some(r)) if order_independent(d, l, r)
+                ) {
                 (*rhs, *lhs)
             } else {
                 (*lhs, *rhs)
@@ -799,7 +814,7 @@ fn process_gvn_block(
                 }
             }
 
-            let expression = pure_expression_key(inst)
+            let expression = pure_expression_key(inst, register_types)
                 .expect("every remaining register definition is a pure expression");
             let key = PureValueKey {
                 expression,
