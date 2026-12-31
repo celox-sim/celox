@@ -3180,7 +3180,7 @@ impl<'module> Context<'module> {
         let op = match expr {
             SourceExpr::Ident(name) => {
                 let value = if let Some(&id) = self.names.get(name) {
-                    if self.calls.in_index
+                    if !self.calls.index_values.is_empty()
                         && let Some(value) = self.calls.index_values.get(&id)
                     {
                         return Some(resize(value.clone(), width, signed));
@@ -3423,9 +3423,163 @@ impl<'module> Context<'module> {
 
     /// Lower `selector inside { items }` directly (IEEE 1800-2023 11.4.13),
     /// applying the selector's width, signedness, and real precision to bounded
-    /// range empty checks (`low <= high`) and memoizing impure bounds/selectors
-    /// in `Op::Index` slots so each side-effecting operand evaluates once.
+    /// range empty checks (`low <= high`) and memoizing impure self-determined
+    /// subexpressions (and variable reads exposed to side effects) in
+    /// `Op::Index` slots so context-sensitive arithmetic keeps its full
+    /// comparison width while every side-effecting call evaluates at most once.
     fn inside(&mut self, selector: &SourceExpr, items: &[sv::ir::InsideItem]) -> Option<Expr> {
+        let mut bound = Vec::new();
+        let result = self.inside_with_bound(selector, items, &mut bound);
+        for name in bound {
+            if let Some(id) = self.names.remove(&name) {
+                self.variables.remove(&id);
+                self.calls.index_values.remove(&id);
+            }
+        }
+        result
+    }
+
+    fn bind_inside_temp(
+        &mut self,
+        expr: &SourceExpr,
+        slots: &mut usize,
+        bound: &mut Vec<String>,
+        capture_reads: bool,
+    ) -> Option<SourceExpr> {
+        let fp = self.precision(expr);
+        let lowered = if let Some(p) = fp {
+            self.real_value(expr, p)?
+        } else {
+            self.operand(expr)?
+        };
+        if matches!(lowered.op, Op::Const(..)) || (!capture_reads && stateful::pure(&lowered)) {
+            return Some(expr.clone());
+        }
+        let mut id = SourceVarId(self.variables.len().try_into().ok()?);
+        while self.variables.contains_key(&id) {
+            id.0 = id.0.checked_add(1)?;
+        }
+        let name = format!("%inside_call@{}", id.0);
+        let mut var =
+            SvVariable::temporary(name.clone(), lowered.width, lowered.signed, self.four_state);
+        var.float = fp;
+        self.variables.insert(id, var);
+        self.names.insert(name.clone(), id);
+        let slot = *slots;
+        *slots += 1;
+        let memoized = Expr {
+            width: lowered.width,
+            signed: lowered.signed,
+            op: Op::Index(Some(slot), Box::new(lowered)),
+        };
+        self.calls.index_values.insert(id, memoized);
+        bound.push(name.clone());
+        Some(SourceExpr::Ident(name))
+    }
+
+    /// Replace impure self-determined subexpressions (`Call`, `Select`, nested
+    /// `Inside`) — and, when `capture_reads` is set, mutable variable reads —
+    /// with temporary identifiers backed by `Op::Index(Some(slot), ..)` while
+    /// leaving enclosing context-determined operators (`+`, `-`, etc.) intact
+    /// so comparison sizing still propagates through them.
+    fn capture_inside_calls(
+        &mut self,
+        expr: &SourceExpr,
+        slots: &mut usize,
+        bound: &mut Vec<String>,
+        capture_reads: bool,
+    ) -> Option<SourceExpr> {
+        if !capture_reads && !procedural::expr_calls(expr, &mut |_| true) {
+            return Some(expr.clone());
+        }
+        match expr {
+            SourceExpr::Ident(name) => {
+                if capture_reads
+                    && self
+                        .names
+                        .get(name)
+                        .is_some_and(|id| !self.calls.index_values.contains_key(id))
+                {
+                    self.bind_inside_temp(expr, slots, bound, true)
+                } else {
+                    Some(expr.clone())
+                }
+            }
+            SourceExpr::Literal(_) => Some(expr.clone()),
+            SourceExpr::Call { .. } | SourceExpr::Select { .. } | SourceExpr::Inside { .. } => {
+                self.bind_inside_temp(expr, slots, bound, capture_reads)
+            }
+            SourceExpr::Resize {
+                expr,
+                width,
+                signed,
+            } => Some(SourceExpr::Resize {
+                expr: Box::new(self.capture_inside_calls(expr, slots, bound, capture_reads)?),
+                width: *width,
+                signed: *signed,
+            }),
+            SourceExpr::Unary { op, expr } => Some(SourceExpr::Unary {
+                op: *op,
+                expr: Box::new(self.capture_inside_calls(expr, slots, bound, capture_reads)?),
+            }),
+            SourceExpr::Binary { left, op, right } => Some(SourceExpr::Binary {
+                left: Box::new(self.capture_inside_calls(left, slots, bound, capture_reads)?),
+                op: *op,
+                right: Box::new(self.capture_inside_calls(right, slots, bound, capture_reads)?),
+            }),
+            SourceExpr::Mux {
+                condition,
+                then_expr,
+                else_expr,
+            } => Some(SourceExpr::Mux {
+                condition: Box::new(self.capture_inside_calls(
+                    condition,
+                    slots,
+                    bound,
+                    capture_reads,
+                )?),
+                then_expr: Box::new(self.capture_inside_calls(
+                    then_expr,
+                    slots,
+                    bound,
+                    capture_reads,
+                )?),
+                else_expr: Box::new(self.capture_inside_calls(
+                    else_expr,
+                    slots,
+                    bound,
+                    capture_reads,
+                )?),
+            }),
+            SourceExpr::Concat(parts) => {
+                let mut captured = Vec::with_capacity(parts.len());
+                for part in parts {
+                    captured.push(self.capture_inside_calls(part, slots, bound, capture_reads)?);
+                }
+                Some(SourceExpr::Concat(captured))
+            }
+            SourceExpr::RepeatConcat { count, parts } => {
+                if self.constant(count) == Some(0) {
+                    return Some(expr.clone());
+                }
+                let mut captured = Vec::with_capacity(parts.len());
+                for part in parts {
+                    captured.push(self.capture_inside_calls(part, slots, bound, capture_reads)?);
+                }
+                Some(SourceExpr::RepeatConcat {
+                    count: count.clone(),
+                    parts: captured,
+                })
+            }
+        }
+    }
+
+    fn inside_with_bound(
+        &mut self,
+        selector: &SourceExpr,
+        items: &[sv::ir::InsideItem],
+        bound: &mut Vec<String>,
+    ) -> Option<Expr> {
         use celox_design::{FloatBinaryOp as FB, FloatPrecision as FP};
         use sv::ir::InsideItem;
 
@@ -3437,34 +3591,17 @@ impl<'module> Context<'module> {
             });
         }
 
-        let mut slots = 0usize;
-        let capture = |expr: Expr, slots: &mut usize| -> Expr {
-            let slot = *slots;
-            *slots += 1;
-            Expr {
-                width: expr.width,
-                signed: expr.signed,
-                op: Op::Index(Some(slot), Box::new(expr)),
-            }
-        };
-        let capture_impure = |expr: Expr, slots: &mut usize| -> Expr {
-            if stateful::pure(&expr) {
-                expr
-            } else {
-                capture(expr, slots)
-            }
-        };
+        let has_calls = |e: &SourceExpr| procedural::expr_calls(e, &mut |_| true);
+        let any_calls = has_calls(selector)
+            || items.iter().any(|item| match item {
+                InsideItem::Value(value) => has_calls(value),
+                InsideItem::Range { low, high } => has_calls(low) || has_calls(high),
+            });
 
-        let sel_fp = self.precision(selector);
-        let sel_captured: Option<(Expr, Option<FP>)> = if let Some(p) = sel_fp {
-            let raw = self.real_value(selector, p)?;
-            (!stateful::pure(&raw)).then(|| (capture(raw, &mut slots), Some(p)))
-        } else if procedural::expr_calls(selector, &mut |_| true) {
-            let raw = self.operand(selector)?;
-            (!stateful::pure(&raw)).then(|| (capture(raw, &mut slots), None))
-        } else {
-            None
-        };
+        let mut slots = 0usize;
+        let selector = self.capture_inside_calls(selector, &mut slots, bound, any_calls)?;
+        let selector_slots = slots;
+        let sel_fp = self.precision(&selector);
 
         let float_cmp = |op: FB, precision: FP, a: Expr, b: Expr| {
             predicate(
@@ -3484,21 +3621,15 @@ impl<'module> Context<'module> {
                 InsideItem::Value(value) => {
                     let val_fp = self.precision(value);
                     if let Some(p) = real::common(sel_fp, val_fp) {
-                        let lhs = match &sel_captured {
-                            Some((expr, from)) => real::convert(expr.clone(), *from, p),
-                            None => self.real_operand(selector, p)?,
-                        };
+                        let lhs = self.real_operand(&selector, p)?;
                         let rhs = self.real_operand(value, p)?;
                         float_cmp(FB::Eq, p, lhs, rhs)
                     } else {
-                        let (ws, ss) = self.natural(selector)?;
+                        let (ws, ss) = self.natural(&selector)?;
                         let (wv, sv) = self.natural(value)?;
                         let w = ws.max(wv);
                         let s = ss && sv;
-                        let lhs = match &sel_captured {
-                            Some((expr, None)) => resize(expr.clone(), w, s),
-                            _ => self.sized(selector, w, s)?,
-                        };
+                        let lhs = self.sized(&selector, w, s)?;
                         let rhs = self.sized(value, w, s)?;
                         int_cmp(BinaryOp::EqWildcard, lhs, rhs)
                     }
@@ -3507,39 +3638,25 @@ impl<'module> Context<'module> {
                     match (low.is_unbounded_endpoint(), high.is_unbounded_endpoint()) {
                         (true, true) => {
                             if let Some(p) = sel_fp {
-                                let s = match &sel_captured {
-                                    Some((expr, _)) => expr.clone(),
-                                    None => {
-                                        capture_impure(self.real_value(selector, p)?, &mut slots)
-                                    }
-                                };
+                                let s = self.real_value(&selector, p)?;
                                 float_cmp(FB::Eq, p, s.clone(), s)
                             } else {
-                                let s = match &sel_captured {
-                                    Some((expr, None)) => expr.clone(),
-                                    _ => capture_impure(self.operand(selector)?, &mut slots),
-                                };
+                                let s = self.operand(&selector)?;
                                 int_cmp(BinaryOp::Eq, s.clone(), s)
                             }
                         }
                         (false, true) => {
                             let lo_fp = self.precision(low);
                             if let Some(p) = real::common(sel_fp, lo_fp) {
-                                let lhs = match &sel_captured {
-                                    Some((expr, from)) => real::convert(expr.clone(), *from, p),
-                                    None => self.real_operand(selector, p)?,
-                                };
+                                let lhs = self.real_operand(&selector, p)?;
                                 let rhs = self.real_operand(low, p)?;
                                 float_cmp(FB::Ge, p, lhs, rhs)
                             } else {
-                                let (ws, ss) = self.natural(selector)?;
+                                let (ws, ss) = self.natural(&selector)?;
                                 let (wl, sl) = self.natural(low)?;
                                 let w = ws.max(wl);
                                 let s = ss && sl;
-                                let lhs = match &sel_captured {
-                                    Some((expr, None)) => resize(expr.clone(), w, s),
-                                    _ => self.sized(selector, w, s)?,
-                                };
+                                let lhs = self.sized(&selector, w, s)?;
                                 let rhs = self.sized(low, w, s)?;
                                 int_cmp(if s { BinaryOp::GeS } else { BinaryOp::GeU }, lhs, rhs)
                             }
@@ -3547,55 +3664,43 @@ impl<'module> Context<'module> {
                         (true, false) => {
                             let hi_fp = self.precision(high);
                             if let Some(p) = real::common(sel_fp, hi_fp) {
-                                let lhs = match &sel_captured {
-                                    Some((expr, from)) => real::convert(expr.clone(), *from, p),
-                                    None => self.real_operand(selector, p)?,
-                                };
+                                let lhs = self.real_operand(&selector, p)?;
                                 let rhs = self.real_operand(high, p)?;
                                 float_cmp(FB::Le, p, lhs, rhs)
                             } else {
-                                let (ws, ss) = self.natural(selector)?;
+                                let (ws, ss) = self.natural(&selector)?;
                                 let (wh, sh) = self.natural(high)?;
                                 let w = ws.max(wh);
                                 let s = ss && sh;
-                                let lhs = match &sel_captured {
-                                    Some((expr, None)) => resize(expr.clone(), w, s),
-                                    _ => self.sized(selector, w, s)?,
-                                };
+                                let lhs = self.sized(&selector, w, s)?;
                                 let rhs = self.sized(high, w, s)?;
                                 int_cmp(if s { BinaryOp::LeS } else { BinaryOp::LeU }, lhs, rhs)
                             }
                         }
                         (false, false) => {
-                            let lo_fp = self.precision(low);
-                            let hi_fp = self.precision(high);
+                            let range_calls = has_calls(low) || has_calls(high);
+                            let low =
+                                self.capture_inside_calls(low, &mut slots, bound, range_calls)?;
+                            let high =
+                                self.capture_inside_calls(high, &mut slots, bound, range_calls)?;
+                            let lo_fp = self.precision(&low);
+                            let hi_fp = self.precision(&high);
                             if let Some(p_guard) = real::common(real::common(sel_fp, lo_fp), hi_fp)
                             {
                                 let p_ge = real::common(sel_fp, lo_fp);
                                 let p_le = real::common(sel_fp, hi_fp);
                                 let (l_guard, ge_low) = if let Some(p) = p_ge {
-                                    let l_raw = if let Some(from) = lo_fp {
-                                        capture_impure(self.real_value(low, from)?, &mut slots)
-                                    } else {
-                                        capture_impure(self.operand(low)?, &mut slots)
-                                    };
-                                    let l_guard = real::convert(l_raw.clone(), lo_fp, p_guard);
-                                    let l_cmp = real::convert(l_raw, lo_fp, p);
-                                    let s_cmp = match &sel_captured {
-                                        Some((expr, from)) => real::convert(expr.clone(), *from, p),
-                                        None => self.real_operand(selector, p)?,
-                                    };
+                                    let l_guard = self.real_operand(&low, p_guard)?;
+                                    let l_cmp = self.real_operand(&low, p)?;
+                                    let s_cmp = self.real_operand(&selector, p)?;
                                     (l_guard, float_cmp(FB::Ge, p, s_cmp, l_cmp))
                                 } else {
-                                    let (ws, ss) = self.natural(selector)?;
-                                    let (wl, sl) = self.natural(low)?;
+                                    let (ws, ss) = self.natural(&selector)?;
+                                    let (wl, sl) = self.natural(&low)?;
                                     let (w, s) = (ws.max(wl), ss && sl);
-                                    let l_raw = capture_impure(self.sized(low, w, s)?, &mut slots);
+                                    let l_raw = self.sized(&low, w, s)?;
                                     let l_guard = real::convert(l_raw.clone(), None, p_guard);
-                                    let s_cmp = match &sel_captured {
-                                        Some((expr, None)) => resize(expr.clone(), w, s),
-                                        _ => self.sized(selector, w, s)?,
-                                    };
+                                    let s_cmp = self.sized(&selector, w, s)?;
                                     let cmp = int_cmp(
                                         if s { BinaryOp::GeS } else { BinaryOp::GeU },
                                         s_cmp,
@@ -3604,28 +3709,17 @@ impl<'module> Context<'module> {
                                     (l_guard, cmp)
                                 };
                                 let (h_guard, le_high) = if let Some(p) = p_le {
-                                    let h_raw = if let Some(from) = hi_fp {
-                                        capture_impure(self.real_value(high, from)?, &mut slots)
-                                    } else {
-                                        capture_impure(self.operand(high)?, &mut slots)
-                                    };
-                                    let h_guard = real::convert(h_raw.clone(), hi_fp, p_guard);
-                                    let h_cmp = real::convert(h_raw, hi_fp, p);
-                                    let s_cmp = match &sel_captured {
-                                        Some((expr, from)) => real::convert(expr.clone(), *from, p),
-                                        None => self.real_operand(selector, p)?,
-                                    };
+                                    let h_guard = self.real_operand(&high, p_guard)?;
+                                    let h_cmp = self.real_operand(&high, p)?;
+                                    let s_cmp = self.real_operand(&selector, p)?;
                                     (h_guard, float_cmp(FB::Le, p, s_cmp, h_cmp))
                                 } else {
-                                    let (ws, ss) = self.natural(selector)?;
-                                    let (wh, sh) = self.natural(high)?;
+                                    let (ws, ss) = self.natural(&selector)?;
+                                    let (wh, sh) = self.natural(&high)?;
                                     let (w, s) = (ws.max(wh), ss && sh);
-                                    let h_raw = capture_impure(self.sized(high, w, s)?, &mut slots);
+                                    let h_raw = self.sized(&high, w, s)?;
                                     let h_guard = real::convert(h_raw.clone(), None, p_guard);
-                                    let s_cmp = match &sel_captured {
-                                        Some((expr, None)) => resize(expr.clone(), w, s),
-                                        _ => self.sized(selector, w, s)?,
-                                    };
+                                    let s_cmp = self.sized(&selector, w, s)?;
                                     let cmp = int_cmp(
                                         if s { BinaryOp::LeS } else { BinaryOp::LeU },
                                         s_cmp,
@@ -3636,46 +3730,18 @@ impl<'module> Context<'module> {
                                 let non_empty = float_cmp(FB::Le, p_guard, l_guard, h_guard);
                                 logic_and(non_empty, logic_and(ge_low, le_high))
                             } else {
-                                let (ws, ss) = self.natural(selector)?;
-                                let (wl, sl) = self.natural(low)?;
-                                let (wh, sh) = self.natural(high)?;
+                                let (ws, ss) = self.natural(&selector)?;
+                                let (wl, sl) = self.natural(&low)?;
+                                let (wh, sh) = self.natural(&high)?;
                                 let (w_ge, s_ge) = (ws.max(wl), ss && sl);
                                 let (w_le, s_le) = (ws.max(wh), ss && sh);
                                 let (w_all, s_all) = (ws.max(wl).max(wh), ss && sl && sh);
-                                let (l_guard, l_cmp) = if w_ge == w_all && s_ge == s_all {
-                                    let v =
-                                        capture_impure(self.sized(low, w_all, s_all)?, &mut slots);
-                                    (v.clone(), v)
-                                } else {
-                                    let probe = self.sized(low, w_ge, s_ge)?;
-                                    if stateful::pure(&probe) {
-                                        (self.sized(low, w_all, s_all)?, probe)
-                                    } else {
-                                        let raw = capture_impure(self.operand(low)?, &mut slots);
-                                        (resize(raw.clone(), w_all, s_all), resize(raw, w_ge, s_ge))
-                                    }
-                                };
-                                let (h_guard, h_cmp) = if w_le == w_all && s_le == s_all {
-                                    let v =
-                                        capture_impure(self.sized(high, w_all, s_all)?, &mut slots);
-                                    (v.clone(), v)
-                                } else {
-                                    let probe = self.sized(high, w_le, s_le)?;
-                                    if stateful::pure(&probe) {
-                                        (self.sized(high, w_all, s_all)?, probe)
-                                    } else {
-                                        let raw = capture_impure(self.operand(high)?, &mut slots);
-                                        (resize(raw.clone(), w_all, s_all), resize(raw, w_le, s_le))
-                                    }
-                                };
-                                let s_ge_val = match &sel_captured {
-                                    Some((expr, None)) => resize(expr.clone(), w_ge, s_ge),
-                                    _ => self.sized(selector, w_ge, s_ge)?,
-                                };
-                                let s_le_val = match &sel_captured {
-                                    Some((expr, None)) => resize(expr.clone(), w_le, s_le),
-                                    _ => self.sized(selector, w_le, s_le)?,
-                                };
+                                let l_guard = self.sized(&low, w_all, s_all)?;
+                                let h_guard = self.sized(&high, w_all, s_all)?;
+                                let l_cmp = self.sized(&low, w_ge, s_ge)?;
+                                let h_cmp = self.sized(&high, w_le, s_le)?;
+                                let s_ge_val = self.sized(&selector, w_ge, s_ge)?;
+                                let s_le_val = self.sized(&selector, w_le, s_le)?;
                                 let non_empty = int_cmp(
                                     if s_all { BinaryOp::LeS } else { BinaryOp::LeU },
                                     l_guard,
@@ -3717,10 +3783,23 @@ impl<'module> Context<'module> {
         }
         let count = terms.len();
         let mut result = combine(&mut terms.into_iter(), count)?;
-        if let Some((s_slot, _)) = sel_captured {
-            // Force selector evaluation once before any range empty-check or
-            // side-effecting item can short-circuit or mutate state.
-            let eval_sel = int_cmp(BinaryOp::EqCase, s_slot.clone(), s_slot);
+        if selector_slots > 0 {
+            // Evaluate selector once up front (preserving short-circuit and
+            // source order of its own subexpressions) before any empty-range
+            // guard or side-effecting item can short-circuit or mutate state.
+            let one = Expr {
+                width: 1,
+                signed: false,
+                op: Op::Const(BigUint::from(1u8), BigUint::default()),
+            };
+            let eval_sel = predicate(
+                Op::Binary(
+                    BinaryOp::LogicOr,
+                    Box::new(self.logical(&selector)?),
+                    Box::new(one),
+                ),
+                1,
+            );
             result = logic_and(eval_sel, result);
         }
         Some(if slots > 0 {
@@ -5001,6 +5080,95 @@ mod tests {
         assert!(
             matches!(assign_expr.op, Op::Index(None, _)),
             "expected Op::Index scope around impure inside range, got {assign_expr:?}"
+        );
+    }
+
+    #[test]
+    fn inside_captures_impure_calls_preserving_comparison_sizing() {
+        fn has_wide_add_with_index(expr: &Expr, width: usize) -> bool {
+            match &expr.op {
+                Op::Binary(BinaryOp::Add, lhs, rhs)
+                    if expr.width == width
+                        && (matches!(lhs.op, Op::Index(Some(_), _))
+                            || matches!(
+                                &lhs.op,
+                                Op::Unary(UnaryOp::Ident, inner)
+                                    if matches!(inner.op, Op::Index(Some(_), _))
+                            )) =>
+                {
+                    let _ = rhs;
+                    true
+                }
+                Op::Unary(_, a) | Op::Index(_, a) | Op::Select(a, _) => {
+                    has_wide_add_with_index(a, width)
+                }
+                Op::Binary(_, a, b) | Op::Slice(a, b) => {
+                    has_wide_add_with_index(a, width) || has_wide_add_with_index(b, width)
+                }
+                Op::Mux(c, a, b) | Op::ElementMux(_, c, a, b) => {
+                    has_wide_add_with_index(c, width)
+                        || has_wide_add_with_index(a, width)
+                        || has_wide_add_with_index(b, width)
+                }
+                _ => false,
+            }
+        }
+
+        // Context-determined selector arithmetic must widen to the 16-bit item
+        // width while still capturing the impure call in an Op::Index slot.
+        let source = "module Top;
+                          int c;
+                          function automatic logic [7:0] f();
+                              c = c + 1;
+                              return 8'd1;
+                          endfunction
+                          logic r;
+                          initial r = ((f() + 8'd255) inside {16'd256});
+                      endmodule";
+        let lowered = plan(source).unwrap();
+        let assign_expr = lowered.processes[0]
+            .actions
+            .iter()
+            .find_map(|action| match action {
+                celox_frontend_core::direct::Action::Assign(_, e) => Some(e),
+                _ => None,
+            })
+            .expect("expected assignment in initial process");
+        assert!(
+            matches!(assign_expr.op, Op::Index(None, _)),
+            "expected Op::Index scope around impure inside selector, got {assign_expr:?}"
+        );
+        assert!(
+            has_wide_add_with_index(assign_expr, 16),
+            "expected 16-bit Add using memoized Op::Index call, got {assign_expr:?}"
+        );
+
+        // Same for context-determined arithmetic in a bounded range endpoint.
+        let source = "module Top;
+                          int c;
+                          function automatic logic [7:0] lo();
+                              c = c + 1;
+                              return 8'd1;
+                          endfunction
+                          logic r;
+                          initial r = (16'd256 inside {[lo() + 8'd255 : 16'd300]});
+                      endmodule";
+        let lowered = plan(source).unwrap();
+        let assign_expr = lowered.processes[0]
+            .actions
+            .iter()
+            .find_map(|action| match action {
+                celox_frontend_core::direct::Action::Assign(_, e) => Some(e),
+                _ => None,
+            })
+            .expect("expected assignment in initial process");
+        assert!(
+            matches!(assign_expr.op, Op::Index(None, _)),
+            "expected Op::Index scope around impure inside bound, got {assign_expr:?}"
+        );
+        assert!(
+            has_wide_add_with_index(assign_expr, 16),
+            "expected 16-bit Add using memoized Op::Index bound call, got {assign_expr:?}"
         );
     }
 }
