@@ -33,7 +33,8 @@ const TRAILER_MAGIC: &[u8; 8] = b"CELOXNPI";
 // Version 90 embeds constraint programs with additional expression kinds
 // (uniqueness, packed foreach, dynamic selects, array reductions, wide fields,
 // conditionals, and concatenations).
-const CONTAINER_VERSION: u16 = 90;
+// Version 91 embeds optional online JIT-PGO blueprints and counter reservation.
+const CONTAINER_VERSION: u16 = 91;
 const TRAILER_SIZE: usize = 32;
 // This optional prefix descriptor does not change the Postcard payload. Older
 // readers ignore framing flags and continue to locate the payload at EOF.

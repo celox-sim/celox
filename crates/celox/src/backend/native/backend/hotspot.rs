@@ -322,6 +322,7 @@ impl HotspotCode {
             NativeMergeKind::Partial,
             &native,
             false,
+            false,
             &options.optimize_options.diagnostics,
             Some(cancel),
             region_entry,
@@ -428,6 +429,8 @@ impl HotspotCode {
                 #[cfg(target_arch = "aarch64")]
                 required_native_features: 0,
                 region_entry_offset: None,
+                #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
+                pgo: None,
             },
             caller_options.x86_options.diagnostics.perf_map,
         )?;
