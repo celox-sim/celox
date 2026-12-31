@@ -1,1 +1,6 @@
-Keep on-detect cancellation tracking for equal delivery times on uniform paths and cover the #0 boundary raised in review.
+Revision history for #7747:
+
+rev 2 (content) 2026-12-31 21:47 UTC — Keep on-detect cancellation tracking for equal delivery times on uniform paths and cover the #0 boundary raised in review.
+rev 1 (initial) 2026-12-31 21:47 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7747,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"60010bd6a038772d9e00c8ce6157cc183710d895","timestamp_iso":"2026-12-31T21:47:18Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"60010bd6a038772d9e00c8ce6157cc183710d895","new_sha":"34f43612db5b54df73c0513aabcf6148698e49b9","timestamp_iso":"2026-12-31T21:47:18Z","reason":"Keep on-detect cancellation tracking for equal delivery times on uniform paths and cover the #0 boundary raised in review.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/60010bd6a038772d9e00c8ce6157cc183710d895...34f43612db5b54df73c0513aabcf6148698e49b9"}]} -->
