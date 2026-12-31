@@ -273,8 +273,31 @@ pub(crate) fn reads(inst: &MInst) -> MemoryEffects {
         } => checked_range(*base, *offset, usize::from(*byte_len))
             .map(|range| MemoryEffects::static_ranges(&[range]))
             .unwrap_or_else(|| MemoryEffects::unknown(UnknownMemory::Direct(*base))),
-        MInst::BranchlessFlagPublish { .. } => {
-            MemoryEffects::unknown(UnknownMemory::Direct(BaseReg::SimState))
+        MInst::BranchlessFlagPublish { predicate, .. } => {
+            // Each target OR reads SimState, independently of the condition.
+            // A folded predicate may also read the stack frame.
+            let targets = UnknownMemory::Direct(BaseReg::SimState);
+            let (offset, byte_len) = match predicate {
+                Some(BranchPredicate::MemoryNonZero {
+                    base: BaseReg::StackFrame,
+                    offset,
+                    size,
+                }) => (*offset, size.bytes() as usize),
+                Some(BranchPredicate::MemoryRangeNonZero {
+                    base: BaseReg::StackFrame,
+                    offset,
+                    byte_len,
+                }) => (*offset, usize::from(*byte_len)),
+                _ => return MemoryEffects::unknown(targets),
+            };
+            MemoryEffects {
+                unknown: Some(targets),
+                ..MemoryEffects::static_ranges(&[MemoryRange {
+                    base: BaseReg::StackFrame,
+                    offset: i64::from(offset),
+                    byte_len,
+                }])
+            }
         }
         MInst::LoadIndexed {
             base, alias_range, ..
