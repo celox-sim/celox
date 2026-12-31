@@ -1,0 +1,1 @@
+Address Codex review: validate re-emitted PGO ISA features against host, restore Tier 1 extern table before dropping transient PGO bundles in finish_background_work, and skip PGO blueprint capture for ineligible/parallel lane builds
