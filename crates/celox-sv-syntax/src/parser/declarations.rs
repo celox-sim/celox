@@ -1366,13 +1366,15 @@ impl Parser<'_> {
             let start = self.at;
             let item = match self.peek() {
                 "specparam" => self
-                    .parameter_declaration_in_scope(true)
+                    .parameter_declaration_in_scope(Some(&mut block.pulse_controls))
                     .map(|id| block.declarations.push(id)),
                 "(" | "if" | "ifnone" => self.module_path().map(|path| block.paths.push(path)),
-                "pulsestyle_onevent"
-                | "pulsestyle_ondetect"
-                | "showcancelled"
-                | "noshowcancelled" => Err(self.unsupported("specify block with pulse control")),
+                "pulsestyle_onevent" | "pulsestyle_ondetect" => self
+                    .pulse_style()
+                    .map(|style| block.pulse_controls.push(style)),
+                "showcancelled" | "noshowcancelled" => {
+                    Err(self.unsupported("specify block with pulse control"))
+                }
                 "$setup" | "$hold" | "$setuphold" | "$recovery" | "$removal" | "$recrem" => {
                     self.timing_check(&mut block.setup_checks)
                 }
@@ -1391,6 +1393,22 @@ impl Parser<'_> {
             }
         }
         Ok(block)
+    }
+
+    fn pulse_style(&mut self) -> Result<PulseControl> {
+        let start = self.at;
+        let on_detect = self.peek() == "pulsestyle_ondetect";
+        self.at += 1;
+        let mut outputs = vec![self.module_path_terminal()?];
+        while self.eat(",") {
+            outputs.push(self.module_path_terminal()?);
+        }
+        self.expect(";")?;
+        Ok(PulseControl::Style {
+            on_detect,
+            outputs,
+            tokens: self.range(start),
+        })
     }
 
     /// Retain an unsupported timing item for an elaboration-time diagnostic.
@@ -1554,17 +1572,17 @@ impl Parser<'_> {
     }
 
     pub(super) fn parameter_declaration(&mut self) -> Result<ParameterDeclarationId> {
-        self.parameter_declaration_in_scope(false)
+        self.parameter_declaration_in_scope(None)
     }
 
     fn parameter_declaration_in_scope(
         &mut self,
-        in_specify: bool,
+        controls: Option<&mut Vec<PulseControl>>,
     ) -> Result<ParameterDeclarationId> {
         let start = self.at;
         let specparam = self.eat("specparam");
         let parameters = if specparam {
-            self.specparam_assignments(in_specify)?
+            self.specparam_assignments(controls)?
         } else {
             self.parameters(";")?
         };
@@ -1594,7 +1612,10 @@ impl Parser<'_> {
     }
 
     /// specparam [packed_dimension] name = constant_mintypmax_expression, ...
-    fn specparam_assignments(&mut self, in_specify: bool) -> Result<Vec<Parameter>> {
+    fn specparam_assignments(
+        &mut self,
+        mut controls: Option<&mut Vec<PulseControl>>,
+    ) -> Result<Vec<Parameter>> {
         let start = self.at;
         let data_type = self.implicit_type()?;
         if self.peek() == "[" {
@@ -1610,18 +1631,18 @@ impl Parser<'_> {
             let start = self.at;
             let name = self.name()?;
             let pulse = name.value().starts_with("PATHPULSE$");
-            if pulse && (!in_specify || !self.types[data_type.0].packed_dimensions.is_empty()) {
+            if pulse
+                && (controls.is_none() || !self.types[data_type.0].packed_dimensions.is_empty())
+            {
                 return Err(self.unsupported("PATHPULSE$ specify parameter"));
             }
             self.expect("=")?;
+            let mut error_limit = None;
             let value = if pulse {
-                // A single limit is both the reject and error limit (30.7.1).
                 self.expect("(")?;
                 let value = self.constant_parameter_expression()?;
-                if self.peek() == "," {
-                    return Err(
-                        self.unsupported("PATHPULSE$ with separate reject and error limits")
-                    );
+                if self.eat(",") {
+                    error_limit = Some(self.constant_parameter_expression()?);
                 }
                 self.expect(")")?;
                 value
@@ -1630,6 +1651,12 @@ impl Parser<'_> {
             };
             let id = ParameterId(self.next_parameter_id);
             self.next_parameter_id += 1;
+            if let (Some(controls), Some(value)) = (controls.as_deref_mut(), error_limit) {
+                controls.push(PulseControl::ErrorLimit {
+                    parameter: id,
+                    value,
+                });
+            }
             parameters.push(Parameter {
                 id,
                 name,

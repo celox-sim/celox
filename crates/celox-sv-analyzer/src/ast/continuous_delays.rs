@@ -5,7 +5,7 @@ use super::*;
 use crate::procedural::LoopKind;
 
 mod module_path;
-pub(super) use module_path::{PathChoices, PathDelay, PathInput, Paths};
+pub(super) use module_path::{PathChoices, PathDelay, PathInput, Paths, PulseLimits};
 
 /// One slot per driven bit in increasing order, empty for undelayed bits.
 pub(super) type DriverPaths = Vec<Option<Paths>>;
@@ -590,6 +590,7 @@ impl DelayedDriver<'_> {
         };
         let mut paths = module_path::Sampling::default();
         let mut propagation = None;
+        let mut error_window = None;
         let amount = match self.ticks {
             DriverDelay::Gate(delay) => delay.amount(transition, logic_width, |condition, rhs| {
                 // A dynamic operand can feed several paths through a minimum.
@@ -616,8 +617,11 @@ impl DelayedDriver<'_> {
                         if let Paths::Shared(path) = path
                             && let Some(limit) = path.pulse_limit
                         {
-                            propagation = Some(ticks - limit);
-                            Expr::Literal(format!("64'd{limit}"))
+                            propagation = Some(ticks - limit.error);
+                            if limit.error > limit.reject {
+                                error_window = Some((limit.error - limit.reject, path.on_detect));
+                            }
+                            Expr::Literal(format!("64'd{}", limit.error))
                         } else {
                             Expr::Literal(format!("64'd{ticks}"))
                         }
@@ -646,8 +650,18 @@ impl DelayedDriver<'_> {
                 }
             }
         };
-        // The inertial stage admits pulses at least as wide as the
-        // rejection limit. The remaining delay preserves each edge.
+        // Wait until the error limit before forwarding a stable edge.
+        // A trailing edge in the error window filters the pulse to X
+        // instead. The remaining delay preserves each accepted edge.
+        let pending = error_window.filter(|&(_, detect)| !detect).map(|_| {
+            let mut deadline = |name| {
+                self.storage_signal(
+                    name,
+                    classes::unsigned_type(celox_design::PROCESS_DEADLINE_WIDTH),
+                )
+            };
+            (deadline("x_due"), deadline("next_due"))
+        });
         let output = propagation
             .filter(|&delay| delay != 0)
             .map(|delay| (self.signal("propagated", width, signed), delay));
@@ -709,10 +723,49 @@ impl DelayedDriver<'_> {
             &due,
             armed(binary(now.clone(), BinaryOp::Add, amount)),
         ));
+        let mut must_schedule = binary(ident(&sample), BinaryOp::NeCase, ident(&driven));
+        if let Some((window, _)) = error_window {
+            // Exact error-limit ties have already delivered the leading
+            // edge and disarmed due. A pending leading edge qualifies for
+            // X from due - (error - reject), inclusive (30.7, 30.7.4.1).
+            let threshold = binary(
+                ident(&due),
+                BinaryOp::Sub,
+                Expr::Literal(format!("64'd{window}")),
+            );
+            let mut filtered = binary(
+                binary(ident(&due), BinaryOp::Ne, never.clone()),
+                BinaryOp::LogicAnd,
+                binary(threshold, BinaryOp::Le, armed(now.clone())),
+            );
+            let event = if let Some((x_due, _)) = &pending {
+                // Only the first X needs a slot. Later X events precede
+                // the next stable transition and cannot change the value.
+                filtered = binary(
+                    filtered,
+                    BinaryOp::LogicAnd,
+                    binary(ident(x_due), BinaryOp::Eq, never.clone()),
+                );
+                // Even a return to the driven value must recover from X.
+                must_schedule = binary(
+                    must_schedule,
+                    BinaryOp::LogicOr,
+                    binary(ident(x_due), BinaryOp::Ne, never.clone()),
+                );
+                assign(x_due, ident(&due))
+            } else {
+                assign(&driven, Expr::Literal("1'bx".into()))
+            };
+            changed_body.push(Stmt::If {
+                condition: filtered,
+                then_body: vec![event],
+                else_body: Vec::new(),
+            });
+        }
         changed_body.extend([
             assign(&sample, value.clone()),
             Stmt::If {
-                condition: binary(ident(&sample), BinaryOp::NeCase, ident(&driven)),
+                condition: must_schedule,
                 then_body: schedule,
                 else_body: vec![assign(&due, never.clone())],
             },
@@ -727,9 +780,30 @@ impl DelayedDriver<'_> {
             let changed = array_reductions::balanced_fold(BinaryOp::LogicOr, paths.changes);
             wake = binary(wake, BinaryOp::LogicOr, changed);
         }
+        if let Some((x_due, _)) = &pending {
+            wake = binary(
+                wake,
+                BinaryOp::LogicOr,
+                binary(ident(x_due), BinaryOp::Eq, armed(now.clone())),
+            );
+        }
         let mut cycle = vec![Stmt::Wait(wake)];
         cycle.extend(paths.capture);
-        let mut deliver = vec![assign(&driven, ident(&sample)), assign(&due, never)];
+        if let Some((x_due, _)) = &pending {
+            let mut corrupt = vec![
+                assign(&driven, Expr::Literal("1'bx".into())),
+                assign(x_due, never.clone()),
+            ];
+            if let Some((target, delay)) = &output {
+                corrupt.push(module_path::propagate(&driven, target, *delay));
+            }
+            cycle.push(Stmt::If {
+                condition: binary(ident(x_due), BinaryOp::Eq, armed(now.clone())),
+                then_body: corrupt,
+                else_body: Vec::new(),
+            });
+        }
+        let mut deliver = vec![assign(&driven, ident(&sample)), assign(&due, never.clone())];
         if let Some((target, delay)) = &output {
             deliver.push(module_path::propagate(&sample, target, *delay));
         }
@@ -757,6 +831,20 @@ impl DelayedDriver<'_> {
                 deliver
             },
         });
+        let deadline = if let Some((x_due, next_due)) = pending {
+            // A pending X belongs to an earlier edge than the sample.
+            cycle.push(assign(
+                &next_due,
+                Expr::Mux {
+                    condition: Box::new(binary(ident(&x_due), BinaryOp::Ne, never)),
+                    then_expr: Box::new(ident(&x_due)),
+                    else_expr: Box::new(ident(&due)),
+                },
+            ));
+            next_due
+        } else {
+            due
+        };
         let mut body = paths.descriptors;
         body.extend(forever(cycle));
         // `due` starts at zero: the first wait finds it due, applies the
@@ -773,7 +861,7 @@ impl DelayedDriver<'_> {
             assertion_clock_uses: AssertionClockUses::default(),
             assertion_actions: false,
             arms_before_initial: false,
-            deadline: Some(due),
+            deadline: Some(deadline),
         });
         Expr::Ident(output.map_or(driven, |(target, _)| target))
     }

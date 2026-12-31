@@ -991,6 +991,10 @@
       "title": "An explicit PATHPULSE$ limit still rejects pulses shorter than the module path delay",
       "standard": "IEEE 1800-2023 30.7, 30.7.1"
     },
+    "sv_path_pulse_styles": {
+      "title": "Output pulses in the error window disappear instead of turning into X",
+      "standard": "IEEE 1800-2023 30.7, 30.7.1, 30.7.4.1"
+    },
     "sv_path_replaced_leading_edge": {
       "title": "A superseding module path event selects a delay from the still-visible output level",
       "standard": "IEEE 1800-2023 30.6, 30.7"
@@ -6184,6 +6188,14 @@
       "classification": "xezim_bug",
       "bug": "sv_path_pulse_limit",
       "note": "With delay 6 and a single limit of 2, the pulse from tick 12 to 14 reaches the output at tick 18. xezim 0.11.7 returns zero. A standalone buffer also suppresses widths 2, 3 and 5 with limits 0 and 2, even when sampled between scheduled transitions. A width of 7 propagates."
+    },
+    {
+      "suite": "sv",
+      "name": "specparams::module_path_pulse_styles",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_path_pulse_styles",
+      "note": "For delay 6 and limits (2,6), the pulse from tick 20 to 22 turns into X. On-detect begins at 22 and on-event at 26. Both end at 28. A standalone run returns 000 at 23 and 27 instead of 0x0 and xxx, while the pulse of width 6 passes."
     },
     {
       "suite": "sv",
