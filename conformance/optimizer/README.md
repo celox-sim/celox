@@ -29,8 +29,14 @@ The SIR model covers these rules.
   original object from each action's write summary. It allows arbitrary
   extension bits above the intermediate width.
 * [XOR chains](SirParity.lean) covers arbitrary binary trees of one-bit
-  slices from a shared source. Induction on the tree and source width proves
-  the mask reduction and the four-state population-count guard.
+  slices from a shared source. [SirXorScan.lean](SirXorScan.lean) follows
+  register definitions through casts and shared XOR nodes. It proves that
+  the bounded stack traversal preserves the value for every input word
+  and budget. The graph supplies the reaching definitions and the bit-zero
+  semantics of each node. Unmatched input words can contain X or Z.
+  Canceling a repeated position requires a clear mask on the source,
+  even in a two-state unit with masked caller arguments. The local pass
+  has no such facts and always applies the population-count guard.
 
 [MirIdentity.lean](MirIdentity.lean) handles eight AArch64 immediate
 identities and six shared by x86-64. [MirDce.lean](MirDce.lean) models
@@ -199,8 +205,9 @@ their operands and successors. It extracts the following decisions.
 * AArch64 and x86-64 immediate identities, including immediate types,
   register operands, move construction and writeback.
 * The equal-arm Mux comparison and replacement when SCCP reaches that case.
-* The final bounds and width comparisons for bit extraction and the
-  leaf-count, collision and nonempty-mask checks for XOR folding.
+* The final bounds and width comparisons for bit extraction. For XOR
+  folding, check that the guard consults the replacement source in the
+  two-state set, plus the leaf count, collisions and nonempty mask.
 
 [project_rules.py](project_rules.py) emits Lean definitions and equivalence
 proofs against the modeled rules. A second reader checks the surrounding
@@ -357,9 +364,10 @@ associativity and commutativity to group the two child reductions by source
 position. The last identity in `parity.smt2` combines each pair of selectors
 by XOR. Normalizing a Z leaf to X before a binary XOR preserves the result.
 By induction a known bit contributes to parity exactly when it occurs an
-odd number of times. In four-state mode the result is X if any contributing
-leaf is unknown, even one occurring an even number of times.
-The four-state guard requires the parity mask to have as many set bits as
-there are leaves, which implies distinct positions.
+odd number of times. An unknown leaf makes the result X even when it occurs
+an even number of times. A caller argument or a wide load can carry a mask
+in two-state mode as well. When the source may carry a mask, the guard
+requires the parity mask to have as many set bits as there are leaves.
+This implies that all the selected positions are distinct.
 Masking then retains all the selected unknowns and clears all unselected
 ones. Reduction XOR therefore agrees in both the known and unknown cases.

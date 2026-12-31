@@ -20,8 +20,10 @@ inductive Extra (width : Nat → Nat) (read : State width PC World → Addr → 
 abbrev Inst (read : State width PC World → Addr → Nat → Bool) (Event : Type) :=
   Op width (Extra width read Event)
 
-def source {w : Nat} (four : Bool) (v : Word w) : Source := fun i =>
-  if four && v.mask.getLsbD i then
+/-- A register already contains both planes. Even a two-state unit can
+    receive masked arguments from its caller. -/
+def source {w : Nat} (v : Word w) : Source := fun i =>
+  if v.mask.getLsbD i then
     if v.payload.getLsbD i then .x else .z
   else if v.payload.getLsbD i then .one else .zero
 
@@ -37,10 +39,10 @@ def extraStep (i : Extra width read Event) (s : State width PC World) :
     Option (List Event) × State width PC World :=
   match i with
   | .chain dst src one l r =>
-    let b := eval (source four (s.regs src)) (.xor l r)
+    let b := eval (source (s.regs src)) (.xor l r)
     (none, write next s dst (one.symm ▸ bitWord b))
   | .masked dst src one m =>
-    let b := reduce (source four (s.regs src)) m (width src)
+    let b := reduce (source (s.regs src)) m (width src)
     (none, write next s dst (one.symm ▸ bitWord b))
   | .region body =>
     let (es, t) := Extract.step body s
@@ -60,24 +62,24 @@ def transform : Pass → Inst read Event → Inst read Event
     let t := Tree.xor l r
     let m := mask t
     let n := weight m (width src)
-    if canFold four (leaves t) n
+    -- The local pass has no evidence about the source register.
+    if canFold true (leaves t) n
     then .other (.masked dst src one m)
     else .other (.chain dst src one l r)
   | _, i => i
 
-private theorem chain_eq {w : Nat} (v : Word w) (l r : Tree w)
-    (h : four = false ∨ weight (mask (.xor l r)) w = leaves (.xor l r)) :
-    reduce (source four v) (mask (.xor l r)) w = eval (source four v) (.xor l r) := by
+theorem chain_eq {w : Nat} (v : Word w) (l r : Tree w)
+    (h : v.mask = 0 ∨ weight (mask (.xor l r)) w = leaves (.xor l r)) :
+    reduce (source v) (mask (.xor l r)) w = eval (source v) (.xor l r) := by
   apply xor_chain_sound
   apply h.imp_left
-  intro hf i _
-  subst four
-  simp [source]
+  intro clear i _
+  simp [source, clear]
   split <;> rfl
 
 theorem transform_step (pass : Pass) (i : Inst read Event) (s : State width PC World) :
-    step signed next (extraStep four next) (transform four pass i) s =
-      step signed next (extraStep four next) i s := by
+    step signed next (extraStep next) (transform four pass i) s =
+      step signed next (extraStep next) i s := by
   cases pass with
   | mux => exact foldMux_step _ _ _ _ _
   | extract =>
@@ -96,7 +98,7 @@ theorem transform_step (pass : Pass) (i : Inst read Event) (s : State width PC W
         simp only [transform, canFold, decide_eq_true_eq]
         split
         · next h =>
-          simp only [step, extraStep, chain_eq four (s.regs src) l r h.2.2]
+          simp only [step, extraStep, chain_eq (s.regs src) l r (.inr (h.2.2.resolve_left (by decide)))]
         · rfl
       | _ => rfl
     | _ => rfl
@@ -111,8 +113,8 @@ def optimize : List (Stage read Event) → Program PC (Inst read Event) → Prog
     optimize rest (fun pc => if select p pc then transform four pass (p pc) else p pc)
 
 theorem pipeline_sound (passes : List (Stage read Event)) (p : Program PC (Inst read Event)) :
-    run (step signed next (extraStep four next)) State.pc (optimize four passes p) =
-      run (step signed next (extraStep four next)) State.pc p := by
+    run (step signed next (extraStep next)) State.pc (optimize four passes p) =
+      run (step signed next (extraStep next)) State.pc p := by
   induction passes generalizing p with
   | nil => rfl
   | cons stage rest ih =>

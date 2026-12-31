@@ -1998,3 +1998,63 @@ fn vectorize_does_not_turn_an_overshift_into_a_sign_bit() {
         &super::VectorizeConcatPass::default(),
     );
 }
+
+#[test]
+fn parity_preserves_repeated_unknowns_in_caller_arguments() {
+    let mut b = SIRBuilder::new();
+    let arg = b.alloc_bit(2, false);
+    let mut bits = Vec::new();
+    for i in [0, 1, 0] {
+        let bit = b.alloc_bit(1, false);
+        b.emit(SIRInstruction::Slice(bit, arg, i, 1));
+        bits.push(bit);
+    }
+    let pair = b.alloc_bit(1, false);
+    let out = b.alloc_bit(1, false);
+    b.emit(SIRInstruction::Binary(
+        pair,
+        bits[0],
+        BinaryOp::Xor,
+        bits[1],
+    ));
+    b.emit(SIRInstruction::Binary(out, pair, BinaryOp::Xor, bits[2]));
+    b.emit(SIRInstruction::RuntimeEvent {
+        site_id: 33,
+        args: vec![out],
+    });
+    let unit = finish_with_params(b, vec![arg]);
+    for four in [false, true] {
+        for payload in [0u8, 1] {
+            let input = SIRValue::new_four_state(payload, 1u8);
+            let actual = check_caller(&unit, &input, four, &super::XorChainFoldingPass);
+            assert_eq!(
+                actual,
+                [Event::Runtime(33, vec![SIRValue::new_four_state(1u8, 1u8)])]
+            );
+        }
+    }
+}
+
+#[test]
+fn expansion_of_shared_xor_operands_is_bounded() {
+    let mut b = SIRBuilder::new();
+    let arg = b.alloc_bit(1, false);
+    let mut value = b.alloc_bit(1, false);
+    b.emit(SIRInstruction::Slice(value, arg, 0, 1));
+    // Fully expanding the last parity would visit 2^80 leaves.
+    for _ in 0..80 {
+        let next = b.alloc_bit(1, false);
+        b.emit(SIRInstruction::Binary(next, value, BinaryOp::Xor, value));
+        value = next;
+    }
+    b.emit(SIRInstruction::RuntimeEvent {
+        site_id: 34,
+        args: vec![value],
+    });
+    let u = finish_with_params(b, vec![arg]);
+    for four in [false, true] {
+        for input in [SIRValue::new(1u8), SIRValue::new_four_state(0u8, 1u8)] {
+            check_caller(&u, &input, four, &super::XorChainFoldingPass);
+        }
+    }
+}
