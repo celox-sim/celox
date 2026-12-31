@@ -503,6 +503,77 @@ impl AllocatedFunction {
         trace: Option<&mut NativeFunctionTrace>,
         is_cancelled: impl Fn() -> bool,
     ) -> Result<ImageEmission, ChainedEmitError> {
+        self.emit_for_image_ref(arena_base, trace, is_cancelled)
+    }
+
+    /// Emit Tier 1 machine code and optionally extract a compact, re-emittable
+    /// [`crate::native::pgo::PgoFunction`] blueprint for online JIT-PGO.
+    pub fn emit_for_image_with_pgo(
+        self,
+        arena_base: Option<usize>,
+        trace: Option<&mut NativeFunctionTrace>,
+        capture_pgo: bool,
+        is_cancelled: impl Fn() -> bool,
+    ) -> Result<(ImageEmission, Option<crate::native::pgo::PgoFunction>), ChainedEmitError> {
+        let emission = self.emit_for_image_ref(arena_base, trace, is_cancelled)?;
+        let pgo = if capture_pgo && self.pgo_eligible() {
+            Some(self.into_pgo_function(arena_base))
+        } else {
+            None
+        };
+        Ok((emission, pgo))
+    }
+
+    /// Whether this allocated function is a worthwhile online JIT-PGO target.
+    pub fn pgo_eligible(&self) -> bool {
+        self.function.frame_window.is_none()
+            && !self.tick_loop
+            && self.function.blocks.len() >= crate::native::pgo::MIN_PGO_BLOCKS
+    }
+
+    fn into_pgo_function(mut self, arena_base: Option<usize>) -> crate::native::pgo::PgoFunction {
+        self.function.spill_descs.clear();
+        self.function.spill_descs.shrink_to_fit();
+        self.function.load_known_bits.clear();
+        self.function.load_known_bits.shrink_to_fit();
+        self.allocation.assignment.edge_spill_slots.clear();
+        self.allocation.assignment.edge_spill_slots.shrink_to_fit();
+        self.allocation.assignment.edge_locations.clear();
+        self.allocation.assignment.edge_locations.shrink_to_fit();
+        self.allocation.assignment.edge_location_points.clear();
+        self.allocation
+            .assignment
+            .edge_location_points
+            .shrink_to_fit();
+        self.allocation.assignment.phi_edge_locations.clear();
+        self.allocation
+            .assignment
+            .phi_edge_locations
+            .shrink_to_fit();
+        // Retain `self.destruction` intact (including `edge.rows` on identity
+        // edges): `count_vreg_uses` and `select_spill_register_cache` both
+        // consult `edge.rows` during emission.
+        crate::native::pgo::PgoFunction {
+            function: self.function,
+            assignment: self.allocation.assignment,
+            spill_frame_size: self.allocation.spill_frame_size,
+            destruction: self.destruction,
+            semantic_size: self.semantic_size,
+            image_size: self.image_size,
+            scratch: self.scratch,
+            arena_base,
+            tick_loop: self.tick_loop,
+            dual_entry: self.dual_entry,
+            check_runtime_events: self.check_runtime_events,
+        }
+    }
+
+    fn emit_for_image_ref(
+        &self,
+        arena_base: Option<usize>,
+        trace: Option<&mut NativeFunctionTrace>,
+        is_cancelled: impl Fn() -> bool,
+    ) -> Result<ImageEmission, ChainedEmitError> {
         let image_size = self.image_size;
         let native = if let Some(range) = self.scratch.clone() {
             let fail = || {
@@ -527,7 +598,7 @@ impl AllocatedFunction {
             }
             result
         } else {
-            self.emit(arena_base, trace, is_cancelled)?
+            self.emit_ref(arena_base, trace, is_cancelled)?
         };
         Ok(ImageEmission {
             required_state_size: image_size.max(native.required_state_size as usize),
@@ -544,12 +615,21 @@ impl AllocatedFunction {
         trace: Option<&mut NativeFunctionTrace>,
         is_cancelled: impl Fn() -> bool,
     ) -> Result<EmitResult, ChainedEmitError> {
+        self.emit_ref(arena_base, trace, is_cancelled)
+    }
+
+    fn emit_ref(
+        &self,
+        arena_base: Option<usize>,
+        trace: Option<&mut NativeFunctionTrace>,
+        is_cancelled: impl Fn() -> bool,
+    ) -> Result<EmitResult, ChainedEmitError> {
         let start = self.semantic_size;
         self.emit_above(start, arena_base, trace, is_cancelled)
     }
 
     fn emit_above(
-        self,
+        &self,
         start: usize,
         arena_base: Option<usize>,
         trace: Option<&mut NativeFunctionTrace>,

@@ -1,7 +1,9 @@
 //! Host x86-64 feature facts shared by MIR optimization, allocation, and emission.
 
+use serde::{Deserialize, Serialize};
+
 /// Machine encoding selected for register-register shifts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum VariableShiftEncoding {
     /// BMI2 three-operand shifts accept the count in any general-purpose register.
     Bmi2,
@@ -10,27 +12,13 @@ pub(crate) enum VariableShiftEncoding {
 }
 
 /// State/arena base selected for one native function.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum StateBaseStrategy {
     /// Reserve RBP and use ordinary base+displacement addressing (no REX.B).
     Rbp,
     /// Borrow the FS base while generated code is running.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "retained for image compatibility and emitter tests"
-        )
-    )]
     Fs,
     /// Borrow the GS base while generated code is running.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "retained for emitter tests and image compatibility"
-        )
-    )]
     Gs,
     /// Borrow the GS base and cache the same state pointer in callee-saved RBP.
     ///
@@ -40,13 +28,6 @@ pub(crate) enum StateBaseStrategy {
     /// (`or`/`and [mem]`), and indexed state operands stay on `gs:` to avoid
     /// Zen 5 memory-disambiguation redirects on dense flag bytes and 3-operand
     /// indexed AGUs.
-    #[cfg_attr(
-        not(any(all(target_os = "linux", target_arch = "x86_64"), test)),
-        expect(
-            dead_code,
-            reason = "constructed by Linux x86-64 target detection and emitter tests"
-        )
-    )]
     RbpGs,
 }
 
@@ -68,7 +49,7 @@ impl StateBaseStrategy {
 /// free shift-count operand and later emitting a CL shift would be a silent
 /// miscompile, while constraining BMI2 shifts to RCX creates unnecessary Perm
 /// boundaries.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct X86Features {
     bmi1: bool,
     bmi2: bool,

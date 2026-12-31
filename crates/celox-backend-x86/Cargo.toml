@@ -24,6 +24,7 @@ fxhash = { workspace = true }
 libc = { workspace = true }
 memmap2 = "0.9"
 num-bigint = { workspace = true }
+serde = { workspace = true }
 iced-x86 = { version = "1.21", default-features = false, features = ["std", "encoder", "block_encoder", "decoder", "nasm", "op_code_info", "instr_info", "code_asm"] }
 
 [dev-dependencies]

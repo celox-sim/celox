@@ -146,15 +146,16 @@ def identities(text, x86):
         f"$inst = move (($item as Some).0: &mut {ty}); $disc = discriminant((*$inst));",
     )
     inst = switch["inst"]
+    option = "std::option::Option" if x86 else "Option"
     target = "mir_opt::Simplification" if x86 else "mir::MInst"
     fallback = branches.pop()
-    default = match(graph[fallback], f"$opt = Option::<{target}>::None; goto -> @join;")
+    default = match(graph[fallback], f"$opt = {option}::<{target}>::None; goto -> @join;")
     write = moves(graph, default["opt"], inst, default["join"], x86)
     field = "(((*$inst) as %op)."
     read = "&mut " if x86 else "copy "
     reg = "native::mir::VReg" if x86 else "mir::VReg"
     operands = f"$dst = {read}{field}0: {reg}); $src = {read}{field}1: {reg}); "
-    finish = f"$opt = Option::<{target}>::Some(move $value); goto -> @join;"
+    finish = f"$opt = {option}::<{target}>::Some(move $value); goto -> @join;"
     for branch in branches:
         code = graph[branch]
         if x86 and not re.search(r" as \w+Imm(?:32)?\)", code):

@@ -915,6 +915,18 @@ pub(super) fn emit_inst(
             )?;
         }
 
+        MInst::BranchlessFlagPublish {
+            cond,
+            predicate,
+            invert,
+            scratch,
+            targets,
+        } => {
+            control_flow::emit_branchless_flag_publish(
+                asm, assignment, *cond, *predicate, *invert, *scratch, targets,
+            )?;
+        }
+
         // Branch and Jump are handled in the main emit loop (with phi moves).
         MInst::Branch { .. }
         | MInst::BranchPred { .. }

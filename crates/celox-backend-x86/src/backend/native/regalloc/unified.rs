@@ -439,6 +439,7 @@ fn inst_opcode(inst: &MInst) -> &'static str {
         | MInst::OrStoreImm { .. }
         | MInst::OrStore { .. }
         | MInst::StoreImm { .. }
+        | MInst::BranchlessFlagPublish { .. }
         | MInst::StorePtr { .. }
         | MInst::ReleaseStorePtr { .. }
         | MInst::StoreIndexed { .. }
