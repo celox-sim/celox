@@ -103,7 +103,7 @@ pub fn post_regalloc_peephole(func: &mut MFunction, assignment: &AssignmentMap) 
                 if !inst.uses().contains(&imm_vreg) {
                     continue;
                 }
-                if let Some(folded) = fold_imm_use(inst, imm_vreg, value) {
+                if let Some(folded) = fold_imm_use(inst, imm_vreg, value, func.frame_window) {
                     *remove_imm = true;
                     replacements.insert(use_idx, folded);
                 }
