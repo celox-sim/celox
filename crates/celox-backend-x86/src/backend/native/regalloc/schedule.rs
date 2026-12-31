@@ -1284,6 +1284,7 @@ fn is_pressure_schedulable_kind(inst: &MInst) -> bool {
         | MInst::AndStoreImm { .. }
         | MInst::OrStoreImm { .. }
         | MInst::StoreImm { .. }
+        | MInst::BranchlessFlagPublish { .. }
         | MInst::MemCopy { .. }
         | MInst::SparseCommit { .. }
         | MInst::SparseCommitWorklist { .. }

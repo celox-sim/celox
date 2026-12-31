@@ -260,7 +260,12 @@ fn guarded_updates(
                 true_bb,
                 false_bb,
             },
-        ) if predicate == next && !matches!(predicate, BranchPredicate::MemoryNonZero { .. }) => {
+        ) if predicate == next
+            && !matches!(
+                predicate,
+                BranchPredicate::MemoryNonZero { .. } | BranchPredicate::MemoryRangeNonZero { .. }
+            ) =>
+        {
             Some((*true_bb, *false_bb))
         }
         _ => None,

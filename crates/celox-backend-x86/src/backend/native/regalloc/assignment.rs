@@ -18,6 +18,7 @@ use crate::{HashMap, HashSet};
 // ────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[repr(u8)]
 pub enum PhysReg {
     RAX = 0,
@@ -45,9 +46,11 @@ impl MachineRegister for PhysReg {
 
 /// Physical register in the x86 128-bit vector class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct X86PhysVec(pub u8);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum X86VectorLocation {
     Register(X86PhysVec),
     Stack(i32),
@@ -301,23 +304,29 @@ pub fn block_clobber_points_for(
 // ────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct AssignmentMap {
     pub map: HashMap<VReg, PhysReg>,
     /// XMM assignment produced by the same allocation pipeline. Keeping both
     /// classes in one artifact prevents emission from running an independent
     /// late allocator with a different view of scheduling and clobbers.
     x86_vectors: HashMap<X86VecReg, X86VectorLocation>,
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub edge_spill_slots: HashMap<VReg, i32>,
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub edge_locations: HashMap<(BlockId, VReg), EdgeLocation>,
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub edge_location_points: HashMap<(BlockId, VReg), usize>,
     /// Exact out-of-SSA source location for one semantic phi row. This is
     /// intentionally destination-qualified: the same source VReg may feed
     /// multiple phi rows on one edge through independently materialized
     /// stack/immediate locations.
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub phi_edge_locations: HashMap<(BlockId, BlockId, VReg, VReg), EdgeLocation>,
     /// Phi results retained only as strict-SSA identities. Every physical use
     /// has been resolved through an exact stack/immediate edge location, so
     /// out-of-SSA must validate the row but emit no destination copy.
+    #[cfg_attr(feature = "serde", serde(skip))]
     semantic_phi_definitions: HashSet<VReg>,
 }
 
