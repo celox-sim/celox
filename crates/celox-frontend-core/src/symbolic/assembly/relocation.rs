@@ -237,32 +237,39 @@ pub(super) fn relocate_units(
     let mut functions = Vec::new();
     let mut function_frames = Vec::new();
     let mut parallel_ff_units = parallel_ff_units;
-    let mut startup_statuses: Vec<_> = expanded
-        .values()
-        .flat_map(|id| {
-            modules[&instance_modules[id]]
-                .processes
-                .iter()
-                // Only automatically started procedures participate in the
-                // time-zero barrier (IEEE 1800-2023 9.2.2.2). Final procedures
-                // wait for termination, and callable kernels wait for a caller;
-                // neither can release a startup dependency. A Regular process
-                // whose entry immediately suspends on a constant positive delay
-                // (e.g. `always #5 clk = ~clk;`) or finishes without touching
-                // any state cannot observe or mutate time-zero combinational
-                // values before yielding.
-                .filter(|process| match process.slots.kind {
-                    celox_design::ProcessKind::Initializer => true,
-                    celox_design::ProcessKind::Regular => !defers_before_state_access(process),
-                    celox_design::ProcessKind::Final | celox_design::ProcessKind::Callable => false,
-                })
-                .map(|process| bindings.locate(*id, process.slots.status))
-        })
-        .collect();
+    let mut has_active_startup_process = false;
+    let mut startup_statuses = Vec::new();
+    for id in expanded.values() {
+        for process in &modules[&instance_modules[id]].processes {
+            // Only automatically started procedures participate in the
+            // time-zero barrier (IEEE 1800-2023 9.2.2.2). Final procedures
+            // wait for termination, and callable kernels wait for a caller;
+            // neither can release a startup dependency.
+            if !matches!(
+                process.slots.kind,
+                celox_design::ProcessKind::Initializer | celox_design::ProcessKind::Regular
+            ) {
+                continue;
+            }
+            // A Regular process whose entry immediately suspends on a
+            // constant positive delay (e.g. `always #5 clk = ~clk;`) or
+            // completes without touching state cannot observe or mutate
+            // time-zero combinational values before yielding, so it
+            // alone does not require gating symbolic `always_comb` /
+            // `always_latch` paths before `run_until`.
+            if process.slots.kind == celox_design::ProcessKind::Initializer
+                || !defers_before_state_access(process)
+            {
+                has_active_startup_process = true;
+            }
+            startup_statuses.push(bindings.locate(*id, process.slots.status));
+        }
+    }
     startup_statuses.sort();
     startup_statuses.dedup();
-    let startup_decl = (startup_ready.is_some() && !startup_statuses.is_empty())
-        .then(|| StartupDeclInfo::collect(bindings, instance_modules, modules));
+    let startup_decl =
+        (startup_ready.is_some() && !startup_statuses.is_empty() && has_active_startup_process)
+            .then(|| StartupDeclInfo::collect(bindings, instance_modules, modules));
     let mut gated_startup = false;
     let imported = imported_function_ids(expanded, instance_modules, modules)?;
 
@@ -1091,6 +1098,7 @@ fn relocate_comb_logic(
     });
     if !symbolic_after_initials_targets.is_empty()
         && let Some(ready) = startup_ready
+        && let Some(startup_decl) = startup_decl
         && !startup_statuses.is_empty()
     {
         let ready_atom = VarAtomBase::new(ready, 0, 0);
@@ -1131,8 +1139,7 @@ fn relocate_comb_logic(
                 .iter()
                 .any(|source| source.id == target.id && source.access.overlaps(&target.access));
             let else_expr = if !already_self_retained
-                && let Some((val, mask)) =
-                    startup_decl.and_then(|decl| decl.static_decl_slice(target, four_state))
+                && let Some((val, mask)) = startup_decl.static_decl_slice(target, four_state)
             {
                 global_arena
                     .alloc(celox_slt::SLTNode::Constant(val, mask, width, false))
@@ -1144,7 +1151,7 @@ fn relocate_comb_logic(
                         )
                     })?
             } else {
-                let signed = startup_decl.is_some_and(|decl| decl.var_signed(target.id));
+                let signed = startup_decl.var_signed(target.id);
                 let hold = global_arena
                     .alloc(celox_slt::SLTNode::Input {
                         variable: target.id,
