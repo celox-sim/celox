@@ -78,6 +78,10 @@ pub struct Plan {
     /// Single procedural assignments can look like net copies. Their
     /// outputs change only when the procedure actually executes.
     pub procedural_outputs: Vec<usize>,
+    /// Variables driven by `always_comb`/`always_latch` (or two-state
+    /// `always @*`) that must wait until time-zero `initial` and `always`
+    /// procedures have started (IEEE 1800-2023 9.2.2.2, 9.2.2.3).
+    pub after_initials: Vec<usize>,
     /// Storage controls for procedural overrides, indexed by the same
     /// declaration slots as ordinary writes, including through aliases.
     pub forces: Vec<ForceControl>,

@@ -39,17 +39,28 @@ pub(super) fn compare<A: std::hash::Hash + Eq + Clone>(
     builder.exact(l, r, op == BinaryOp::NeCase)
 }
 
-pub(super) fn is_known<A: std::hash::Hash + Eq + Clone>(
+pub(super) fn project<A: std::hash::Hash + Eq + Clone>(
     arena: &mut SLTNodeArena<A>,
     node: NodeId,
-) -> Result<bool, celox_slt::SLTNodeFactsError> {
+) -> Result<(NodeId, Option<NodeId>), celox_slt::SLTNodeFactsError> {
     let mut builder = Builder {
         arena,
         values: HashMap::default(),
         constants: ConstCache::default(),
     };
-    let (_, mask) = builder.project(node)?;
-    Ok(builder.zero(mask))
+    let (value, mask) = builder.project(node)?;
+    if builder.zero(mask) {
+        Ok((node, None))
+    } else {
+        Ok((value, Some(mask)))
+    }
+}
+
+pub(super) fn is_known<A: std::hash::Hash + Eq + Clone>(
+    arena: &mut SLTNodeArena<A>,
+    node: NodeId,
+) -> Result<bool, celox_slt::SLTNodeFactsError> {
+    Ok(project(arena, node)?.1.is_none())
 }
 
 struct Builder<'a, A: std::hash::Hash + Eq + Clone> {
@@ -118,6 +129,12 @@ impl<A: std::hash::Hash + Eq + Clone> Builder<'_, A> {
         flag: NodeId,
         width: usize,
     ) -> Result<NodeId, celox_slt::SLTNodeFactsError> {
+        if self.zero(flag) {
+            return self.zeros(width);
+        }
+        if self.nonzero(flag) {
+            return self.ones(width);
+        }
         let one = self.ones(width)?;
         let zero = self.zeros(width)?;
         self.mux(flag, one, zero)
@@ -156,6 +173,10 @@ impl<A: std::hash::Hash + Eq + Clone> Builder<'_, A> {
         mask: NodeId,
         width: usize,
     ) -> Result<Planes, celox_slt::SLTNodeFactsError> {
+        if self.nonzero(mask) {
+            let all = self.ones(width)?;
+            return Ok((all, all));
+        }
         let mask = self.expanded(mask, width)?;
         let value = self.binary(value, BinaryOp::Or, mask)?;
         Ok((value, mask))
@@ -535,6 +556,85 @@ mod tests {
         assert!(
             arena.len() <= before + 1,
             "known operands allocated shadow work for every node"
+        );
+    }
+
+    #[test]
+    fn casez_two_state_preserves_arithmetic_and_unary_unknowns() {
+        let mut arena = SLTNodeArena::<SourceVarId>::new();
+        let a = arena
+            .alloc(SLTNode::Input {
+                variable: SourceVarId::default(),
+                signed: false,
+                index: Vec::new(),
+                access: BitAccess::new(0, 1),
+            })
+            .unwrap();
+        // 2'bx0: payload = 2'b10, mask = 2'b10
+        let x0 = arena
+            .alloc(SLTNode::Constant(2u8.into(), 2u8.into(), 2, false))
+            .unwrap();
+        let sum = arena.alloc(SLTNode::Binary(a, BinaryOp::Add, x0)).unwrap();
+        // 2'bzx: payload = 2'b01, mask = 2'b11
+        let zx = arena
+            .alloc(SLTNode::Constant(1u8.into(), 3u8.into(), 2, false))
+            .unwrap();
+        // 2'bz0: payload = 2'b00, mask = 2'b10
+        let z0 = arena
+            .alloc(SLTNode::Constant(0u8.into(), 2u8.into(), 2, false))
+            .unwrap();
+
+        let mut consts = ConstCache::default();
+        let hit_zx =
+            super::super::operators::casez_match_slt(&mut arena, &mut consts, sum, zx, false)
+                .unwrap();
+        assert_eq!(
+            slt_const4(&arena, &mut consts, hit_zx),
+            Some((1u8.into(), BigUint::zero(), 1)),
+            "a + 2'bx0 produces 2'bxx and must match 2'bzx in two-state casez"
+        );
+
+        let hit_z0 =
+            super::super::operators::casez_match_slt(&mut arena, &mut consts, sum, z0, false)
+                .unwrap();
+        assert_eq!(
+            slt_const4(&arena, &mut consts, hit_z0),
+            Some((0u8.into(), BigUint::zero(), 1)),
+            "a + 2'bx0 produces 2'bxx and must not match 2'bz0 in two-state casez"
+        );
+
+        // Non-identity unary minus: -(a + 2'bx0) produces 2'bxx, matching 2'bzx.
+        let neg_sum = arena.alloc(SLTNode::Unary(UnaryOp::Minus, sum)).unwrap();
+        let hit_neg_zx =
+            super::super::operators::casez_match_slt(&mut arena, &mut consts, neg_sum, zx, false)
+                .unwrap();
+        assert_eq!(
+            slt_const4(&arena, &mut consts, hit_neg_zx),
+            Some((1u8.into(), BigUint::zero(), 1)),
+            "-(a + 2'bx0) produces 2'bxx and must match 2'bzx in two-state casez"
+        );
+
+        // Non-identity bitwise not: ~(a | 2'b0z) has bit 0 = x when a[0] == 0
+        // and 0 when a[0] == 1, so it must retain a runtime unknown mask rather
+        // than folding to constant 0 against 2'bzx.
+        let z_low = arena
+            .alloc(SLTNode::Constant(0u8.into(), 1u8.into(), 2, false))
+            .unwrap();
+        let or_z = arena
+            .alloc(SLTNode::Binary(a, BinaryOp::Or, z_low))
+            .unwrap();
+        let inv = arena.alloc(SLTNode::Unary(UnaryOp::BitNot, or_z)).unwrap();
+        assert!(
+            project(&mut arena, inv).unwrap().1.is_some(),
+            "~(a | 2'b0z) must retain an unknown mask plane"
+        );
+        let hit_inv_zx =
+            super::super::operators::casez_match_slt(&mut arena, &mut consts, inv, zx, false)
+                .unwrap();
+        assert_ne!(
+            slt_const4(&arena, &mut consts, hit_inv_zx),
+            Some((0u8.into(), BigUint::zero(), 1)),
+            "~(a | 2'b0z) must not be rejected as a known-only mismatch against 2'bzx"
         );
     }
 }

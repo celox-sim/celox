@@ -1,7 +1,9 @@
 //! Bind real-valued expressions at their own precision. Storage holds
 //! IEEE payloads. Only numeric conversions change those payloads.
 use super::*;
-use celox_design::{FloatPrecision as Precision, FloatUnaryOp as Unary};
+use celox_design::{
+    ConditionalElement, ConditionalLayout, FloatPrecision as Precision, FloatUnaryOp as Unary,
+};
 use sv::ir::{Callee, SystemFunction as F};
 
 pub(super) fn scalar(ty: &sv::ir::Type) -> bool {
@@ -161,11 +163,25 @@ impl Context<'_> {
                 condition,
                 then_expr,
                 else_expr,
-            } => Op::Mux(
-                Box::new(self.condition(condition)?),
-                Box::new(self.real_operand(then_expr, p)?),
-                Box::new(self.real_operand(else_expr, p)?),
-            ),
+            } => {
+                let cond = Box::new(self.condition(condition)?);
+                let then_val = Box::new(self.real_operand(then_expr, p)?);
+                let else_val = Box::new(self.real_operand(else_expr, p)?);
+                if self.four_state && self.precision(condition).is_none() {
+                    Op::ElementMux(
+                        ConditionalLayout {
+                            width,
+                            element_width: width,
+                            element: ConditionalElement::Real(p),
+                        },
+                        cond,
+                        then_val,
+                        else_val,
+                    )
+                } else {
+                    Op::Mux(cond, then_val, else_val)
+                }
+            }
             SourceExpr::Binary { left, op, right } => binary(
                 floating::binary(*op)?.0,
                 self.real_operand(left, p)?,

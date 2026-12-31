@@ -374,55 +374,261 @@ pub(super) fn any_match(mut terms: impl ExactSizeIterator<Item = sv::ir::Expr>) 
     build(&mut terms, count)
 }
 
-/// IEEE 1800-2023 11.4.13: choose equality per value, so that a real
-/// elsewhere in the set does not disable integral wildcard matching.
-pub(super) fn inside_as_comparisons(
+/// Lower a hoisted string `inside` expression to string equality and
+/// `compare()` ordering predicates (IEEE 1800-2023 11.4.13).
+pub(super) fn string_inside_as_comparisons(
     expr: &sv::ir::Expr,
     items: &[sv::ir::InsideItem],
-    strings: bool,
-    is_real: impl Fn(&sv::ir::Expr) -> bool,
 ) -> sv::ir::Expr {
-    let nonintegral = strings || is_real(expr);
     let compare =
         |left: sv::ir::Expr, op: sv::ir::BinaryOp, right: sv::ir::Expr| sv::ir::Expr::Binary {
             left: Box::new(left),
             op,
             right: Box::new(right),
         };
-    let bound = |op, value: &sv::ir::Expr| {
-        if strings {
-            let ordering = sv::ir::Expr::Call {
-                callee: sv::ir::Callee::String(sv::ir::StringOp::Compare),
-                args: vec![Some(expr.clone()), Some(value.clone())],
-                arg_order: Vec::new(),
-            };
-            compare(ordering, op, sv::ir::Expr::Literal("0".into()))
-        } else {
-            compare(expr.clone(), op, value.clone())
-        }
+    let ordered = |left: &sv::ir::Expr, op, right: &sv::ir::Expr| {
+        let ordering = sv::ir::Expr::Call {
+            callee: sv::ir::Callee::String(sv::ir::StringOp::Compare),
+            args: vec![Some(left.clone()), Some(right.clone())],
+            arg_order: Vec::new(),
+        };
+        compare(ordering, op, sv::ir::Expr::Literal("0".into()))
     };
     any_match(items.iter().map(|item| match item {
         sv::ir::InsideItem::Value(value) => {
-            let op = if nonintegral || is_real(value) {
-                sv::ir::BinaryOp::Eq
-            } else {
-                sv::ir::BinaryOp::EqWildcard
-            };
-            compare(expr.clone(), op, value.clone())
+            compare(expr.clone(), sv::ir::BinaryOp::Eq, value.clone())
         }
         sv::ir::InsideItem::Range { low, high } => {
             match (low.is_unbounded_endpoint(), high.is_unbounded_endpoint()) {
                 (false, false) => compare(
-                    bound(sv::ir::BinaryOp::Ge, low),
+                    ordered(low, sv::ir::BinaryOp::Le, high),
                     sv::ir::BinaryOp::LogicAnd,
-                    bound(sv::ir::BinaryOp::Le, high),
+                    compare(
+                        ordered(expr, sv::ir::BinaryOp::Ge, low),
+                        sv::ir::BinaryOp::LogicAnd,
+                        ordered(expr, sv::ir::BinaryOp::Le, high),
+                    ),
                 ),
-                (true, false) => bound(sv::ir::BinaryOp::Le, high),
-                (false, true) => bound(sv::ir::BinaryOp::Ge, low),
+                (true, false) => ordered(expr, sv::ir::BinaryOp::Le, high),
+                (false, true) => ordered(expr, sv::ir::BinaryOp::Ge, low),
                 (true, true) => compare(expr.clone(), sv::ir::BinaryOp::Eq, expr.clone()),
             }
         }
     }))
+}
+
+/// IEEE 1800-2023 12.5.1: `casez` treats `z` (payload 0, mask 1) in either
+/// operand as don't-care, while `x` (payload 1, mask 1) is matched literally
+/// like `===`. Both operands must already be coerced to the same width.
+pub(super) fn casez_match_slt<A: std::hash::Hash + Eq + Clone>(
+    arena: &mut SLTNodeArena<A>,
+    consts: &mut procedural::ConstCache,
+    left: NodeId,
+    right: NodeId,
+    four_state: bool,
+) -> Result<NodeId, celox_slt::SLTNodeFactsError> {
+    use num_traits::Zero;
+
+    let width = celox_slt::get_width(left, arena).max(celox_slt::get_width(right, arena));
+    if width == 0 {
+        return arena.alloc(SLTNode::Constant(
+            BigUint::from(1u8),
+            BigUint::default(),
+            1,
+            false,
+        ));
+    }
+    debug_assert_eq!(celox_slt::get_width(left, arena), width);
+    debug_assert_eq!(celox_slt::get_width(right, arena), width);
+    let all = (BigUint::from(1u8) << width) - BigUint::from(1u8);
+    let l_const = procedural::slt_const4(arena, consts, left).map(|(v, m, _)| (v & &all, m & &all));
+    let r_const =
+        procedural::slt_const4(arena, consts, right).map(|(v, m, _)| (v & &all, m & &all));
+
+    if let (Some((lv, lm)), Some((rv, rm))) = (&l_const, &r_const) {
+        let lz = (&all ^ lv) & lm;
+        let rz = (&all ^ rv) & rm;
+        let care = &all ^ (&lz | &rz);
+        let matched = (((lv ^ rv) | (lm ^ rm)) & &care).is_zero();
+        return arena.alloc(SLTNode::Constant(
+            BigUint::from(u8::from(matched)),
+            BigUint::default(),
+            1,
+            false,
+        ));
+    }
+    // An all-Z operand matches any value of the other operand.
+    let all_z =
+        |c: &Option<(BigUint, BigUint)>| c.as_ref().is_some_and(|(v, m)| ((&all ^ v) & m) == all);
+    if all_z(&l_const) || all_z(&r_const) {
+        return arena.alloc(SLTNode::Constant(
+            BigUint::from(1u8),
+            BigUint::default(),
+            1,
+            false,
+        ));
+    }
+
+    let (lv, lm) = casez_planes(arena, consts, left, width, four_state)?;
+    let (rv, rm) = casez_planes(arena, consts, right, width, four_state)?;
+
+    match (lm, rm) {
+        (None, None) => arena.alloc(SLTNode::Binary(lv, BinaryOp::Eq, rv)),
+        (None, Some(rm_node)) => {
+            if let Some((rv_val, rm_val)) = r_const {
+                if !(&rv_val & &rm_val).is_zero() {
+                    // Right requires an X bit, which a known-2-state left can never match.
+                    return arena.alloc(SLTNode::Constant(
+                        BigUint::default(),
+                        BigUint::default(),
+                        1,
+                        false,
+                    ));
+                }
+                let care = &all ^ &rm_val;
+                let care_node = arena.alloc(SLTNode::Constant(
+                    care.clone(),
+                    BigUint::default(),
+                    width,
+                    false,
+                ))?;
+                let masked = arena.alloc(SLTNode::Binary(lv, BinaryOp::And, care_node))?;
+                let expected = arena.alloc(SLTNode::Constant(
+                    rv_val & care,
+                    BigUint::default(),
+                    width,
+                    false,
+                ))?;
+                return arena.alloc(SLTNode::Binary(masked, BinaryOp::Eq, expected));
+            }
+            casez_match_one_masked(arena, lv, rv, rm_node, width)
+        }
+        (Some(lm_node), None) => {
+            if let Some((lv_val, lm_val)) = l_const {
+                if !(&lv_val & &lm_val).is_zero() {
+                    // Left requires an X bit, which a known-2-state right can never match.
+                    return arena.alloc(SLTNode::Constant(
+                        BigUint::default(),
+                        BigUint::default(),
+                        1,
+                        false,
+                    ));
+                }
+                let care = &all ^ &lm_val;
+                let care_node = arena.alloc(SLTNode::Constant(
+                    care.clone(),
+                    BigUint::default(),
+                    width,
+                    false,
+                ))?;
+                let masked = arena.alloc(SLTNode::Binary(rv, BinaryOp::And, care_node))?;
+                let expected = arena.alloc(SLTNode::Constant(
+                    lv_val & care,
+                    BigUint::default(),
+                    width,
+                    false,
+                ))?;
+                return arena.alloc(SLTNode::Binary(masked, BinaryOp::Eq, expected));
+            }
+            casez_match_one_masked(arena, rv, lv, lm_node, width)
+        }
+        (Some(lm_node), Some(rm_node)) => {
+            let not_lv = arena.alloc(SLTNode::Unary(UnaryOp::BitNot, lv))?;
+            let lz = arena.alloc(SLTNode::Binary(not_lv, BinaryOp::And, lm_node))?;
+            let not_rv = arena.alloc(SLTNode::Unary(UnaryOp::BitNot, rv))?;
+            let rz = arena.alloc(SLTNode::Binary(not_rv, BinaryOp::And, rm_node))?;
+            let any_z = arena.alloc(SLTNode::Binary(lz, BinaryOp::Or, rz))?;
+            let care = arena.alloc(SLTNode::Unary(UnaryOp::BitNot, any_z))?;
+            let v_diff = arena.alloc(SLTNode::Binary(lv, BinaryOp::Xor, rv))?;
+            let m_diff = arena.alloc(SLTNode::Binary(lm_node, BinaryOp::Xor, rm_node))?;
+            let diff = arena.alloc(SLTNode::Binary(v_diff, BinaryOp::Or, m_diff))?;
+            let care_diff = arena.alloc(SLTNode::Binary(diff, BinaryOp::And, care))?;
+            let zero = arena.alloc(SLTNode::Constant(
+                BigUint::default(),
+                BigUint::default(),
+                width,
+                false,
+            ))?;
+            arena.alloc(SLTNode::Binary(care_diff, BinaryOp::Eq, zero))
+        }
+    }
+}
+
+fn casez_match_one_masked<A: std::hash::Hash + Eq + Clone>(
+    arena: &mut SLTNodeArena<A>,
+    known: NodeId,
+    other_v: NodeId,
+    other_m: NodeId,
+    width: usize,
+) -> Result<NodeId, celox_slt::SLTNodeFactsError> {
+    let not_v = arena.alloc(SLTNode::Unary(UnaryOp::BitNot, other_v))?;
+    let other_z = arena.alloc(SLTNode::Binary(not_v, BinaryOp::And, other_m))?;
+    let care = arena.alloc(SLTNode::Unary(UnaryOp::BitNot, other_z))?;
+    let v_diff = arena.alloc(SLTNode::Binary(known, BinaryOp::Xor, other_v))?;
+    let diff = arena.alloc(SLTNode::Binary(v_diff, BinaryOp::Or, other_m))?;
+    let care_diff = arena.alloc(SLTNode::Binary(diff, BinaryOp::And, care))?;
+    let zero = arena.alloc(SLTNode::Constant(
+        BigUint::default(),
+        BigUint::default(),
+        width,
+        false,
+    ))?;
+    arena.alloc(SLTNode::Binary(care_diff, BinaryOp::Eq, zero))
+}
+
+fn casez_planes<A: std::hash::Hash + Eq + Clone>(
+    arena: &mut SLTNodeArena<A>,
+    consts: &mut procedural::ConstCache,
+    node: NodeId,
+    width: usize,
+    four_state: bool,
+) -> Result<(NodeId, Option<NodeId>), celox_slt::SLTNodeFactsError> {
+    use num_traits::Zero;
+
+    let all = (BigUint::from(1u8) << width) - BigUint::from(1u8);
+    if let Some((val, mask, _)) = procedural::slt_const4(arena, consts, node) {
+        let v = arena.alloc(SLTNode::Constant(
+            val & &all,
+            BigUint::default(),
+            width,
+            false,
+        ))?;
+        let mask = mask & &all;
+        let m = if mask.is_zero() {
+            None
+        } else {
+            Some(arena.alloc(SLTNode::Constant(mask, BigUint::default(), width, false))?)
+        };
+        return Ok((v, m));
+    }
+    if matches!(arena.get(node), SLTNode::Unary(UnaryOp::ToTwoState, _)) {
+        return Ok((node, None));
+    }
+    if !four_state {
+        return case_equality::project(arena, node);
+    }
+    let words = width.next_multiple_of(64);
+    let padded = if words == width {
+        node
+    } else {
+        let zero = arena.alloc(SLTNode::Constant(
+            BigUint::default(),
+            BigUint::default(),
+            words - width,
+            false,
+        ))?;
+        arena.alloc(SLTNode::Concat(vec![(zero, words - width), (node, width)]))?
+    };
+    let planes = arena.alloc(SLTNode::Unary(UnaryOp::ToPlanes, padded))?;
+    let val = arena.alloc(SLTNode::Slice {
+        expr: planes,
+        access: BitAccess::new(0, width - 1),
+    })?;
+    let mask = arena.alloc(SLTNode::Slice {
+        expr: planes,
+        access: BitAccess::new(words, words + width - 1),
+    })?;
+    Ok((val, Some(mask)))
 }
 
 // IEEE 1800-2023 20.9: bit vector functions return known counts/predicates.

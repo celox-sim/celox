@@ -363,3 +363,48 @@ fn numeric_two_state_parameter_values_do_not_scan_visible_type_tables() {
         );
     }
 }
+
+#[test]
+fn constant_inside_range_uses_selector_context_for_empty_range_check() {
+    let env = ConstEnv::default();
+    let eval_lit = |sel: &str, lo: &str, hi: &str| {
+        let expr = inside_range(
+            &ConstExpr::Literal(sel.into()),
+            Some(ConstExpr::Literal(lo.into())),
+            Some(ConstExpr::Literal(hi.into())),
+        );
+        typecheck::eval_const_integral_literal_in_env(&expr, &env, &|_| None)
+            .and_then(|lit| typecheck::integral_literal_truth(&lit))
+    };
+    // Unsigned selector makes signed endpoints compare unsigned: 4'd7 <= 4'd8.
+    assert_eq!(eval_lit("4'd7", "4'sd7", "4'sh8"), Some(true));
+    assert_eq!(eval_lit("4'bx", "4'sd7", "4'sh8"), None);
+    // Signed selector compares signed: +7 <= -8 is empty -> 1'b0 even for x.
+    assert_eq!(eval_lit("4'sd7", "4'sd7", "4'sh8"), Some(false));
+    assert_eq!(eval_lit("4'sbx", "4'sd7", "4'sh8"), Some(false));
+    // Wider unsigned selector zero-extends signed endpoints (7 <= 8).
+    assert_eq!(eval_lit("8'd7", "4'sd7", "4'sh8"), Some(true));
+    // Wider signed selector sign-extends signed endpoints (+7 <= -8).
+    assert_eq!(eval_lit("8'sd7", "4'sd7", "4'sh8"), Some(false));
+    // Mixed endpoint signedness preserves per-bound comparison context:
+    // 8'sd7 >= 4'd5 (unsigned, true) && 8'sd7 <= 4'sh8 (signed +7 <= -8, false).
+    assert_eq!(eval_lit("8'sd7", "4'd5", "4'sh8"), Some(false));
+    // Empty reversed range with x selector yields 1'b0.
+    assert_eq!(eval_lit("4'bx", "4'd10", "4'd5"), Some(false));
+    // Real selector converts endpoints as real (+7.0 <= -8.0 -> 0; 1.0 <= 2.0 -> 1).
+    let real_empty = inside_range(
+        &ConstExpr::Literal("1.5".into()),
+        Some(ConstExpr::Literal("4'sd7".into())),
+        Some(ConstExpr::Literal("4'sh8".into())),
+    );
+    assert_eq!(
+        typecheck::eval_const_expr_in_env(&real_empty, &env),
+        Some(0)
+    );
+    let real_hit = inside_range(
+        &ConstExpr::Literal("1.5".into()),
+        Some(ConstExpr::Literal("4'd1".into())),
+        Some(ConstExpr::Literal("4'd2".into())),
+    );
+    assert_eq!(typecheck::eval_const_expr_in_env(&real_hit, &env), Some(1));
+}
