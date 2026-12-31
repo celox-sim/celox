@@ -9,9 +9,13 @@ import re
 from functools import lru_cache
 from pathlib import Path
 
+import algebraic_rules
 import dce_rules
+import fold_rules
 import forwarding_rules
 import logic_rules
+import predicate_rules
+import sccp_rules
 import typed_rules
 
 
@@ -269,7 +273,7 @@ X86 = "celox-backend-x86"
 SIR = "celox-sir-opt"
 
 
-PROJECTED_IMPORTS = ("MirIdentity", "SirExecution")
+PROJECTED_IMPORTS = ("MirIdentity", "SirLattice")
 
 
 def _parts(root, mir=None):
@@ -307,6 +311,12 @@ def _parts(root, mir=None):
         yield "end Optimizer.Mir\n"
         yield _emit_mux(*typed_rules.mux(mir[SIR]))
         yield _emit_guards(*typed_rules.extract(mir[SIR]), *typed_rules.parity(mir[SIR]))
+
+
+    yield read(sccp_rules, SIR, sir)
+    yield read(predicate_rules, SIR, sir, passes / "analysis/shared.rs")
+    yield read(algebraic_rules, SIR, sir)
+    yield read(fold_rules, SIR, sir)
 
 
     yield read(dce_rules, None, arm, x86.with_suffix("") / "algebraic.rs", sir)

@@ -41,11 +41,15 @@ MODULES = {
     "MirIdentity": ["identities_sound", "mov32_required"],
     "MirDce": ["mark_least", "mark_sound", "dce_sound", "dce_fixed"],
     "MirPipeline": ["pipeline_sound"],
+    "SirLattice": ["keeps", "decreases", "upper"],
     "Projected": [
-        "arm64_eq", "x86_eq", "select_eq", "mux_eq", "extract_guard", "parity_guard", "armKeep_eq",
-        "x86Keep_eq", "phi_policy", "mark_policy", "sirKeep_eq", "seedParams_eq", "dropBlock_eq",
-        "forward_planes", "previous_store", "covers_load", "or_alias", "interp_and", "reduce_logic",
-        "arm_and_mask", "x86_and_mask",
+        "arm64_eq", "x86_eq", "select_eq", "mux_eq", "extract_guard", "parity_guard", "sccp_join",
+        "sccp_truth", "sccp_cancel", "sccp_entry", "sccp_imm", "sccp_unary", "sccp_binary", "sccp_jump",
+        "positive_one", "proves_equality", "same_width", "edge_dominates", "algebraic_id", "self_id",
+        "neutral_id", "unshift_id", "keep_and", "known_self", "self_cmp", "controls_iff", "zero_product",
+        "armKeep_eq", "x86Keep_eq", "phi_policy", "mark_policy", "sirKeep_eq", "seedParams_eq",
+        "dropBlock_eq", "forward_planes", "previous_store", "covers_load", "or_alias", "interp_and",
+        "reduce_logic", "arm_and_mask", "x86_and_mask",
     ],
     "SirEquivalence": [
         "projected_parity", "valid_optimize", "bypass_empty_jump", "optimizer_correct", "divergence",
@@ -80,6 +84,13 @@ MODULES = {
         "arithmetic_word", "xor_word", "division_zero", "uncomparable", "int_clear", "relation_word",
         "div_word", "clear_relation", "reduce_and", "reduce_or", "reduce_xor", "reduce_truth",
     ],
+    "SirArithmetic": [
+        "grows", "bound", "caller", "trans", "shift_word", "zero_count", "typed_eval", "numeric_word",
+        "conforms", "typed_shift", "shift_conforms", "neutral_shift", "folded", "known", "sub_truncate",
+        "truncate", "narrow", "low_sign", "cancel_left", "left_same", "one_left", "one_right", "zero_left",
+        "cancel", "idempotent", "zero_lhs", "zero_rhs", "one_lhs", "one_rhs", "ones_lhs", "ones_rhs",
+        "mul_lhs", "mul_rhs", "and_lhs", "and_rhs", "cast_low", "cast_clear", "low",
+    ],
     "SvLowerNBA": [
         "normalize_sound", "view_memory", "source_to_optimized", "shared_z_observable", "capture_sound",
         "publish_sound", "slot_sound", "valid_program", "optimized_slot",
@@ -98,6 +109,116 @@ MUTATIONS = [
         "remove_dead_definitions",
         "<celox_sir::BlockId as PartialEq>::eq",
         "<celox_sir::BlockId as PartialEq>::ne",
+    ),
+    (
+        "known_self", SCCP, "if reg_two_state(*lhs) && lhs == rhs",
+        "if reg_two_state(*lhs) && lhs != rhs", "evaluate_instruction",
+        r"<&celox_sir::RegisterId as PartialEq>::eq", "<&celox_sir::RegisterId as PartialEq>::ne",
+    ),
+    (
+        "self_cmp", SCCP,
+        "BinaryOp::Eq => return LatticeValue::Constant(SIRValue::new(1u8))",
+        "BinaryOp::Eq => return LatticeValue::Constant(SIRValue::new(0u8))",
+        "evaluate_instruction", r"(?s)\A(.*?new::<u8>\(const )1_u8", r"\g<1>0_u8",
+    ),
+    (
+        "controls_iff", SCCP, "let zero = |operand| exact_truth(operand) == Some(false)",
+        "let zero = |operand| exact_truth(operand) == Some(true)",
+        "evaluate_instruction::{closure#3}::promoted[0]", r"Some\(const false\)", "Some(const true)",
+    ),
+    (
+        "zero_product", SCCP, "zero(left) && unmasked(*rhs, right)",
+        "zero(left) && unmasked(*lhs, left)", "evaluate_instruction",
+        r"(?s)\A(.*?(_\d+) = &\(\(\(\*_1\) as Binary\)\.1: .*?"
+        r"(_\d+) = LatticeValues::get\(copy _2, copy \2\).*?= copy \(\*)_\d+"
+        r"(\);\s*_\d+ = \(move _\d+, copy )_\d+(?=\);\s*_\d+ = <\{closure@[^}]+} "
+        r"as Fn<\(celox_sir::RegisterId, Option<&LatticeValue>)",
+        r"\1\2\4\3",
+    ),
+    (
+        "algebraic_id", SCCP,
+        "is_some_and(|(a, b)| a == b)\n    };\n    let identity",
+        "is_some_and(|(a, b)| a != b)\n    };\n    let identity",
+        "algebraic_replacement::{closure#3}::{closure#0}", r"PartialEq>::eq", "PartialEq>::ne",
+    ),
+    (
+        "keep_and", SCCP, "exact(constant)?.payload == width_mask(width)",
+        "exact(constant)?.payload != width_mask(width)",
+        "algebraic_replacement::{closure#7}", r"PartialEq>::eq", "PartialEq>::ne",
+    ),
+    *[
+        (
+            name, SCCP, old, old.replace("identity(*" + arg, "identity(*" + other),
+            "algebraic_replacement",
+            rf"(?s)\A(.*?(_\d+) = &\(\(\(\*_1\) as Binary\)\.{field}: "
+            rf"(?:.*?_0 = <\{{closure@){{{prior}}}.*?= copy \(\*)_\d+"
+            r"(?=\);\s*_\d+ = \(move _\d+,\);\s*_0 = <\{closure@)",
+            r"\1\2",
+        )
+        for name, old, arg, other, field, prior in [
+            ("self_id", "two_state(*lhs) => return identity(*lhs)", "lhs", "rhs", 3, 0),
+            ("neutral_id", "Xor if is_zero(*lhs) && two_state(*rhs) => {\n            identity(*rhs)",
+             "rhs", "lhs", 1, 1),
+            ("unshift_id", "Sar if is_zero(*rhs) => identity(*lhs)", "lhs", "rhs", 3, 5),
+        ]
+    ],
+    (
+        "positive_one", SCCP, "!signed || width > 1", "!signed || width >= 1",
+        "positive_one", r"Gt\(copy _2, const 1_usize\)", "Ge(copy _2, const 1_usize)",
+    ),
+    (
+        "proves_equality", SCCP, "unknown_edge != equal_edge", "unknown_edge == equal_edge",
+        "proves_equality", r"Ne\(copy _4, copy _5\)", "Eq(copy _4, copy _5)",
+    ),
+    (
+        "same_width", "celox-sir-opt/src/optimizer/passes/analysis/shared.rs", "a.width() == b.width()", "a.width() != b.width()",
+        "shared::same_width::{closure#0}", r"Eq\(move ", "Ne(move ",
+    ),
+    (
+        "edge_dominates", SCCP, "predecessor == source", "predecessor != source",
+        "branch_edge_dominates_block::{closure#0}", r"Eq\(copy ", "Ne(copy ",
+    ),
+    (
+        "sccp_join", SCCP,
+        "if old == &new", "if old != &new", "merge_value",
+        "SIRValue as PartialEq>::eq", "SIRValue as PartialEq>::ne",
+    ),
+    (
+        "sccp_truth", SCCP,
+        "Some(!value.payload.is_zero())", "Some(!value.mask.is_zero())",
+        "exact_truth", r"\.0: num_bigint::BigUint", ".1: num_bigint::BigUint",
+    ),
+    (
+        "sccp_cancel", SCCP, "out.width() <= arg.width()", "out.width() >= arg.width()",
+        "self_cancels::{closure#0}", r"Le\(move ", "Ge(move ",
+    ),
+    (
+        "sccp_entry", SCCP,
+        "values.insert(parameter, LatticeValue::Overdefined)", "values.insert(parameter, LatticeValue::Unknown)",
+        "analyze", r"LatticeValue::Overdefined;", "LatticeValue::Unknown;",
+    ),
+    (
+        "sccp_imm", SCCP,
+        "SIRValue::new(value.payload.clone())", "SIRValue::new(value.mask.clone())",
+        "evaluate_instruction", r"(\(\*_\d+\)\.)0: num_bigint::BigUint", r"\g<1>1: num_bigint::BigUint",
+    ),
+    *[
+        (
+            name, SCCP, old, new, "evaluate_instruction",
+            rf"(?s)\A(.*?debug {src} => (_\d+);.*?debug {other} => (_\d+);.*?"
+            r"celox_sir::RegisterType::is_signed\(copy )\2\)", r"\1\3)",
+        )
+        for name, old, new, src, other in [
+            ("sccp_unary", "src.is_signed()", "out.is_signed()", "src", "out"),
+            ("sccp_binary", "lt.is_signed()", "rt.is_signed()", "lt", "rt"),
+        ]
+    ],
+    (
+        "sccp_jump", SCCP,
+        "SIRTerminator::Jump(true_block.0, true_block.1.clone())",
+        "SIRTerminator::Jump(false_block.0, false_block.1.clone())",
+        "apply_sccp_rewrites::{closure#4}", r"(?s)(no_retag copy \(_1\.)0(: &\(celox_sir::BlockId.*?no_retag copy \(_1\.)0(: &\(celox_sir::BlockId)",
+        r"\g<1>1\g<2>1\3",
     ),
     (
         "interp_and", "celox-sir/src/interp.rs",
