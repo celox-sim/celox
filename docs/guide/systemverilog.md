@@ -68,7 +68,7 @@ A `Simulator` runs no process, so a design with timed processes,
 non-constant `initial` blocks, or `final` procedures needs `Simulation`;
 building a `Simulator` for one fails with
 `SimulatorErrorKind::ProcessRequiresSimulation`.
-See the [execution model](./systemverilog-reference#celox-execution-model)
+See the [execution model](./systemverilog-execution#processes)
 for exactly which processes need `Simulation`.
 
 Use `.four_state(true)` on the builder when your test needs X/Z values.
@@ -156,8 +156,8 @@ See [TypeScript examples](./writing-tests#coverage),
 - [Event scheduling choices](./systemverilog-reference#timing-semantics)
 - [Time units and precision defaults](./systemverilog-reference#time-and-precision)
 - [Random seeds and reproducibility](./systemverilog-reference#random-numbers)
-- [Termination and `final` procedures](./systemverilog-reference#celox-execution-model)
-- [Memory files (`$readmemh` / `$readmemb`)](./systemverilog-reference#memory-files)
+- [Termination and `final` procedures](./systemverilog-execution#final-procedures)
+- [Memory files (`$readmemh` / `$readmemb`)](./systemverilog-execution#memory-files)
 
 ## SystemVerilog emitted by Veryl
 

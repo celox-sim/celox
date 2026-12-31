@@ -67,7 +67,7 @@ assert_eq!(sim.get(q), 1u8.into());
 定数でない `initial` ブロック、`final` 手続きを持つデザインには `Simulation` が必要です。
 `Simulator` で構築すると `SimulatorErrorKind::ProcessRequiresSimulation` で失敗します。
 どのプロセスに `Simulation` が必要かは
-[実行モデル](./systemverilog-reference#celox-execution-model)を参照してください。
+[実行モデル](./systemverilog-execution#processes)を参照してください。
 
 X/Z を扱う場合は builder に `.four_state(true)` を指定します。
 状態モデルは [4 値シミュレーション](./four-state)を参照してください。
@@ -147,8 +147,8 @@ Rust では `coverage_database()` で `CoverageDatabase` を取得し、
 - [イベント実行順序の選択](./systemverilog-reference#timing-semantics)
 - [時間単位と精度の既定値](./systemverilog-reference#time-and-precision)
 - [乱数のシードと再現性](./systemverilog-reference#random-numbers)
-- [終了処理と `final` 手続き](./systemverilog-reference#celox-execution-model)
-- [メモリファイル（`$readmemh` / `$readmemb`）](./systemverilog-reference#memory-files)
+- [終了処理と `final` 手続き](./systemverilog-execution#final-procedures)
+- [メモリファイル（`$readmemh` / `$readmemb`）](./systemverilog-execution#memory-files)
 
 ## Veryl が出力する SystemVerilog
 
