@@ -332,6 +332,9 @@ pub(super) fn prune_dead_block_parameters(eu: &mut ExecutionUnit<RegionedAbsolut
         let uses = collect_uses(eu);
         let mut dead = BTreeMap::<BlockId, Vec<usize>>::new();
         for block in eu.blocks.values() {
+            if block.id == eu.entry_block_id {
+                continue;
+            }
             for (index, parameter) in block.params.iter().enumerate() {
                 if !uses.contains_key(parameter) {
                     dead.entry(block.id).or_default().push(index);
