@@ -2666,3 +2666,38 @@ endmodule
   (assert_eq out_updated 15)
   (expect_output "10 12 15\n"))
 
+
+; A four-state automatic variable starts at X on each activation.
+; This includes the implicit function result and output formals
+; (IEEE 1800-2023 Table 6-7, 6.21, 13.4.1, 13.5).
+(case automatic_variable_defaults_four_state
+  (source "automatic_defaults.sv" #"
+    module Top(output bit [3:0] checks);
+      function automatic logic [128:0] make(input bit fill);
+        if (fill) make = '1;
+        else make[0] = 1'bz;
+      endfunction
+      task automatic sample(input bit fill, output logic [7:0] value,
+                            output logic [7:0] copy);
+        logic [7:0] tmp;
+        if (fill) begin
+          value = 8'ha5;
+          tmp = 'z;
+        end
+        copy = tmp;
+      endtask
+      initial begin
+        logic [7:0] a, b;
+        logic [128:0] y;
+        y = make(1);
+        checks[0] = y === '1;
+        y = make(0);
+        checks[1] = y === {128'bx, 1'bz};
+        sample(1, a, b);
+        checks[2] = a === 8'ha5 && b === 'z;
+        sample(0, a, b);
+        checks[3] = a === 'x && b === 'x;
+      end
+    endmodule
+  "#)
+  (four_state) (top Top) (run_until 0) (assert_eq checks 15))

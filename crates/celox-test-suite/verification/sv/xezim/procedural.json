@@ -1088,6 +1088,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "ControlFlow",
+      "detail": "procedural::automatic_variable_defaults_four_state at 2703:40: assert_eq checks: expected 0xf, got 0x7",
+      "expectation": "Simulation",
+      "name": "procedural::automatic_variable_defaults_four_state",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }
