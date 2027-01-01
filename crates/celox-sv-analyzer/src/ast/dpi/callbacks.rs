@@ -142,7 +142,8 @@ impl Hierarchy {
 
 pub struct CallbackScopes {
     hierarchy: Hierarchy,
-    top_parameters: Vec<ParameterOverride>,
+    top_parameters: HashMap<String, Vec<ParameterOverride>>,
+    bindings: Box<interfaces::NativeInterfacePlan>,
     trees: Vec<SyntaxTree>,
     packages: packages::Packages,
 }
@@ -160,18 +161,61 @@ struct InstanceScope {
     generated: Vec<generate::Item>,
 }
 
+fn original<'a>(plan: &'a interfaces::NativeInterfacePlan, key: &'a str) -> &'a str {
+    plan.modules
+        .get(key)
+        .map_or(key, |module| module.original.as_str())
+}
+
 impl CallbackScopes {
     pub fn parse(sources: &[(String, std::path::PathBuf)]) -> Converted<Self> {
         Self::parse_for_design(sources, &[], &[])
     }
 
-    /// Select callback specializations under the selected SV roots. Keep
-    /// all roots for an empty list or an unresolved top (e.g. a config).
+    /// Select callback specializations under the requested SV roots or
+    /// configuration. An empty list keeps every root.
     pub fn parse_for_design(
         sources: &[(String, std::path::PathBuf)],
         tops: &[&str],
         parameters: &[(String, ConstExpr)],
     ) -> Converted<Self> {
+        // Resolve the same configuration as the frontend before selecting
+        // declarations. An escaped module name can itself end in ":config".
+        let mut bindings = Box::<interfaces::NativeInterfacePlan>::default();
+        let (configuration, trees) = if let [top] = tops
+            && !top.starts_with('\\')
+            && let Some(name) = top.strip_suffix(":config")
+        {
+            let files: Vec<_> = sources
+                .iter()
+                .map(|(text, path)| (text.as_str(), path.as_path()))
+                .collect();
+            let mut parsed = crate::ParsedSource::parse_units(&files, false)?;
+            let plan = crate::ConfigurationPlan::resolve(&parsed, name)?;
+            // Cell clauses bind the authored names first. The paths below
+            // give each explicitly selected parent its own specialization.
+            for source in &mut parsed {
+                source.bind_configuration(&plan)?;
+            }
+            let files: Vec<_> = parsed.iter().collect();
+            plan.specialize_instances(&files, &mut bindings, &mut Default::default(), None)?;
+            let trees = parsed.iter().map(|source| source.tree().clone()).collect();
+            (Some(plan), trees)
+        } else {
+            let mut trees: Vec<_> = sources
+                .iter()
+                .map(|(text, path)| crate::source_tree::parse_source(text, path))
+                .collect::<Result<_, _>>()?;
+            crate::source_tree::qualify_nested(&mut trees);
+            (None, trees)
+        };
+        let configured;
+        let tops = if let Some(plan) = &configuration {
+            configured = plan.tops.iter().map(String::as_str).collect::<Vec<_>>();
+            &configured[..]
+        } else {
+            tops
+        };
         if !parameters.is_empty() && tops.len() != 1 {
             return Err(unsupported(
                 "DPI parameter overrides require a single top-level module",
@@ -182,13 +226,16 @@ impl CallbackScopes {
             .map(|name| crate::ast::instances::identifier_key(name))
             .collect();
         let mut roots = HashSet::default();
-        let mut trees: Vec<_> = sources
-            .iter()
-            .map(|(text, path)| crate::source_tree::parse_source(text, path))
-            .collect::<Result<_, _>>()?;
-        crate::source_tree::qualify_nested(&mut trees);
         let mut needed = HashSet::default();
         let mut units = HashSet::default();
+        // Use a conservative graph to find potential ancestors. A path can
+        // replace one child of an otherwise shared parent (33.4.1.3).
+        let mut configured = HashMap::default();
+        for (parent, children) in &bindings.configured_children {
+            let owner = original(&bindings, parent);
+            let names = configured.entry(owner).or_insert_with(HashSet::default);
+            names.extend(children.values().map(|child| original(&bindings, child)));
+        }
         let mut hierarchy = Hierarchy::default();
         let mut selected = Vec::new();
         for (file, tree) in trees.iter().enumerate() {
@@ -230,6 +277,13 @@ impl CallbackScopes {
                         .or_default()
                         .push(name.to_owned());
                 }
+                for &child in configured.get(tree.module_key(unit)).into_iter().flatten() {
+                    hierarchy
+                        .parents
+                        .entry(child.to_owned())
+                        .or_default()
+                        .push((file, handle));
+                }
                 for &id in &unit.instantiations {
                     let child = tree.instantiated_key(syntax.instantiation(id));
                     hierarchy
@@ -261,7 +315,13 @@ impl CallbackScopes {
                 .filter(|&&id| matches!(syntax.body_item(id).kind, BodyItemKind::Dpi(_)))
                 .count()
                 < unit.dpi_declarations.len();
-            let conditional = hierarchy.needs_instance_check(&trees, trees[file].module_key(unit));
+            let name = trees[file].module_key(unit);
+            // With path-specific bindings a direct edge can be replaced in
+            // every live parent. Confirm it before recording even a plain import.
+            let conditional = hierarchy.needs_instance_check(&trees, name)
+                || (!configured.is_empty()
+                    && unit.kind != UnitKind::Package
+                    && !hierarchy.roots.contains(name));
             if conditional {
                 hierarchy.conditional.insert((file, unit.tokens.start));
             }
@@ -295,20 +355,26 @@ impl CallbackScopes {
             },
             true,
         )?;
-        let top_parameters = parameters
-            .iter()
-            .map(|(name, value)| ParameterOverride {
-                name: name.clone(),
-                value: Some(value.clone()),
-                bound_type: None,
-                bound_pattern: None,
-            })
-            .collect();
+        let mut top_parameters = HashMap::default();
+        for name in &hierarchy.roots {
+            let values = match &configuration {
+                Some(plan) => plan.top_parameters(name, parameters),
+                None => parameters.to_vec(),
+            };
+            if !values.is_empty() {
+                let overrides = values
+                    .into_iter()
+                    .map(|(key, value)| ParameterOverride::new(key, Some(value)))
+                    .collect();
+                top_parameters.insert(name.clone(), overrides);
+            }
+        }
         Ok(Self {
             trees,
             packages,
             hierarchy,
             top_parameters,
+            bindings,
         })
     }
 
@@ -407,15 +473,44 @@ impl CallbackScopes {
         if pending.is_empty() || self.hierarchy.roots.contains(target_name) {
             pending.push((target_name, Vec::new(), Vec::new(), None));
         }
+        let mut prototypes = ModuleInterfaces::default();
+        for (&name, &(_, unit)) in &definitions {
+            prototypes.insert(
+                name.to_owned(),
+                ModuleInterface {
+                    parameters: unit
+                        .overridable_parameters()
+                        .map(|p| p.name.spelling.clone())
+                        .collect(),
+                    ports: Vec::new(),
+                },
+            );
+        }
+        for (alias, plan) in &self.bindings.modules {
+            if let Some(interface) = prototypes.get(&plan.original).cloned() {
+                prototypes.insert(alias.clone(), interface);
+            }
+        }
         let mut instances = Vec::new();
         let mut seen = HashSet::default();
-        while let Some((name, mut bindings, mut path, enclosing)) = pending.pop() {
+        while let Some((key, mut bindings, mut path, enclosing)) = pending.pop() {
+            let key = if path.is_empty() {
+                self.bindings
+                    .root_names
+                    .get(key)
+                    .map_or(key, String::as_str)
+            } else {
+                key
+            };
+            let name = original(&self.bindings, key);
             // Only the root gets command-line overrides. Recursive instances
             // use the arguments evaluated in their own parent scope.
-            if path.is_empty() && self.hierarchy.roots.contains(name) {
-                bindings.clone_from(&self.top_parameters);
+            if path.is_empty()
+                && let Some(values) = self.top_parameters.get(name)
+            {
+                bindings.clone_from(values);
             }
-            if !seen.insert((name, bindings.clone(), enclosing.clone())) {
+            if !seen.insert((key, bindings.clone(), enclosing.clone())) {
                 continue;
             }
             // As in frontend specialization, bound parameter-changing
@@ -429,6 +524,7 @@ impl CallbackScopes {
             let target = name == target_name;
             if target
                 && generated.is_none()
+                && !self.bindings.configured_children.contains_key(key)
                 && !current.instantiations.iter().any(|&id| {
                     definitions.contains_key(
                         self.trees[file]
@@ -449,74 +545,34 @@ impl CallbackScopes {
                 &dims.const_env,
                 &dims.type_aliases,
             )?;
-            let nested = EnclosingScope::children(&tree);
-            let outer = (!nested.is_empty())
-                .then(|| EnclosingScope::capture(dims))
-                .flatten();
-            for name in self
-                .hierarchy
-                .implicit
-                .get(&(file, current.tokens.start))
-                .into_iter()
-                .flatten()
-            {
-                if let Some(&(source, child)) = definitions.get(name.as_str()) {
-                    let enclosing = outer.clone();
-                    pending.push((
-                        self.trees[source].module_key(child),
-                        Vec::new(),
-                        path.clone(),
-                        enclosing,
-                    ));
-                }
-            }
-            for item in items.iter() {
-                let BodyItemKind::Instance(id) = tree.declarations().body_item(item.id).kind else {
+            let lookup = InterfaceLookup {
+                local: &prototypes,
+                extra: &ModuleInterfaces::default(),
+                configured: Some((&self.bindings, key)),
+            };
+            // Use ordinary instance binding, including the precedence of
+            // configuration assignments over the arguments in the source.
+            for child in instances::instances_from_items(
+                &tree,
+                &mut caller.session,
+                dims,
+                &lookup,
+                &items,
+                instances::InstanceBinding::DpiLayout,
+            )? {
+                let name = child.module_name();
+                let key = if let Some((alias, _)) = self.bindings.modules.get_key_value(name) {
+                    alias.as_str()
+                } else if let Some((&name, _)) = definitions.get_key_value(name) {
+                    name
+                } else {
                     continue;
                 };
-                let instance = tree.declarations().instantiation(id);
-                let Some(&(source, child)) = definitions.get(tree.instantiated_key(instance))
-                else {
-                    continue;
-                };
-                let interface = ModuleInterface {
-                    parameters: child
-                        .overridable_parameters()
-                        .map(|p| p.name.spelling.clone())
-                        .collect(),
-                    ports: Vec::new(),
-                };
-                let context = item.scoped(&tree);
-                let local = item.dimensions(dims);
-                let mut bindings = instances::parameter_overrides(
-                    instance.parameters.as_deref(),
-                    &context,
-                    &mut caller.session,
-                    Some(&interface),
-                    &local,
-                    false,
-                )?;
-                for param in &mut bindings {
-                    instances::resolve_override(
-                        param,
-                        &context,
-                        &mut caller.session,
-                        &local.const_env,
-                        &local,
-                    )?;
-                }
+                let mut bindings = child.parameter_overrides;
                 // Equal value arguments can still denote different instances
                 // when a type argument changes the layout.
                 bindings.sort_by(|a, b| a.name.cmp(&b.name));
-                let enclosing = outer
-                    .clone()
-                    .filter(|_| nested.contains(self.trees[source].module_key(child)));
-                pending.push((
-                    self.trees[source].module_key(child),
-                    bindings,
-                    path.clone(),
-                    enclosing,
-                ));
+                pending.push((key, bindings, path.clone(), child.enclosing));
             }
             // A recursive child can specialize the same declaration again.
             if target {
