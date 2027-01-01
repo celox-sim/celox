@@ -234,6 +234,7 @@ Some modules also contain executable examples checked by the kernel.
 | [If conversion](SirDiamond.lean) | Check the two arms, speculation, paired stores and target arguments before collapsing a diamond. The proof includes the construction and naming of the replacement instructions. |
 | [Concatenation](SirPack.lean) | Combine adjacent slices and loads, check element and machine-width bounds and preserve payload and mask. The proof includes replaying uses of each fresh temporary. |
 | [Local Mux expansion](SirLatePass.lean) | Split a selected Mux into blocks, route the chosen arm and resume at the suffix. Prove a decreasing measure for the pending sites and preserve the original SSA uses. |
+| [Boolean phi compression](SirOutcomeSSA.lean) | Encode incoming edges as one tag. Derive each predicate from a literal or a branch fact. Require a clear mask for data uses and distinguish two ports with the same target. The selector width, comparisons, and disjunction reconstruct the predicates while preserving SSA. |
 
 ### Connection to the Rust implementation
 
