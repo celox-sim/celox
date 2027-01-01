@@ -30,6 +30,34 @@ test("pushes create one release issue with the planner's version and notes", asy
   assert.match(f.calls[0][2], /created only by manually running Release Management on master/);
 });
 
+test("tracker fits GitHub's issue limit and keeps complete lines on create and update", async () => {
+  let notes = "";
+  const candidates = [{ title: "chore(master): release 0.20.0", body: { notes: () => notes } }];
+  const f = fixture([], candidates);
+  await updateReleaseIssue(f);
+  const header = f.calls.pop()[2];
+  notes = "a".repeat(65536 - header.length);
+  await updateReleaseIssue(f);
+  assert.equal(f.calls.pop()[2], header + notes);
+
+  notes += "b";
+  await updateReleaseIssue(f);
+  const preview = f.calls.pop()[2];
+  assert.ok(preview.length <= 65536);
+  assert.ok(preview.startsWith(header));
+  assert.match(preview, /preview/);
+
+  notes = "* First change\n" + "* Another change\n".repeat(5000);
+  f.github.listIssues = async () => [tracker({ labels: [{ name: "release:hold" }] })];
+  await updateReleaseIssue(f);
+  const [action, number, body] = f.calls.pop();
+  assert.equal(action, "update");
+  assert.equal(number, 12);
+  assert.ok(body.length <= 65536);
+  assert.ok(body.startsWith(header + "* First change\n"));
+  assert.match(body, /\* Another change\n\n.*preview/);
+});
+
 test("subsequent pushes edit the same held tracker and skip unchanged notes", async () => {
   const f = fixture([tracker({ labels: [{ name: "release:hold" }] })]);
   await updateReleaseIssue(f);

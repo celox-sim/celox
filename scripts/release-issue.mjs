@@ -5,6 +5,8 @@ import { pathToFileURL } from "node:url";
 export const TRACKER_TITLE = "Celox release tracker";
 export const TRACKER_MARKER = "<!-- celox-release-tracker -->";
 
+const ISSUE_BODY_LIMIT = 65536;
+
 export function selectTracker(issues) {
   const matches = issues.filter(issue => issue.title === TRACKER_TITLE && issue.body?.startsWith(TRACKER_MARKER));
   if (matches.length > 1) throw new Error("Multiple Celox release trackers are open");
@@ -27,7 +29,16 @@ export async function updateReleaseIssue({ github, manifest, pullNumber }) {
     return;
   }
   const pull = candidates[0];
-  const body = `${TRACKER_MARKER}\n\n${pull.title.toString()}\n\nThis issue tracks the next Celox release. The release PR is created only by manually running Release Management on master. Apply \`release:hold\` here to postpone PR creation. Once a PR exists, apply the hold to that PR.\n\n${pull.body.notes()}`;
+  const header = `${TRACKER_MARKER}\n\n${pull.title.toString()}\n\nThis issue tracks the next Celox release. The release PR is created only by manually running Release Management on master. Apply \`release:hold\` here to postpone PR creation. Once a PR exists, apply the hold to that PR.\n\n`;
+  const notes = pull.body.notes();
+  let body = header + notes;
+  if (body.length > ISSUE_BODY_LIMIT) {
+    // Keep the tracker controls and avoid cutting a Markdown link in half.
+    const footer = "\n\nThis is a preview. The release PR will include the full changelog.";
+    const available = ISSUE_BODY_LIMIT - header.length - footer.length;
+    const end = notes.lastIndexOf("\n", available);
+    body = header + notes.slice(0, Math.max(0, end)) + footer;
+  }
   if (!issue) await github.createIssue(TRACKER_TITLE, body);
   else if (issue.body !== body) await github.updateIssue(issue.number, body);
 }
