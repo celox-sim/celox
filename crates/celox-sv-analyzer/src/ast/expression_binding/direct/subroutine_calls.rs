@@ -1338,7 +1338,7 @@ pub(super) fn finish_subroutine_call(
                 && let Some(actual) = value.take()
             {
                 value = Some(preserve_dpi_array_type(
-                    actual, id, open.rank, tree, session, dimensions,
+                    actual, id, open, tree, session, dimensions,
                 )?);
             }
         }
@@ -1353,12 +1353,13 @@ pub(super) fn finish_subroutine_call(
 fn preserve_dpi_array_type(
     value: Expr,
     id: ExprId,
-    rank: usize,
+    open: dpi::OpenArray,
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     dimensions: &PackedDimensions,
 ) -> Converted<Expr> {
     use semantic_types::{ArrayKind, TyData};
+    let rank = open.rank;
     // A fixed record array can mix a flat member with a stored sequence.
     // The sequence may come from the second arm, whose bounds can differ.
     // Capture the elements once and apply the expression's own bounds.
@@ -1369,8 +1370,29 @@ fn preserve_dpi_array_type(
         // A computed sequence has its own zero-based bounds, even
         // when a cast in one conditional arm reads a fixed array.
         // Pass its value without queue references (7.6, 7.10.3).
-        Some(storage) if storage.is_record_sequence(&session.types) => {
-            return Ok(classes::object_call(ObjectOp::ContainerValue, vec![value]));
+        Some(storage) if rank == 1 && storage.is_dynamic_sequence() => {
+            let value = classes::object_call(ObjectOp::ContainerValue, vec![value]);
+            if !open.open_packed {
+                return Ok(value);
+            }
+            // A null handle has no element width. For a wide packed
+            // element the heap slot holds a record handle, not its bits.
+            let (width, four_state) = containers::of((*storage).clone())
+                .sequence_element_layout()
+                .ok_or_else(|| unsupported("DPI-C computed sequence element type"))?;
+            let op = ObjectOp::DpiArrayValue {
+                width: celox_design::HANDLE_WIDTH,
+                bounds: Vec::new(),
+                strings: false,
+            };
+            return Ok(classes::object_call(
+                op,
+                vec![
+                    value,
+                    Expr::Literal(width.to_string()),
+                    Expr::Literal(u8::from(four_state).to_string()),
+                ],
+            ));
         }
         Some(_) => return Ok(value),
         None => value,

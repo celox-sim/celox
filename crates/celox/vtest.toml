@@ -1196,6 +1196,9 @@ add = ["interpreter", "tiered"]
 [sv.cases."unpacked_structs::string_array_fields"]
 add = ["interpreter", "tiered"]
 
+[sv.cases."unpacked_structs::typed_dynamic_array_patterns"]
+add = ["interpreter", "tiered"]
+
 [sv.cases."unpacked_structs::cast_to_dynamic_record_array"]
 add = ["interpreter", "tiered"]
 

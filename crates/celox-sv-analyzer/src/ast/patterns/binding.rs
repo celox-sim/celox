@@ -885,6 +885,12 @@ pub(in crate::ast) fn check_output_pattern(
             Some(ty) => Shape::Owned(Arc::new(ty)),
             None => shape,
         };
+        if shape
+            .container()
+            .is_some_and(|target| target.is_dynamic_sequence())
+        {
+            return Err(unsupported("non-writable dynamic array or queue pattern"));
+        }
         let plan = bound_patterns::prepare_native(id, tree, session, dims, Some(&shape))?;
         if !matches!(plan.kind, NativeKind::List) {
             return Err(unsupported("DPI-C array output pattern must be positional"));
@@ -1007,6 +1013,49 @@ pub(in crate::ast) fn bind_native(
     bind_pattern(root, native, tree, session, dims, shape, None)
 }
 
+/// A dynamic array or queue pattern determines its own length (10.9.1).
+/// Index keys number elements from zero. A default can fill gaps but
+/// contributes no indices of its own.
+fn sequence_items(kind: NativeKind, bindings: Vec<Pair>) -> Converted<Vec<SlotValue>> {
+    let count = match &kind {
+        NativeKind::List => bindings.len(),
+        NativeKind::Repeat(0) => {
+            return Err(unsupported("zero assignment pattern repetition count"));
+        }
+        NativeKind::Repeat(times) => times
+            .checked_mul(bindings.len())
+            .ok_or_else(|| unsupported("assignment pattern repetition size"))?,
+        NativeKind::Keyed(keys) => {
+            let mut length = 0;
+            for key in keys {
+                match key {
+                    Key::Index(index) => {
+                        let next = usize::try_from(*index)
+                            .ok()
+                            .and_then(|n| n.checked_add(1))
+                            .ok_or_else(|| unsupported("invalid dynamic array pattern index"))?;
+                        length = length.max(next);
+                    }
+                    Key::Default => {}
+                    _ => return Err(unsupported("non-index key in a dynamic array pattern")),
+                }
+            }
+            length
+        }
+    };
+    if count as u128 > containers::MAX_FIXED_PROPERTY_ELEMENTS {
+        return Err(unsupported("dynamic array assignment pattern size"));
+    }
+    indexed_items(
+        kind,
+        bindings,
+        count,
+        |index| usize::try_from(index).ok(),
+        None,
+        Vec::new().into(),
+    )
+}
+
 /// Use the same keys, index ranges, contextual conversions and defaults
 /// for an array held as a sequence as for an ordinary flat variable.
 /// A sequence keeps declaration order and singleton dimensions (10.9.1).
@@ -1041,6 +1090,27 @@ pub(in crate::ast) fn bind_pattern(
         }
         unsupported(format!("assignment pattern without target shape: `{text}`"))
     })?;
+    // Use the declared or contextual element type for each item, even
+    // when passing a typed pattern straight to an open array (7.7).
+    if let Some(target) = shape.container()
+        && target.is_dynamic_sequence()
+    {
+        let plan = bound_patterns::prepare_native(root, tree, session, dims, Some(shape))?;
+        let values = sequence_items(plan.kind, plan.bindings)?
+            .into_iter()
+            .map(|item| match item {
+                SlotValue::Explicit(id) | SlotValue::Default(id) => {
+                    containers::element_value(id, tree, session, dims, target)
+                }
+                SlotValue::Fallback(_) => unreachable!("sequence keys are indices or default"),
+            })
+            .collect::<Converted<_>>()?;
+        return Ok(containers::call(
+            system_functions::ContainerOp::Literal,
+            target.layout.clone(),
+            values,
+        ));
+    }
     let mut jobs = vec![Job::Pattern(root, Shape::Borrowed(shape), storage)];
     let mut operand = dimensions::pattern_operands(tree, dims);
     let mut values = Vec::new();
