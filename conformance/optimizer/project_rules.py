@@ -53,11 +53,13 @@ import process_rules
 import round_rules
 import sccp_rules
 import segment_rules
+import sink_rules
 import split_rules
 import store_rules
 import typed_rules
 import working_rules
 import x86_bound_rules
+import x86_cfg_rules
 import x86_constant_rules
 import x86_frame_rules
 import x86_immediate_rules
@@ -386,10 +388,10 @@ def _parts(root, mir=None):
     yield read(immediate_rules, ARM, arm)
     yield read(x86_range_rules, X86, x86)
     yield read(x86_index_rules, X86, x86)
-
+    yield read(sink_rules, X86, x86)
 
     yield operand_rules.emit(x86.with_name("mir.rs"), None if mir is None else mir[X86])
-
+    yield read(x86_cfg_rules, X86, x86, x86.with_name("mir.rs"))
     yield read(x86_store_rules, X86, x86, x86.with_suffix("") / "immediates.rs")
     yield read(x86_immediate_rules, X86, x86.with_suffix("") / "immediates.rs")
     yield read(dce_rules, None, arm, x86.with_suffix("") / "algebraic.rs", sir)
