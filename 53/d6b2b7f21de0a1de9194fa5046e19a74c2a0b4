@@ -1,1 +1,6 @@
-Address review 5116567275. Substitute the actual index of a clocking event or iff, including a selected reference that changes between samples.
+Revision history for #7905:
+
+rev 2 (content) 2027-01-01 12:54 UTC — Address review 5116567275. Substitute the actual index of a clocking event or iff, including a selected reference that changes between samples.
+rev 1 (initial) 2027-01-01 12:54 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7905,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"613b94044ccb5b2acf96a0d18d372564aadb6038","timestamp_iso":"2027-01-01T12:54:11Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"613b94044ccb5b2acf96a0d18d372564aadb6038","new_sha":"53d6b2b7f21de0a1de9194fa5046e19a74c2a0b4","timestamp_iso":"2027-01-01T12:54:11Z","reason":"Address review 5116567275. Substitute the actual index of a clocking event or iff, including a selected reference that changes between samples.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/613b94044ccb5b2acf96a0d18d372564aadb6038...53d6b2b7f21de0a1de9194fa5046e19a74c2a0b4"}]} -->
