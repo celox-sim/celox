@@ -98,8 +98,10 @@ and attach the prepared model with `dpi_sources`.
 
 For a SystemVerilog design, `celox run --top Top -GN=3` uses the instances
 under `Top` with `N` set to 3 when generating the C header. Repeat `--top`
-to select several modules. Parameter overrides require a single top.
-Instances that use the same C function must agree on its signature.
+to select several modules. With `--top Run:config`, the header uses the
+configuration's design roots and top parameter values. A command-line
+override (`-G`) takes precedence and requires a single top. Instances
+that use the same C function must agree on its signature.
 
 In Rust, pass the same tops and parameter literals to
 `DpiSources::prepare_with_options` and to the simulation builder.
