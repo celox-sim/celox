@@ -140,6 +140,7 @@ pub struct NativeProgramImage {
     pub(super) pgo_counter_bytes: usize,
     /// In-memory decoded PGO blueprints retained directly for fresh compilations
     /// (avoiding a redundant deserialize pass).
+    #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
     #[serde(skip)]
     pub(super) pgo_in_memory: Option<Arc<super::super::online_pgo::PgoProgram>>,
     /// In-process metadata for speculative two-state RTL dispatch patching.
@@ -186,6 +187,7 @@ pub(super) struct PostcardNativeProgramImage {
     pub(super) lanes: Option<super::super::lanes::NativeLaneImage>,
     pub(super) pgo_archive: Option<Vec<u8>>,
     pub(super) pgo_counter_bytes: usize,
+    #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
     #[serde(skip)]
     pub(super) pgo_in_memory: Option<Arc<super::super::online_pgo::PgoProgram>>,
     #[serde(skip)]
