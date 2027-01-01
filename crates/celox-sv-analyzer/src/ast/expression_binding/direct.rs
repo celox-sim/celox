@@ -1755,6 +1755,7 @@ pub(in crate::ast) fn cast_shape(
     Ok(ty
         .filter(|ty| {
             !ty.members.is_empty()
+                || ty.unpacked_struct().is_some()
                 || !ty.unpacked_ranges().is_empty()
                 || ty.binding.get(&session.types).is_some_and(|id| {
                     matches!(
@@ -1762,9 +1763,9 @@ pub(in crate::ast) fn cast_shape(
                         semantic_types::TyData::VirtualInterface { .. }
                     )
                 })
-                || ty
-                    .container()
-                    .is_some_and(|container| container.element.is_chandle())
+                || ty.container().is_some_and(|container| {
+                    container.element.is_chandle() || container.is_record_sequence(&session.types)
+                })
         })
         .map(|ty| procedural::dimensions_from_type(&ty)))
 }
