@@ -20,7 +20,9 @@ import forwarding_rules
 import gvn_rules
 import logic_rules
 import memory_rules
+import motion_rules
 import partial_rules
+import path_rules
 import plane_rules
 import predicate_rules
 import round_rules
@@ -334,6 +336,10 @@ def _parts(root, mir=None):
     yield read(case_rules, SIR, sir)
 
 
+    yield read(motion_rules, SIR, passes / "control_flow/pass_branchify_mux/controlled_joins.rs",
+               crates / "celox-sir/src/lib.rs")
+    yield read(path_rules, SIR, passes / "control_flow/pass_branchify_mux/path_facts.rs",
+               passes / "control_flow/pass_branchify_mux/controlled_joins.rs")
     yield read(bypass_rules, SIR, passes / "control_flow/pass_branchify_mux/cleanup.rs")
 
 

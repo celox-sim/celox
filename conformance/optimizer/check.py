@@ -18,6 +18,8 @@ import forwarding_rules
 import segment_rules
 import partial_rules
 import working_rules
+import path_rules
+import motion_rules
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -55,16 +57,19 @@ MODULES = {
         "neutral_id", "unshift_id", "keep_and", "known_self", "self_cmp", "controls_iff", "zero_product",
         "commutative_table", "order_independent", "gvn_binary", "gvn_mux", "skip_mask_analysis", "wide_load",
         "two_state_load", "two_state_call", "two_state_division", "plane_seed", "divisor_seed", "plane_need",
-        "initial_unknown", "equal_edge", "wildcard_right", "case_present", "bypass_entry", "bypass_incoming",
-        "bypass_take", "bypass_outside", "bypass_cycle", "bypass_type", "armKeep_eq", "x86Candidate_eq",
-        "x86Keep_eq", "phi_policy", "mark_policy", "sirKeep_eq", "seedParams_eq", "dropBlock_eq",
-        "publication_guard", "covers_nil", "covers_step", "commit_part", "exclusive_step", "piece_read",
-        "piece_eq", "piece_contains", "piece_left", "piece_right", "piece_whole", "piece_order",
-        "forward_planes", "previous_store", "covers_load", "or_alias", "copy_ident", "copy_mux",
-        "stop_alias", "interp_and", "reduce_logic", "arm_and_mask", "x86_and_mask", "working_key",
-        "working_overlap", "working_covers", "working_keep", "next_id", "retry_id", "concat_source",
-        "alias_eq", "seal_eq", "coalescible_eq", "barrier_eq", "access_overlaps", "store_reads",
-        "store_keep", "can_redirect", "copy_removed", "segment_write", "segment_read", "segment_clip",
+        "initial_unknown", "equal_edge", "wildcard_right", "case_present", "join_use", "join_foreign",
+        "join_late", "join_kind", "join_load_barrier", "path_id", "path_conflict", "path_kind", "path_seed",
+        "path_entry", "path_survives", "path_record", "path_predicate", "path_read", "path_query",
+        "path_diff", "path_arg", "bypass_entry", "bypass_incoming", "bypass_take", "bypass_outside",
+        "bypass_cycle", "bypass_type", "armKeep_eq", "x86Candidate_eq", "x86Keep_eq", "phi_policy",
+        "mark_policy", "sirKeep_eq", "seedParams_eq", "dropBlock_eq", "publication_guard", "covers_nil",
+        "covers_step", "commit_part", "exclusive_step", "piece_read", "piece_eq", "piece_contains",
+        "piece_left", "piece_right", "piece_whole", "piece_order", "forward_planes", "previous_store",
+        "covers_load", "or_alias", "copy_ident", "copy_mux", "stop_alias", "interp_and", "reduce_logic",
+        "arm_and_mask", "x86_and_mask", "working_key", "working_overlap", "working_covers", "working_keep",
+        "next_id", "retry_id", "concat_source", "alias_eq", "seal_eq", "coalescible_eq", "barrier_eq",
+        "access_overlaps", "store_reads", "store_keep", "can_redirect", "copy_removed", "segment_write",
+        "segment_read", "segment_clip",
     ],
     "SirEquivalence": [
         "projected_parity", "valid_optimize", "bypass_empty_jump", "optimizer_correct", "divergence",
@@ -289,6 +294,32 @@ MODULES = {
         "typed", "explicit", "smaller", "loop_spec", "preserves", "sound", "all_inputs", "valid",
         "choose_one", "cross_type", "copied",
     ],
+    "SirJoinPredicate": [
+        "trim_clear", "clear", "shift_clear", "logical_clear", "comparison_clear", "div_clear",
+        "concat_clear", "clear_numeric", "clear_binary", "other_need", "conditions", "allowed", "fast_empty",
+        "allMarked", "maskFacts", "entry_unmarked", "wide_refuses", "clear", "feeds", "encoding", "sccp",
+        "indexed", "const_sound", "gvn_sound", "constants_all_inputs", "gvn_all_inputs", "parts",
+        "known_after", "known_before", "snapshot", "evaluated", "copied", "canonical_value", "inverted",
+        "polarity", "resolved", "exact_compare", "comparison",
+    ],
+    "SirJoinFlow": [
+        "unique", "keep", "operand_value", "rhs_value", "predicate_value", "different", "deduced",
+        "inserted", "recorded", "located", "packed", "extend", "member", "compatible", "answer", "found",
+        "queried", "route_list", "incoming_mem", "incoming_source", "chosen", "subset", "arrive", "along",
+        "meet_allows", "intersect_allows", "includes", "updated", "put_sound", "safe", "monotone_insert",
+        "add", "monotone_record", "pruned", "monotone_edge",
+    ],
+    "SirJoinSolve": [
+        "offered", "inc", "put", "has_edge", "put", "grid", "inside", "progress", "stable", "arc_edge",
+        "untouched", "pop", "skip", "done", "fixed", "width", "widths", "declared", "member", "names",
+        "equal", "transferred", "zipped", "append_args", "inst_value", "keep", "consume", "tail", "aligned",
+    ],
+    "SirJoin": [
+        "source", "accepted", "usable_at", "entry", "route", "ready_value", "votes", "accurate", "enters",
+        "no_args", "paths", "taken", "reduced", "cfg", "perm", "sites_perm", "prior_new", "end_ready",
+        "available_end", "preserves", "begin_at", "finish_sound", "sound", "preserves", "sound",
+        "all_inputs", "replayed", "solved", "masked_load", "legal", "inverted_batch",
+    ],
     "SvLowerNBA": [
         "source_to_pipeline", "source_to_optimizer", "normalize_sound", "view_memory", "source_to_optimized",
         "shared_z_observable", "capture_sound", "publish_sound", "slot_sound", "valid_program",
@@ -309,6 +340,9 @@ GVN = "celox-sir-opt/src/optimizer/passes/dataflow/pass_gvn.rs"
 MASK_ANALYSIS = "celox-sir-opt/src/optimizer/passes/analysis/sir_analysis.rs"
 BYPASS = "celox-sir-opt/src/optimizer/passes/control_flow/pass_branchify_mux/cleanup.rs"
 INLINE = "inline_param_only_jump_blocks"
+PATH_FACTS = "celox-sir-opt/src/optimizer/passes/control_flow/pass_branchify_mux/path_facts.rs"
+JOINS = "celox-sir-opt/src/optimizer/passes/control_flow/pass_branchify_mux/controlled_joins.rs"
+POLARITY = r"BitXor(?=\(copy _\d+, copy _\d+\);\s*_\d+ = "
 MUTATIONS = [
     (
         "seedParams_eq",
@@ -318,6 +352,81 @@ MUTATIONS = [
         "remove_dead_definitions",
         "<celox_sir::BlockId as PartialEq>::eq",
         "<celox_sir::BlockId as PartialEq>::ne",
+    ),
+    (
+        "join_use", JOINS, "get(&value).copied().unwrap_or(0) != 1", "get(&value).copied().unwrap_or(0) != 2",
+        motion_rules.COLLECT, "const 1_usize", "const 2_usize",
+    ),
+    (
+        "join_foreign", JOINS, "definition_block != block_id", "definition_block == block_id",
+        motion_rules.COLLECT, "PartialEq>::ne", "PartialEq>::eq",
+    ),
+    (
+        "join_late", JOINS, "index >= user_index", "index > user_index",
+        motion_rules.COLLECT, r"Ge\(copy ", "Gt(copy ",
+    ),
+    (
+        "join_kind", JOINS, "| SIRInstruction::Slice(..)", "| SIRInstruction::Mux(..)",
+        motion_rules.COLLECT, r", 7: bb", ", 8: bb",
+    ),
+    (
+        "join_load_barrier", JOINS, "index >= first_effect", "index > first_effect",
+        motion_rules.AVAILABLE, r"Ge\(copy ", "Gt(copy ",
+    ),
+    (
+        "path_kind", PATH_FACTS, "PredicateKind::Equal\n                    }",
+        "PredicateKind::NotEqual\n                    }", path_rules.PREDICATE,
+        "PredicateKind::Equal;", "PredicateKind::NotEqual;",
+    ),
+    (
+        "path_id", PATH_FACTS, "if added_key == key", "if added_key != key",
+        "lookup_edge_fact", r"Eq\(copy ", "Ne(copy ",
+    ),
+    (
+        "path_conflict", PATH_FACTS, "known != value", "known == value",
+        "edge_has_contradiction::{closure#0}::{closure#0}", r"Ne\(copy ", "Eq(copy ",
+    ),
+    (
+        "path_seed", PATH_FACTS, "(RegisterId, bool) {\n    let mut inverted = false;",
+        "(RegisterId, bool) {\n    let mut inverted = true;",
+        path_rules.ALIAS, "= const false;", "= const true;",
+    ),
+    (
+        "path_entry", PATH_FACTS, "target_id == eu.entry_block_id", "target_id != eu.entry_block_id",
+        "indexed_incoming_edges", r"(\.\d+: celox_sir::BlockId\);\s*_\d+ = <celox_sir::BlockId as PartialEq>::)eq",
+        r"\1ne",
+    ),
+    (
+        "path_survives", PATH_FACTS, "definitions.get(r) != Some", "definitions.get(r) == Some",
+        path_rules.stable_name, r"PartialEq>::ne", "PartialEq>::eq",
+    ),
+    (
+        "path_record", PATH_FACTS, "truth ^ reg_inverted", "truth & reg_inverted",
+        path_rules.TRANSFER, POLARITY + r"\(copy )", "BitAnd",
+    ),
+    (
+        "path_predicate", PATH_FACTS, "truth ^ pred_inverted", "truth | pred_inverted",
+        path_rules.TRANSFER, POLARITY + "const 1_usize)", "BitOr",
+    ),
+    (
+        "path_read", PATH_FACTS, "value ^ inverted", "value & inverted",
+        path_rules.QUERY, r"(as Some\)\.0: bool\);\s*_\d+ = )BitXor", r"\1BitAnd",
+    ),
+    (
+        "path_query", PATH_FACTS, "value ^ predicate_inverted", "value | predicate_inverted",
+        path_rules.QUERY, r"(as Continue\)\.0: bool\);\s*_\d+ = )BitXor", r"\1BitOr",
+    ),
+    (
+        "path_diff", PATH_FACTS, "left_payload != right_payload", "left_payload == right_payload",
+        "different_constants", "PartialEq>::ne", "PartialEq>::eq",
+    ),
+    (
+        "path_arg", JOINS, "if edge.select_true {\n                    plan.true_val\n"
+        "                } else {\n                    plan.false_val",
+        "if edge.select_true {\n                    plan.false_val\n"
+        "                } else {\n                    plan.true_val",
+        path_rules.APPLY, r"\.3(: celox_sir::RegisterId\);[^{}]*\}\s*bb\d+: \{\s*_\d+ = copy \(_\d+\.)4",
+        r".4\g<1>3",
     ),
     (
         "bypass_entry", BYPASS, "block_id != eu.entry_block_id", "block_id == eu.entry_block_id",
