@@ -823,7 +823,7 @@ fn module_scope_construction_requires_simulation() {
 /// declares a variable of the type builds.
 #[test]
 fn unsupported_package_covergroup_reports_where_used() {
-    let package = "package p;\n    typedef enum logic [1:0] { A, B = 2'b1x } e_t;\n    e_t a;\n    \
+    let package = "package p;\n    typedef enum logic [128:0] { A, B } e_t;\n    e_t a;\n    \
          covergroup pcg(int x); coverpoint x; coverpoint a; endgroup\nendpackage\n";
     let build = |body: &str| {
         let source = format!("`timescale 1ns/1ns\n{package}module Top;\n{body}\nendmodule\n");
@@ -1500,6 +1500,42 @@ endmodule
             bins(&report, "Top.cg", 0, "color"),
             hits(&[("auto[RED]", 0), ("auto[GREEN]", 1), ("auto[BLUE]", 1)])
         );
+    }
+
+    /// X and Z members have no automatic bin to cover (19.5.3, 19.11.1).
+    /// Their value bits alone would alias ONES or ZERO.
+    fn automatic_bins_with_four_state_enumerators(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+package p;
+    typedef enum logic [1:0] { ZERO = 0, HIGH_Z = 2'bzz, ONE = 1,
+                               UNKNOWN = 2'bxx, ONES = 3 } state_t;
+    covergroup cg with function sample(state_t s);
+        state: coverpoint s;
+        explicit_bins: coverpoint s { bins one = {ONE}; }
+    endgroup
+endpackage
+module Top(output int covered, total);
+    p::cg c = new;
+    initial begin
+        c.sample(p::UNKNOWN);
+        c.sample(p::HIGH_Z);
+        c.sample(p::ONE);
+        void'(c.state.get_inst_coverage(covered, total));
+    end
+endmodule
+"#;
+        }
+        @build simulation(source).four_state(true);
+        sim.run_until(1).unwrap();
+        let report = sim.coverage();
+        assert_eq!(
+            bins(&report, "p::cg", 0, "state"),
+            hits(&[("auto[ZERO]", 0), ("auto[ONE]", 1), ("auto[ONES]", 0)])
+        );
+        assert_eq!(bins(&report, "p::cg", 0, "explicit_bins"), hits(&[("one", 1)]));
+        assert_eq!(sim.get(sim.signal("covered")), BigUint::from(1u8));
+        assert_eq!(sim.get(sim.signal("total")), BigUint::from(3u8));
     }
 
     /// 19.5: the guard of a coverpoint is evaluated before its expression,
