@@ -165,9 +165,16 @@ pub(in crate::ast) fn construct(
     native: &Declarations,
     dimensions: &PackedDimensions,
     class_name: &str,
+    parent: Option<&Expr>,
 ) -> Converted<Expr> {
     construction(
-        tree, session, arguments, native, dimensions, class_name, false,
+        tree,
+        session,
+        arguments,
+        native,
+        dimensions,
+        class_name,
+        Creation::Procedural(parent),
     )
 }
 
@@ -183,12 +190,21 @@ pub(in crate::ast) fn construct_at_site(
     class_name: &str,
 ) -> Converted<Expr> {
     construction(
-        tree, session, arguments, native, dimensions, class_name, true,
+        tree,
+        session,
+        arguments,
+        native,
+        dimensions,
+        class_name,
+        Creation::Declaration,
     )
 }
 
-/// [`construct`], at a declaration that samples the instance at the
-/// clocking event of its type if `site`.
+enum Creation<'a> {
+    Declaration,
+    Procedural(Option<&'a Expr>),
+}
+
 fn construction(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
@@ -196,8 +212,9 @@ fn construction(
     native: &Declarations,
     dimensions: &PackedDimensions,
     class_name: &str,
-    site: bool,
+    creation: Creation<'_>,
 ) -> Converted<Expr> {
+    let site = matches!(creation, Creation::Declaration);
     let model = model(
         tree,
         session,
@@ -245,8 +262,14 @@ fn construction(
             )));
         }
     }
+    // Both construction and the clocked sampler need the same
+    // receiver, including when the constructor writes another instance.
+    let owner = || match creation {
+        Creation::Procedural(Some(parent)) => parent.clone(),
+        _ => expression_binding::object_this(),
+    };
     if leading == 1 {
-        args.insert(0, Some(expression_binding::object_this()));
+        args.insert(0, Some(owner()));
     }
     let construction = Expr::Call {
         callee: Callee::Subroutine(name),
@@ -267,7 +290,7 @@ fn construction(
     }
     let mut args = vec![Some(construction)];
     if leading == 1 {
-        args.insert(0, Some(expression_binding::object_this()));
+        args.insert(0, Some(owner()));
     }
     Ok(Expr::Call {
         callee: Callee::Subroutine(model.spawn_subroutine()),
