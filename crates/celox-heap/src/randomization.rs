@@ -793,6 +793,18 @@ fn truth(value: Term) -> Term {
     let Sort::Bv(width) = value.0.sort else {
         unreachable!()
     };
+    // Comparisons and logical operators produce a one-bit SV value via
+    // boolean(). Reuse its predicate in guards and conjunctions. Wrapping
+    // each nested condition in a second test for zero can exhaust the
+    // solver's term budget on arrays of weighted choices.
+    if width == 1
+        && value.0.op == "ite"
+        && let [condition, yes, no] = value.0.args.as_slice()
+        && yes.0.op == "(_ bv1 1)"
+        && no.0.op == "(_ bv0 1)"
+    {
+        return condition.clone();
+    }
     if value.0.args.is_empty()
         && let Some(rest) = value.0.op.strip_prefix("(_ bv")
         && let Some((digits, _)) = rest.split_once(' ')
@@ -7067,6 +7079,20 @@ impl Heap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nested_constraint_guards_keep_the_original_predicate() {
+        let condition = eq(var("a".into(), Sort::Bv(8)), bv(8, 7));
+        let mut guard = condition.clone();
+        for _ in 0..64 {
+            guard = truth(boolean(guard));
+        }
+        assert_eq!(guard, condition);
+        let reversed = ite(condition.clone(), bv(1, 0), bv(1, 1));
+        assert_eq!(truth(reversed.clone()), not(eq(reversed, bv(1, 0))));
+        let wide = ite(condition, bv(8, 3), bv(8, 1));
+        assert_eq!(truth(wide.clone()), not(eq(wide, bv(8, 0))));
+    }
 
     fn program() -> Program {
         Program {
