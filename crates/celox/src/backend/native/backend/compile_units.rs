@@ -703,6 +703,9 @@ pub(in crate::backend::native) fn compile_unit_refs_with_entry(
             }
         })?
     };
+    // Cross-codegen emits x86 code but cannot collect online PGO on this host.
+    #[cfg(all(feature = "x86_64-codegen", not(target_arch = "x86_64")))]
+    debug_assert!(pgo_blueprint.is_none());
     #[cfg(any(
         feature = "arm64-codegen",
         all(target_arch = "aarch64", not(feature = "x86_64-codegen"))
