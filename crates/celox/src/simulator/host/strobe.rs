@@ -1,4 +1,4 @@
-//! Delayed evaluation of strobe output, with no runnable HDL continuation.
+//! Postponed output and covergroup sampling, with no runnable HDL continuation.
 use super::*;
 use celox_design::{HostRequestKind, HostRequestSite, ProcessStatus};
 use celox_runtime::Halt;
@@ -6,24 +6,44 @@ use celox_runtime::Halt;
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct StrobeCall {
     pub(super) site: usize,
-    pub(super) descriptor: Option<u32>,
+    argument: Argument,
+}
+
+/// The one value captured at the triggering event. Only file arguments
+/// participate in descriptor masking and cancellation on close.
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+enum Argument {
+    None,
+    File(u32),
+    Receiver(u32),
+}
+
+fn coalesces<T>(site: &HostRequestSite<T>) -> bool {
+    site.operation == 16 && site.strings.get(1).is_some_and(|tag| tag == "coalesce")
 }
 
 impl StrobeCall {
+    pub(super) fn matches_monitor(&self, file: bool) -> bool {
+        matches!(
+            (self.argument, file),
+            (Argument::None, false) | (Argument::File(_), true)
+        )
+    }
+
     pub(super) fn cancel_file(&mut self, descriptor: u32) -> bool {
-        let Some(fd) = self.descriptor else {
+        let Argument::File(fd) = self.argument else {
             return true;
         };
         if descriptor & 0x8000_0000 != 0 {
             if fd == descriptor || descriptor == 0x8000_0001 && fd & 0x8000_0000 == 0 {
-                self.descriptor = Some(if fd == descriptor { 0 } else { fd & !1 });
+                self.argument = Argument::File(if fd == descriptor { 0 } else { fd & !1 });
             }
         } else if fd & 0x8000_0000 == 0 {
-            self.descriptor = Some(fd & !descriptor);
+            self.argument = Argument::File(fd & !descriptor);
         } else if fd == 0x8000_0001 && descriptor & 1 != 0 {
-            self.descriptor = Some(0);
+            self.argument = Argument::File(0);
         }
-        self.descriptor != Some(0)
+        self.argument != Argument::File(0)
     }
 }
 
@@ -32,11 +52,14 @@ impl<B: SimBackend> Simulator<B> {
         &self,
         site: &HostRequestSite<SignalSlot>,
     ) -> Result<StrobeCall, Halt> {
-        let descriptor = if (site.operation == 18 || site.operation == 16 && !site.args.is_empty())
+        let argument = if (site.operation == 18 || site.operation == 16 && !site.args.is_empty())
             && let Some(arg) = site.args.first()
         {
             let (value, mask) = self.backend.get_four_state(arg.id);
             if mask != BigUint::default() {
+                if coalesces(site) {
+                    return Err(RuntimeErrorCode::InternalError.into());
+                }
                 return Err(RuntimeErrorCode::Runtime {
                     message: format!(
                         "{} descriptor contains X or Z",
@@ -50,9 +73,14 @@ impl<B: SimBackend> Simulator<B> {
                 }
                 .into());
             }
-            Some(value.to_u32_digits().first().copied().unwrap_or(0))
+            let word = value.to_u32_digits().first().copied().unwrap_or(0);
+            if coalesces(site) {
+                Argument::Receiver(word)
+            } else {
+                Argument::File(word)
+            }
         } else {
-            None
+            Argument::None
         };
         let index = self
             .program
@@ -68,7 +96,7 @@ impl<B: SimBackend> Simulator<B> {
             .ok_or(RuntimeErrorCode::InternalError)?;
         Ok(StrobeCall {
             site: index,
-            descriptor,
+            argument,
         })
     }
 
@@ -78,12 +106,11 @@ impl<B: SimBackend> Simulator<B> {
         // Covergroup `type_option.strobe = 1` samples at most once per time slot
         // in the Postponed region (IEEE 1800-2023 19.3, Table 19-3), whereas
         // ordinary `$strobe` / `$fstrobe` calls execute once per invocation.
-        let coalesce = site.strings.get(1).map(String::as_str) == Some("coalesce");
-        if coalesce
+        if coalesces(site)
             && pending
                 .strobes
                 .iter()
-                .any(|queued| queued.site == call.site && queued.descriptor == call.descriptor)
+                .any(|queued| queued.site == call.site && queued.argument == call.argument)
         {
             return Ok(());
         }
@@ -100,7 +127,13 @@ impl<B: SimBackend> Simulator<B> {
                 .is_some_and(|site| {
                     site.kind == HostRequestKind::FileIo
                         && site.operation == 16
-                        && site.args.is_empty() == call.descriptor.is_none()
+                        && match call.argument {
+                            Argument::None => site.args.is_empty(),
+                            Argument::Receiver(handle) => {
+                                handle != 0 && coalesces(site) && site.args.len() == 1
+                            }
+                            Argument::File(_) => !coalesces(site) && site.args.len() == 1,
+                        }
                 })
         })
     }
@@ -154,14 +187,16 @@ impl<B: SimBackend> Simulator<B> {
             .iter()
             .map(|signal| (*signal, self.backend.get_four_state(*signal)))
             .collect();
-        let fd = call
-            .descriptor
-            .and_then(|_| site.args.first())
-            .map(|arg| self.backend.resolve_signal(&arg.id));
-        let saved_fd = fd.map(|signal| (signal, self.backend.get_four_state(signal)));
-        if let (Some(signal), Some(value)) = (fd, call.descriptor) {
-            self.backend.set(signal, value);
-        }
+        let saved_arg = match call.argument {
+            Argument::None => None,
+            Argument::Receiver(value) | Argument::File(value) => {
+                let arg = site.args.first().ok_or(RuntimeErrorCode::InternalError)?;
+                let signal = self.backend.resolve_signal(&arg.id);
+                let previous = self.backend.get_four_state(signal);
+                self.backend.set(signal, value);
+                Some((signal, previous))
+            }
+        };
         let resume: u32 = site.strings[0]
             .parse()
             .map_err(|_| RuntimeErrorCode::InternalError)?;
@@ -210,7 +245,7 @@ impl<B: SimBackend> Simulator<B> {
                 }
             }
         })();
-        for (signal, (value, mask)) in saved.into_iter().chain(saved_fd) {
+        for (signal, (value, mask)) in saved.into_iter().chain(saved_arg) {
             self.backend.set_four_state(signal, value, mask);
         }
         self.dirty = dirty;
@@ -221,6 +256,19 @@ impl<B: SimBackend> Simulator<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_a_file_does_not_cancel_a_covergroup_receiver() {
+        let mut call = StrobeCall {
+            site: 0,
+            argument: Argument::Receiver(2),
+        };
+        assert!(call.cancel_file(2));
+        assert!(call.cancel_file(0x8000_0001));
+        assert!(matches!(call.argument, Argument::Receiver(2)));
+        assert!(!call.matches_monitor(true));
+        assert!(!call.matches_monitor(false));
+    }
 
     #[test]
     fn pending_strobe_checkpoint_restores_output_and_preserves_control_slots() {
@@ -278,8 +326,8 @@ mod tests {
             values
         );
         for bad in [
-            serde_json::json!({"site":usize::MAX,"descriptor":null}),
-            serde_json::json!({"site":core.program.runtime_schema.host_request_sites.iter().position(|site| site.kind==HostRequestKind::FileIo && site.operation==16).unwrap(),"descriptor":1}),
+            serde_json::json!({"site":usize::MAX,"argument":"None"}),
+            serde_json::json!({"site":core.program.runtime_schema.host_request_sites.iter().position(|site| site.kind==HostRequestKind::FileIo && site.operation==16).unwrap(),"argument":{"File":1}}),
         ] {
             let decoded: StrobeCall = serde_json::from_value(bad).unwrap();
             assert!(!core.valid_strobe_calls(&[decoded]));

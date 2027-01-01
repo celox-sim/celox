@@ -241,22 +241,7 @@ impl Ff<'_, '_> {
                 Ok(true)
             }
             sv::ir::Stmt::Postponed(body) => {
-                if self.kernel.is_none() || !self.call_stack.active_calls.is_empty() {
-                    return Err(unsupported(
-                        "postponed covergroup sampling requires a scheduled process",
-                    ));
-                }
-                let (continuation, resume) = self
-                    .with_kernel(ProcessKernelBuilder::begin_event_probe)
-                    .map_err(kernel_error)?;
-                self.exec_block(body)?;
-                self.with_kernel(|kernel| kernel.end_event_probe(continuation));
-                self.file_io_request(
-                    16,
-                    Vec::new(),
-                    Vec::new(),
-                    vec![resume.to_string(), "coalesce".to_string()],
-                )?;
+                self.postpone_sample(body)?;
                 Ok(true)
             }
             sv::ir::Stmt::WaitFork | sv::ir::Stmt::DisableFork
