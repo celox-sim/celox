@@ -1696,8 +1696,14 @@ impl Renamer<'_> {
     }
 
     pub fn subroutine(&self, subroutine: Subroutine) -> Subroutine {
+        // A hierarchical caller resolves the signature in the host.
+        // Bounds that name an interface parameter must still refer to
+        // that instance, even if the host declares the same name.
+        let signature =
+            |ty: crate::ir::Type| ty.map_range_expressions(|expr| self.const_expr(expr));
         Subroutine {
             name: self.name(&subroutine.name),
+            return_type: subroutine.return_type.map(signature),
             automatic_locals: subroutine
                 .automatic_locals
                 .into_iter()
@@ -1713,6 +1719,7 @@ impl Renamer<'_> {
                 .into_iter()
                 .map(|param| crate::procedural::SubroutineParamBase {
                     name: self.name(&param.name),
+                    r#type: signature(param.r#type),
                     default: param.default.map(|default| self.expr(default)),
                     leaves: param.leaves.iter().map(|leaf| self.name(leaf)).collect(),
                     ..param

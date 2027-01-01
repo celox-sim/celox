@@ -2581,6 +2581,34 @@ int query(int n) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_program_uses_the_width_of_the_interface_import() {
+        let sv = r#"interface Bus #(parameter int W=5);
+    import "DPI-C" context function int inspect(input bit [W-1:0] word);
+    program automatic Check;
+        initial begin
+            bit [W-1:0] data;
+            data = '0;
+            data[W-1] = 1;
+            data[7:0] = 8'h5a;
+            if (inspect(data) != 1) $fatal(1, "program argument width");
+            $display("PASS");
+        end
+    endprogram
+endinterface
+module top;
+    Bus #(.W(41)) bus();
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int inspect(const svBitVecVal *word) {
+    svScope caller = svGetScope();
+    return caller && caller == svGetScopeFromName("top.bus")
+        && word[0] == 0x5a && (word[1] & 0x1ff) == 0x100;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_explicit_nested_program_has_no_implicit_sibling() {
         let sv = r#"module top;
     program service;

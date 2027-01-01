@@ -258,6 +258,31 @@
   (run_to_finish)
   (assert_eq observed 28))
 
+; A program uses the bounds of its own interface instance (23.8, 24.3, 25.3).
+(case program_calls_use_the_interface_parameter_bounds
+  (source "interface_call_bounds.sv" #"
+    interface Bus #(parameter int W=5);
+        logic [W-1:0] sampled;
+        function automatic logic [W-1:0] echo(input logic [W-1:0] value);
+            return value;
+        endfunction
+        program automatic Sample;
+            initial begin
+                sampled = echo({1'b1, {(W-1){1'b0}}});
+                #2;
+            end
+        endprogram
+    endinterface
+    module Top(output wire [7:0] observed);
+        Bus #(.W(9)) small_bus();
+        Bus #(.W(41)) big_bus();
+        assign observed = {small_bus.sampled[8:5], big_bus.sampled[40:37]};
+    endmodule
+  "#)
+  (top Top)
+  (run_until 1)
+  (assert_eq observed 136))
+
 ; A program shall not contain `always` procedures or instances (24.3).
 (case programs_reject_always_procedures
   (source "program_always.sv" #"
