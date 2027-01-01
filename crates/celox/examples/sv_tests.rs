@@ -6608,6 +6608,31 @@ int examine(const svBitVecVal *data) { return data[0]; }"#;
 
     #[cfg(unix)]
     #[test]
+    fn dpi_logic_vectors_distinguish_automatic_defaults_from_high_impedance() {
+        let sv = r#"module top;
+    typedef struct { int n; logic [63:0] data; } row_t;
+    import "DPI-C" function int examine(input logic [63:0] data);
+    function automatic row_t make(input bit drive_z);
+        make.n = 1;
+        if (drive_z) make.data = 'z;
+    endfunction
+    initial begin
+        if (examine(make(1).data) != 1) $fatal(1, "explicit Z");
+        if (examine(make(0).data) != 2) $fatal(1, "implicit X");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int examine(const svLogicVecVal *data) {
+    if (data[0].bval != ~0u || data[1].bval != ~0u) return 0;
+    if (data[0].aval == 0 && data[1].aval == 0) return 1;
+    return data[0].aval == ~0u && data[1].aval == ~0u ? 2 : 0;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_copy_in_extends_the_actual_before_converting_to_the_formal() {
         let sv = r#"module top;
     import "DPI-C" pure function int scalar(input int a, input int unsigned b);

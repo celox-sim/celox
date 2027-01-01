@@ -9315,6 +9315,14 @@
       "classification": "xezim_bug",
       "bug": "sv_function_result_members",
       "note": "The five calls each produce one value. A signed byte containing -7 extends to -7, the upper nibble of 8'hbd is 11, and the selected sign bit is 1. The constant nibble in fields().data[11:8] gives width 3, also folded by Slang 12. Reading 8'ha5 from position 10 in [10:17] gives 10 and an invalid bit of the two-state vector gives zero. Both wrapped and standalone xezim 0.11.7 print five calls, 249, 0, 1, width 2 and an invalid bit of 1. The ascending nibble is 0 under the wrapper and X standalone."
+    },
+    {
+      "suite": "sv",
+      "name": "procedural::automatic_variable_defaults_four_state",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "veryl-X4",
+      "note": "The second call of sample leaves its automatic output value unassigned. Its initial X must be copied to a at task exit, just as the local tmp supplies X for b (IEEE 1800-2023 6.8 Table 6-7, 6.21, 13.3). Icarus 13.0 and Celox read X from both outputs. In standalone and wrapped runs xezim 0.11.7 keeps 8'ha5 in a and returns X for b. The same task with no earlier call preserves the caller's 8'h78 in a."
     }
   ]
 }
