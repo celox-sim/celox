@@ -358,6 +358,8 @@ scheduling and the Rust frontend are outside this theorem.
 | [x86 addressing and stores](MirDirectStore.lean) | Track indexed addressing, direct stores, truncation and sign-extension of immediate fields. Check all uses before removing a definition. Prove the [frame register](MirConstantStore.lean) and wrapping address are preserved when folding a displacement. |
 | [Named control flow](MirNamedTyped.lean) | Relate named successors to the indexed graph. Thread jumps and simplify branches while checking predecessor and phi maps. |
 | [Literal motion](MirSink.lean) | Move eligible literal definitions to the consuming block. Reestablish dominance and preserve all snapshots while permuting the instruction stream. |
+| [Register compaction](MirCompaction.lean) | Renumber scalar sources and destinations with an order-preserving map and carry spill metadata to the corresponding slot. |
+| [x86 scalar pipeline](MirNativePass.lean) | Embed the scalar passes in the named graph and prove validity after address changes, copy rewriting and removal of unused instructions. Constant index folding checks the original and proposed static offsets, with pointer operands exempt from frame selection. Constant deduplication uses a new table per block, redirects uses including phi inputs across the graph, and erases duplicate definitions. |
 
 ### Connection to the Rust implementation
 
