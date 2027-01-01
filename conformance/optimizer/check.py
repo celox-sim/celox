@@ -55,15 +55,15 @@ MODULES = {
         "neutral_id", "unshift_id", "keep_and", "known_self", "self_cmp", "controls_iff", "zero_product",
         "commutative_table", "order_independent", "gvn_binary", "gvn_mux", "skip_mask_analysis", "wide_load",
         "two_state_load", "two_state_call", "two_state_division", "plane_seed", "divisor_seed", "plane_need",
-        "armKeep_eq", "x86Candidate_eq", "x86Keep_eq", "phi_policy", "mark_policy", "sirKeep_eq",
-        "seedParams_eq", "dropBlock_eq", "publication_guard", "covers_nil", "covers_step", "commit_part",
-        "exclusive_step", "piece_read", "piece_eq", "piece_contains", "piece_left", "piece_right",
-        "piece_whole", "piece_order", "forward_planes", "previous_store", "covers_load", "or_alias",
-        "copy_ident", "copy_mux", "stop_alias", "interp_and", "reduce_logic", "arm_and_mask", "x86_and_mask",
-        "working_key", "working_overlap", "working_covers", "working_keep", "next_id", "retry_id",
-        "concat_source", "alias_eq", "seal_eq", "coalescible_eq", "barrier_eq", "access_overlaps",
-        "store_reads", "store_keep", "can_redirect", "copy_removed", "segment_write", "segment_read",
-        "segment_clip",
+        "initial_unknown", "equal_edge", "wildcard_right", "case_present", "armKeep_eq", "x86Candidate_eq",
+        "x86Keep_eq", "phi_policy", "mark_policy", "sirKeep_eq", "seedParams_eq", "dropBlock_eq",
+        "publication_guard", "covers_nil", "covers_step", "commit_part", "exclusive_step", "piece_read",
+        "piece_eq", "piece_contains", "piece_left", "piece_right", "piece_whole", "piece_order",
+        "forward_planes", "previous_store", "covers_load", "or_alias", "copy_ident", "copy_mux",
+        "stop_alias", "interp_and", "reduce_logic", "arm_and_mask", "x86_and_mask", "working_key",
+        "working_overlap", "working_covers", "working_keep", "next_id", "retry_id", "concat_source",
+        "alias_eq", "seal_eq", "coalescible_eq", "barrier_eq", "access_overlaps", "store_reads",
+        "store_keep", "can_redirect", "copy_removed", "segment_write", "segment_read", "segment_clip",
     ],
     "SirEquivalence": [
         "projected_parity", "valid_optimize", "bypass_empty_jump", "optimizer_correct", "divergence",
@@ -224,6 +224,45 @@ MODULES = {
         "well_formed", "equivalent", "backedge", "arity", "dedup", "fifo_decreases", "fifo_complete",
         "solve_eq_run", "narrow", "repeats", "spinning", "mask_matters",
     ],
+    "SirExpressions": [
+        "unpromoted", "swap_spec", "swap_word", "swapped", "swapped_logic", "swapped_eq", "ordinary",
+        "binaryRule", "static_application", "exchange", "operands_eq", "dst", "source_clear", "execute_eq",
+        "canonical", "eval_same", "eval_width", "collision", "fixed", "erase", "specialize",
+    ],
+    "SirGvn": [
+        "input", "parameters", "closed", "unique_destination", "unique", "enter", "next", "incoming",
+        "same_width", "common_found", "common_value", "constant", "selection", "previous", "edit_eq",
+        "sweep_defs", "sweep_uses", "sweep_body", "edges_eq", "sites_eq", "preserves", "finish_eq", "plan",
+        "finish_ok", "trace", "sound", "preserves",
+    ],
+    "SirBranchFacts": [
+        "guarded", "not_entry", "previous", "dominates", "taken", "known_iff", "earlier", "initial",
+        "incoming", "restrict", "external_only", "assign", "response", "step", "same_body", "chosen",
+        "edge_ok", "run", "body", "safe", "argument_value", "ready", "start", "accessible",
+    ],
+    "SirRedirect": [
+        "step", "copied", "identity", "select", "muxRow", "basic_src", "target", "enter", "link", "keep",
+        "uses", "targets", "chosen", "stopped", "well_formed", "avoids", "expand", "dominates_important",
+        "same_sites", "valid", "finish_sound", "now", "trace", "then_related", "sound", "preserves",
+        "all_inputs",
+    ],
+    "SirCaseChain": [
+        "one", "fold_test", "forward", "backward", "establishes", "outcome", "exact", "case_mask", "unknown",
+        "ordered", "partition", "no_later", "misses", "thread", "ambiguous", "order", "repeated", "read",
+        "raw", "value", "world", "evaluate",
+    ],
+    "SirSSAPipeline": [
+        "used", "preserves_reg", "used", "explicit", "untouched", "picked", "convert", "invert",
+        "conversion", "negate", "defs", "uses", "body_ok", "plan", "finish_ok", "trace", "sound",
+        "preserves", "pass_sound", "all_inputs", "forwarding",
+    ],
+    "SirCaseThread": [
+        "miss_mem", "selector", "identifies", "after_body", "establishes", "mono", "fixed", "next",
+        "entry_value", "edge_value", "step", "jump", "chooses", "test", "isolated_iff", "walk", "route",
+        "sound", "preserves", "layout", "all_inputs", "legal", "pruned", "visible_event", "matched",
+        "masked", "clear", "needed", "duplicate", "dynamic", "arms", "reaches_consumer", "edges",
+        "mask_only", "active", "reversed",
+    ],
     "SvLowerNBA": [
         "source_to_pipeline", "source_to_optimizer", "normalize_sound", "view_memory", "source_to_optimized",
         "shared_z_observable", "capture_sound", "publish_sound", "slot_sound", "valid_program",
@@ -239,6 +278,7 @@ FAILURE_EDGE = (
     r"\g<1>\4\3\2",
 )
 SCCP = "celox-sir-opt/src/optimizer/passes/control_flow/pass_control_flow_simplify.rs"
+CASE_PRED = "pass_control_flow_simplify::exact_equality_predicate"
 GVN = "celox-sir-opt/src/optimizer/passes/dataflow/pass_gvn.rs"
 MASK_ANALYSIS = "celox-sir-opt/src/optimizer/passes/analysis/sir_analysis.rs"
 MUTATIONS = [
@@ -312,6 +352,23 @@ MUTATIONS = [
         "shared::next_register_id",
         r"switchInt\(move (_\d+)\) -> \[0: (bb\d+), otherwise: (bb\d+)\];",
         r"switchInt(move \1) -> [0: \3, otherwise: \2];",
+    ),
+    (
+        "initial_unknown", SCCP, "let mut unknown_edge = true;", "let mut unknown_edge = false;",
+        CASE_PRED, r"( = const false;\s+_\d+ = )const true;(\s+_\d+ = <std::collections::HashSet)",
+        r"\1const false;\2",
+    ),
+    (
+        "equal_edge", SCCP, "raw_equal_when_true ^ inverted", "raw_equal_when_true & inverted",
+        CASE_PRED, r"BitXor\(move ", "BitAnd(move ",
+    ),
+    (
+        "wildcard_right", SCCP, "&& input == rhs", "&& input != rhs",
+        CASE_PRED, r"RegisterId as PartialEq>::eq", "RegisterId as PartialEq>::ne",
+    ),
+    (
+        "case_present", SCCP, "*candidate < position", "*candidate <= position",
+        "constant_occurs_at_or_after::{closure#0}", r"Lt\(move ", "Le(move ",
     ),
     (
         "known_self", SCCP, "if reg_two_state(*lhs) && lhs == rhs",
