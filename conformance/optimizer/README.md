@@ -275,6 +275,23 @@ on source expressions and scheduling described above.
 | [Indexed stores](SirIndexed.lean) | Contract a complete ladder of equality tests to one element store. Each key writes the same register without triggers or captures. The proof checks domain coverage, argument transfers and both memory planes. |
 | [Mux recovery](SirDispatch.lean) | Expand a priority chain to a switch with a fallback. Preserve the first matching key, even with duplicates. [Guarded regions](SirGuardedTransfer.lean) branch on a known predicate and transfer a group of choices in parallel. |
 | [Count idioms](SirCount.lean) | Replace the last accumulator in a population count or a leading or trailing zero count. Check all four orders of the mux tests, the no-match sentinel and the counter width. Dead definition removal preserves other uses. |
+| [Masked array reduction](SirArrayScan.lean) | Compare an eager reduction with an actual search loop over the set bits of the active mask. [Clearing a bit](SirArraySearch.lean) strictly advances the search. Every key uses the same narrow element and memory version. |
+
+[Cofactor.Plan.refines](SirCofactorPlan.lean) handles a group of
+Mux, one-bit AND and logical AND instructions controlled by the same
+known predicate. In both execution modes the guard needs evidence of
+a clear mask. AND also needs a clear payload. Each edge may skip private
+definitions, substitute the selected source, or copy a load, immediate,
+Ident or declared pure operation. The proof preserves signedness and
+both value planes through the parallel transfer at the join.
+
+[cofactor_rules.py](cofactor_rules.py) follows selection, copy and
+argument construction in the Rust source and typed MIR. The projection
+uses a contiguous group after its common code, with the private zero
+at the start of the false arm. Planning the segment and proving that
+arbitrary common instructions can move ahead of it are separate
+obligations. The liveness check in the proof covers code outside the
+segment, including the original terminator and loop re-entry.
 
 ### Connection to the Rust implementation
 
