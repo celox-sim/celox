@@ -1079,6 +1079,9 @@ omit = ["native-image"]
 [sv.cases."timing::static_formals_of_package_tasks"]
 omit = ["native-image"]
 
+[sv.cases."streaming::wide_sequence_stream_destination"]
+add = ["interpreter", "tiered"]
+
 [sv.cases."timing::static_function_readonly_initializer_calls_execute_once"]
 omit = ["native-image"]
 

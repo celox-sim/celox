@@ -130,8 +130,11 @@ impl Context<'_> {
     }
 
     fn packed_string(&mut self, value: &SourceExpr) -> Option<Expr> {
-        let (bits, _) = self.natural(value)?;
-        let bytes = self.sized(value, bits.div_ceil(8) * 8, false)?;
+        // The byte padding is separate from the integral expression
+        // whose value the cast converts (6.16).
+        let bits = self.operand(value)?;
+        let width = bits.width.div_ceil(8) * 8;
+        let bytes = resize(bits, width, false);
         let op = match &bytes.op {
             Op::Const(value, mask) if mask == &BigUint::default() => {
                 Op::String(value.to_bytes_be())

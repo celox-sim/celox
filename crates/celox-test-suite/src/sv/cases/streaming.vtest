@@ -290,3 +290,29 @@ module Top(output bit [1:0] flags);
 endmodule
 "#)
   (top Top) (run_until 0) (assert_eq flags 3))
+
+(case wide_sequence_stream_destination
+  (source "wide_sequence_stream_destination.sv" #"
+    module Top(output int size, first, last, padded);
+        typedef bit [80:0] word_t;
+        typedef word_t words_t[];
+        words_t data;
+        word_t q[$];
+        bit [161:0] packet;
+        initial begin
+            packet = {81'h12345_00000100_0000001f, 81'h01ab4_00000020_0000000c};
+            data = words_t'(packet);
+            size = data.size();
+            first = data[0][80:64];
+            last = data[1][31:0];
+            q = {>>{packet, 3'b101}};
+            padded = q.size() == 3 && q[2] == (81'd5 << 78);
+        end
+    endmodule
+  "#)
+  (top Top)
+  (run_until 1)
+  (assert_eq size 2)
+  (assert_eq first 74565)
+  (assert_eq last 12)
+  (assert_eq padded 1))

@@ -177,6 +177,14 @@ impl Context<'_> {
         } else {
             values.push(self.expr(next()?, Some(32))?);
             match op {
+                StreamOp::CheckElements(width) => HeapStream::Take {
+                    opcode: encode(
+                        heap::CHECK,
+                        heap::check_parameter(u64::from(*width), heap::WHOLE_ELEMENTS),
+                    ),
+                    reserve: 0,
+                    free: false,
+                },
                 StreamOp::ToBits { width, size } => {
                     let check = match size {
                         StreamSize::Fits => heap::FITS,
@@ -201,6 +209,15 @@ impl Context<'_> {
                     }
                     HeapStream::TakeRange(encode(heap::TAKE_RANGE, range(layout, *form)))
                 }
+                StreamOp::ToWideContainer {
+                    layout,
+                    width,
+                    four_state: logic,
+                } => HeapStream::Take {
+                    opcode: encode(heap::TO_WIDE_CONTAINER, parameter(layout)),
+                    reserve: heap::wide_destination(*width, *logic, four_state),
+                    free: false,
+                },
                 StreamOp::ToContainer(layout) | StreamOp::TakeRest { layout, .. } => {
                     let reserve = match op {
                         StreamOp::TakeRest { reserve, .. } => Some(*reserve),

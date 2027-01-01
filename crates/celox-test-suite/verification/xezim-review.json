@@ -2042,6 +2042,10 @@
     "sv_dynamic_concat_cast": {
       "title": "A static array cast loses the elements contributed by a dynamic array in an unpacked concatenation",
       "standard": "IEEE 1800-2023 6.24.1, 10.8, 10.10"
+    },
+    "sv_streaming_partial_element": {
+      "title": "A stream assigned to a queue or a dynamic array fills the low end of its partial last element",
+      "standard": "IEEE 1800-2023 11.4.14"
     }
   },
   "cases": [
@@ -9267,6 +9271,14 @@
       "classification": "xezim_bug",
       "bug": "sv_dynamic_concat_cast",
       "note": "xezim 0.11.7 gives the cast of {pair[pick()], data} two elements, 8 and 0. The array data holds 5 and -3 and pick runs once. The same concatenation without a cast and the cast with both data elements named individually give 8, 5 and -3. Casting data alone preserves both elements. The failure also occurs with a constant first item or a dynamic array as the cast target."
+    },
+    {
+      "suite": "sv",
+      "name": "streaming::wide_sequence_stream_destination",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_streaming_partial_element",
+      "note": "xezim 0.11.7 creates three 81-bit elements for 165 stream bits, but the last one is 5 instead of 5 shifted left by 78. The last three bits belong at the high end with zero filling on the right. A dynamic array gives the same result. Supplying all 81 bits of the last element or pushing the shifted value explicitly gives the expected result."
     }
   ]
 }
