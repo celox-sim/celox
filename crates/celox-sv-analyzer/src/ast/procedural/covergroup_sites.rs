@@ -138,17 +138,15 @@ impl Site {
 }
 
 impl SiteParts {
-    /// Adds edge procedure `procedure` of a site of covergroup type
-    /// `covergroup`. The sites of one type share its event, and one
-    /// procedure samples them all, in the order of their declarations: two
-    /// edge procedures that call the sampling subroutine of one type would
-    /// run as processes, which see the nonblocking assignments of their
-    /// edge.
+    /// Sample declarations of one type on the same edge in declaration
+    /// order, before that edge's nonblocking updates. A reference formal
+    /// in the event can name a different clock at each site (19.3).
     pub(super) fn add(&mut self, covergroup: String, procedure: FfProcess) {
         match self
             .covergroups
             .iter()
-            .position(|other| *other == covergroup)
+            .zip(&self.edge_procedures)
+            .position(|(other, prior)| *other == covergroup && prior.events == procedure.events)
         {
             Some(index) => self.edge_procedures[index].body.extend(procedure.body),
             None => {
@@ -390,10 +388,36 @@ pub(super) fn sampler<'a>(
         const_env,
         parameter_literals,
         &site.model,
+        &site.references,
         site.creation_order,
         site.tokens,
         |_| vec![call],
     )
+}
+
+/// Bind a reference in both value and subscript positions. Subscripts
+/// use ConstExpr even for run-time indices. Never qualify or substitute
+/// inside an actual already bound at the construction site (19.3).
+fn bind_event_expression(
+    expr: &mut Expr,
+    actuals: &HashMap<String, Expr>,
+    index: &mut impl FnMut(&mut ConstExpr) -> bool,
+) {
+    match expr {
+        Expr::Ident(name) => {
+            if let Some(actual) = actuals.get(name) {
+                *expr = actual.clone();
+            }
+            return;
+        }
+        Expr::Select { msb, lsb, .. } => {
+            msb.rewrite(index);
+            lsb.rewrite(index);
+        }
+        Expr::RepeatConcat { count, .. } => count.rewrite(index),
+        _ => {}
+    }
+    expr.for_each_operand_mut(|child| bind_event_expression(child, actuals, index));
 }
 
 /// The procedure that runs the statements `sample` makes at the clocking
@@ -410,6 +434,7 @@ fn sampler_of<'a>(
     const_env: &ConstEnv,
     parameter_literals: &HashMap<String, Expr>,
     model: &Covergroup,
+    references: &[Expr],
     creation_order: usize,
     tokens: celox_sv_syntax::TokenRange,
     sample: impl FnOnce(&mut BodyBuilder<'_, '_, '_>) -> Vec<Stmt>,
@@ -435,6 +460,25 @@ fn sampler_of<'a>(
         state,
         system_functions::Body::Initial,
     );
+    // The formals hide names in the declaring scope (19.3). Each actual
+    // is already qualified in the scope of the instance, so substitute
+    // it only after binding the other operands of the event.
+    let mut actuals = HashMap::default();
+    let mut one_bit_refs = HashSet::default();
+    builder.push_scope();
+    for ((index, formal), actual) in model.references().zip(references) {
+        let name = format!("$covergroup_ref@{index}");
+        builder.bind_as(&formal.name, &formal.r#type, &name);
+        if one_bit(
+            &formal.name,
+            builder.session,
+            &builder.dims,
+            &scoped.functions,
+        ) {
+            one_bit_refs.insert(name.clone());
+        }
+        actuals.insert(name, actual.clone());
+    }
     // What the analysis does not support of the event is rejected as a
     // covergroup construct, which the tracking issue of covergroups keys on.
     let mut body = builder.timing_control_statements(event).map_err(|error| {
@@ -445,16 +489,49 @@ fn sampler_of<'a>(
             error => error,
         })
     })?;
+    builder.pop_scope();
     let mut sample = sample(&mut builder);
     drop(builder);
     let bit = matches!(body.as_slice(), [Stmt::WaitEvent(items)]
         if matches!(items.as_slice(), [item]
             if matches!(&item.expr, Expr::Ident(name)
-                if one_bit(name, session, dimensions, &scoped.functions))));
+                if one_bit_refs.contains(name) || one_bit(name, session, dimensions, &scoped.functions))));
     for stmt in &mut body {
         substitute_stmt_constants(scoped, session, stmt, &declaring.env, literals);
         qualify_stmt(declaring, stmt);
         substitute_stmt_constants(scoped, session, stmt, const_env, parameter_literals);
+        if !actuals.is_empty() {
+            let mut invalid = false;
+            let mut index = |node: &mut ConstExpr| {
+                let ConstExpr::Ident(name) = node else {
+                    return false;
+                };
+                let Some(actual) = actuals.get(name) else {
+                    return false;
+                };
+                if let Some(value) = crate::ast::constants::expr_to_runtime_index_const(
+                    scoped,
+                    session,
+                    actual.clone(),
+                    dimensions,
+                ) {
+                    *node = value;
+                } else {
+                    invalid = true;
+                }
+                true
+            };
+            stmt.visit_mut(
+                &mut |expr| bind_event_expression(expr, &actuals, &mut index),
+                &mut |_| {},
+                &mut |_| {},
+            );
+            if invalid {
+                return Err(unsupported(
+                    "covergroup reference used as a sampling event index (IEEE 1800-2023 19.3)",
+                ));
+            }
+        }
     }
     let program = tree
         .root_unit()
@@ -926,6 +1003,7 @@ pub(super) fn constructed<'a>(
             const_env,
             parameter_literals,
             &model,
+            &[],
             creation_order,
             declaration.tokens,
             |builder| {

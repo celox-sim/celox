@@ -7785,6 +7785,119 @@ fn once_each(values: &[u64]) -> Vec<(String, u64)> {
 }
 
 sv_backends! {
+    /// Each event uses the clock and guard of its own declaration. The
+    /// formals shadow the outer signals, but `run` belongs to the module.
+    fn clocking_event_reads_the_ref_actuals_of_each_site(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+module Top;
+    bit clk, en, run;
+    bit clocks[2], enabled[2];
+    bit [2:0] data;
+    covergroup cg(ref bit clk, const ref bit en) @(posedge clk iff (en && run));
+        cp: coverpoint data { bins b[] = {[0:7]}; }
+    endgroup
+    for (genvar i = 0; i < 2; i++) begin : g
+        bit run;
+        cg c = new(.en(enabled[i]), .clk(clocks[i]));
+    end
+    initial begin
+        run = 1; enabled[0] = 1; data = 2;
+        #1 clocks[0] = 1; clocks[1] = 1;
+        #1 clocks[0] = 0; clocks[1] = 0;
+        enabled[0] = 0; enabled[1] = 1; data = 5;
+        #1 clocks[0] = 1; clocks[1] = 1;
+    end
+endmodule
+"#;
+        }
+        @build simulation(source).four_state(false);
+        sim.run_until(4).unwrap();
+        assert_eq!(
+            instance_bins(&sim.coverage(), "Top.cg"),
+            [with_bins(1, &["cp.b[2]=1"]), with_bins(1, &["cp.b[5]=1"])]
+        );
+    }
+
+    /// Clock variables can use the optimized edge sampler. Only calls
+    /// for the same bound event may share that sampler.
+    fn clocking_event_keeps_distinct_reference_clocks_separate(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+module Top;
+    bit x, y, enabled = 1;
+    bit [1:0] data;
+    covergroup cg(ref bit clk, const ref bit en) @(posedge clk iff en);
+        cp: coverpoint data { bins b[] = {[0:3]}; }
+    endgroup
+    cg a = new(x, enabled), b = new(y, enabled), c = new(x, enabled);
+    initial begin
+        #1 data = 1; x = 1;
+        #1 x = 0;
+        #1 data = 2; y = 1;
+        #1 data = 3; x = 1;
+    end
+endmodule
+"#;
+        }
+        @build simulation(source).four_state(false);
+        sim.run_until(5).unwrap();
+        assert_eq!(instance_bins(&sim.coverage(), "Top.cg"),
+          [with_bins(2,&["cp.b[1]=1", "cp.b[3]=1"]),
+           with_bins(1,&["cp.b[2]=1"]),
+           with_bins(2,&["cp.b[1]=1", "cp.b[3]=1"])]);
+    }
+
+    fn clocking_event_subscripts_use_reference_actuals(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+module Top;
+    bit [3:0] clocks, flags;
+    bit data;
+    int idx, bank[2];
+    covergroup cg(ref int idx) @(posedge clocks[idx] iff flags[idx]);
+        cp: coverpoint data { bins zero = {0}; bins one = {1}; }
+    endgroup
+    cg g = new(bank[1]);
+    initial begin
+        bank[1] = 1; flags = 2;
+        #1 clocks = 2;
+        #1 clocks = 0;
+        #1 data = 1; flags = 4; bank[1] = 2;
+        #1 clocks = 4;
+    end
+endmodule
+"#;
+        }
+        @build simulation(source).four_state(false);
+        sim.run_until(5).unwrap();
+        assert_eq!(instance_bins(&sim.coverage(), "Top.cg"),
+            [with_bins(2, &["cp.zero=1", "cp.one=1"])]);
+    }
+
+    fn clocking_event_tracks_a_ref_clock_through_postponed_sampling(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+module Top;
+    bit clock, v;
+    covergroup cg(ref bit trigger) @(posedge trigger);
+        type_option.strobe = 1;
+        cp: coverpoint v;
+    endgroup
+    cg c = new(clock);
+    initial begin
+        #1 clock = 1; v <= 1;
+        #0 clock = 0;
+        #0 clock = 1;
+    end
+endmodule
+"#;
+        }
+        @build simulation(source).four_state(true);
+        sim.run_until(2).unwrap();
+        assert_eq!(instance_bins(&sim.coverage(), "Top.cg"), [with_bins(1, &["cp.auto[1]=1"])]);
+    }
+
     /// 19.3: "A ref argument tracks the value of the actual argument as it
     /// changes": an instance that a declaration constructs reads, at each
     /// sample at its clocking event, the variables that the actuals of the
