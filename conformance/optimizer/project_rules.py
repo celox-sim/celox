@@ -24,6 +24,7 @@ import commit_rules
 import compare_rules
 import concat_merge_rules
 import concat_rules
+import constant_rules
 import copy_rules
 import count_rules
 import dce_rules
@@ -33,6 +34,7 @@ import forwarding_rules
 import gvn_rules
 import hoist_rules
 import if_rules
+import immediate_rules
 import indexed_rules
 import local_rules
 import logic_rules
@@ -52,7 +54,12 @@ import split_rules
 import store_rules
 import typed_rules
 import working_rules
+import x86_constant_rules
+import x86_frame_rules
+import x86_immediate_rules
+import x86_index_rules
 import x86_range_rules
+import x86_store_rules
 
 
 @lru_cache(maxsize=2048)
@@ -348,6 +355,8 @@ def _parts(root, mir=None):
         yield _emit_mux(*typed_rules.mux(mir[SIR]))
         yield _emit_guards(*typed_rules.extract(mir[SIR]), *typed_rules.parity(mir[SIR]))
     yield read(arithmetic_rules, None, arm, x86)
+    yield read(constant_rules, ARM, arm)
+    yield read(x86_constant_rules, X86, x86.with_suffix("") / "constants.rs")
 
 
     yield read(sccp_rules, SIR, sir)
@@ -367,13 +376,15 @@ def _parts(root, mir=None):
                passes / "control_flow/pass_branchify_mux/controlled_joins.rs")
     yield read(bypass_rules, SIR, passes / "control_flow/pass_branchify_mux/cleanup.rs")
     yield read(if_rules, SIR, passes / "control_flow/pass_if_conversion.rs")
-
+    yield read(immediate_rules, ARM, arm)
     yield read(x86_range_rules, X86, x86)
+    yield read(x86_index_rules, X86, x86)
 
 
     yield operand_rules.emit(x86.with_name("mir.rs"), None if mir is None else mir[X86])
 
-
+    yield read(x86_store_rules, X86, x86, x86.with_suffix("") / "immediates.rs")
+    yield read(x86_immediate_rules, X86, x86.with_suffix("") / "immediates.rs")
     yield read(dce_rules, None, arm, x86.with_suffix("") / "algebraic.rs", sir)
     yield read(branch_rules, None, arm, x86)
     yield read(compare_rules, ARM, arm)
@@ -405,6 +416,9 @@ def _parts(root, mir=None):
 
 
     yield read(cofactor_rules, SIR, passes / "control_flow/pass_guarded_region_sinking.rs", passes / "control_flow/pass_guarded_region_sinking/same_predicate.rs")
+
+
+    yield read(x86_frame_rules, X86, x86, x86.with_name("function_unit.rs"), x86.with_name("emit") / "operands.rs")
 
 
 def from_source(root: Path) -> str:

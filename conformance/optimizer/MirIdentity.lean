@@ -14,6 +14,8 @@ inductive Rhs
   | mov
   | mov32
   | orImm (k : BitVec 64)
+  | xorImm (k : BitVec 64)
+  | xorImm32 (k : BitVec 32)
   | shrImm (k : BitVec 8)
   | shlImm (k : BitVec 8)
   | sarImm (k : BitVec 8)
@@ -44,6 +46,8 @@ def eval (t : Target) (x : BitVec 64) : Rhs → BitVec 64
   | .mov => x
   | .mov32 => (x.truncate 32).zeroExtend 64
   | .orImm k => x ||| k
+  | .xorImm k => x ^^^ k
+  | .xorImm32 k => (x.setWidth 32 ^^^ k).setWidth 64
   | .shrImm k => x >>> count t k
   | .shlImm k => x <<< count t k
   | .sarImm k => x.sshiftRight (count t k)
