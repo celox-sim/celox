@@ -1098,16 +1098,101 @@ pub(super) fn try_emit_single_chunk_sparse_store(
     true
 }
 
+/// Initialize a working chunk from the stable value unless it was already
+/// written. In four-state storage the mask immediately follows the value.
+/// A partial final value word overlaps the first mask word, which can have
+/// pending writes of its own even when this chunk is clean.
+fn initialize_sparse_chunk(
+    ctx: &mut ISelContext,
+    block: &mut MBlock,
+    addr: &RegionedAbsoluteAddr,
+    data_index: VReg,
+    was_dirty: Option<VReg>,
+) {
+    let four_state = ctx.is_4state_var(addr);
+    let abs = addr.absolute_addr();
+    let stable_base = ctx.layout.offsets[&abs] as i32;
+    let sparse_base = (ctx.layout.sparse_base_offset + ctx.layout.sparse_offsets[&abs]) as i32;
+    let plane_size = ctx.layout.plane_size(&abs);
+    let byte_size = plane_size as i32;
+    let sparse_plane_access_len = plane_size.checked_add(7).map(|size| size & !7);
+    let range = |offset| sparse_plane_access_len.and_then(|len| MemoryAliasRange::new(offset, len));
+    for delta in [0, byte_size]
+        .into_iter()
+        .take(if four_state { 2 } else { 1 })
+    {
+        let mut load = |offset| {
+            let dst = ctx.alloc_vreg(SpillDesc::transient());
+            block.push(MInst::LoadIndexed {
+                dst,
+                base: BaseReg::SimState,
+                offset,
+                index: data_index,
+                scale: 1,
+                size: OpSize::S64,
+                alias_range: range(offset),
+            });
+            dst
+        };
+        let mut value = load(stable_base + delta);
+        let offset = sparse_base + delta;
+        let tail = byte_size as usize % 8;
+        let overlaps_mask = four_state && delta == 0 && tail != 0;
+        if was_dirty.is_some() || overlaps_mask {
+            let working = load(offset);
+            if overlaps_mask {
+                let last_offset = (byte_size as u64) & !7;
+                let last = ctx.alloc_vreg(SpillDesc::remat(last_offset));
+                block.push(MInst::LoadImm {
+                    dst: last,
+                    value: last_offset,
+                });
+                let at_tail = ctx.alloc_vreg(SpillDesc::transient());
+                block.push(MInst::Cmp {
+                    dst: at_tail,
+                    lhs: data_index,
+                    rhs: last,
+                    kind: CmpKind::Eq,
+                });
+                let merged = ctx.alloc_vreg(SpillDesc::transient());
+                ctx.emit_bfi(block, merged, working, value, 0, mask_for_width(tail * 8));
+                let preserved = ctx.alloc_vreg(SpillDesc::transient());
+                block.push(MInst::Select {
+                    dst: preserved,
+                    cond: at_tail,
+                    true_val: merged,
+                    false_val: value,
+                });
+                value = preserved;
+            }
+            if let Some(cond) = was_dirty {
+                let initialized = ctx.alloc_vreg(SpillDesc::transient());
+                block.push(MInst::Select {
+                    dst: initialized,
+                    cond,
+                    true_val: working,
+                    false_val: value,
+                });
+                value = initialized;
+            }
+        }
+        block.push(MInst::StoreIndexed {
+            base: BaseReg::SimState,
+            offset,
+            index: data_index,
+            src: value,
+            size: OpSize::S64,
+            alias_range: range(offset),
+        });
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn prepare_sparse_clean_single_chunk(
     ctx: &mut ISelContext,
     block: &mut MBlock,
     addr: &RegionedAbsoluteAddr,
     offset: &SIROffset,
-    stable_base: i32,
-    sparse_base: i32,
-    byte_size: i32,
-    sparse_plane_access_len: Option<usize>,
     dirty_words_offset: i32,
     summary_words_offset: i32,
     dirty_alias_range: Option<MemoryAliasRange>,
@@ -1130,31 +1215,7 @@ fn prepare_sparse_clean_single_chunk(
         src: chunk,
         imm: 3,
     });
-    for plane_delta in [0, byte_size]
-        .into_iter()
-        .take(if ctx.is_4state_var(addr) { 2 } else { 1 })
-    {
-        let stable = ctx.alloc_vreg(SpillDesc::transient());
-        block.push(MInst::LoadIndexed {
-            dst: stable,
-            base: BaseReg::SimState,
-            offset: stable_base + plane_delta,
-            index: data_index,
-            scale: 1,
-            size: OpSize::S64,
-            alias_range: sparse_plane_access_len
-                .and_then(|byte_len| MemoryAliasRange::new(stable_base + plane_delta, byte_len)),
-        });
-        block.push(MInst::StoreIndexed {
-            base: BaseReg::SimState,
-            offset: sparse_base + plane_delta,
-            index: data_index,
-            src: stable,
-            size: OpSize::S64,
-            alias_range: sparse_plane_access_len
-                .and_then(|byte_len| MemoryAliasRange::new(sparse_base + plane_delta, byte_len)),
-        });
-    }
+    initialize_sparse_chunk(ctx, block, addr, data_index, None);
 
     match metadata_action {
         SparseMetadataAction::Immediate => emit_sparse_metadata_update(
@@ -1396,7 +1457,6 @@ pub(super) fn prepare_sparse_store(
     let sparse_base = (ctx.layout.sparse_base_offset + ctx.layout.sparse_offsets[&abs]) as i32;
     let plane_size = ctx.layout.plane_size(&abs);
     let byte_size = plane_size as i32;
-    let sparse_plane_access_len = plane_size.checked_add(7).map(|size| size & !7);
     let dirty_alias_range = sparse
         .dirty_word_count
         .checked_mul(8)
@@ -1517,10 +1577,6 @@ pub(super) fn prepare_sparse_store(
             block,
             addr,
             offset,
-            stable_base,
-            sparse_base,
-            byte_size,
-            sparse_plane_access_len,
             sparse.dirty_words_offset as i32,
             sparse.summary_words_offset as i32,
             dirty_alias_range,
@@ -1647,53 +1703,7 @@ pub(super) fn prepare_sparse_store(
             lhs: chunk,
             rhs: eight,
         });
-        for plane_delta in
-            [0, byte_size]
-                .into_iter()
-                .take(if ctx.is_4state_var(addr) { 2 } else { 1 })
-        {
-            let stable = ctx.alloc_vreg(SpillDesc::transient());
-            let working = ctx.alloc_vreg(SpillDesc::transient());
-            block.push(MInst::LoadIndexed {
-                dst: stable,
-                base: BaseReg::SimState,
-                offset: stable_base + plane_delta,
-                index: data_index,
-                scale: 1,
-                size: OpSize::S64,
-                alias_range: sparse_plane_access_len.and_then(|byte_len| {
-                    MemoryAliasRange::new(stable_base + plane_delta, byte_len)
-                }),
-            });
-            block.push(MInst::LoadIndexed {
-                dst: working,
-                base: BaseReg::SimState,
-                offset: sparse_base + plane_delta,
-                index: data_index,
-                scale: 1,
-                size: OpSize::S64,
-                alias_range: sparse_plane_access_len.and_then(|byte_len| {
-                    MemoryAliasRange::new(sparse_base + plane_delta, byte_len)
-                }),
-            });
-            let initialized = ctx.alloc_vreg(SpillDesc::transient());
-            block.push(MInst::Select {
-                dst: initialized,
-                cond: was_dirty,
-                true_val: working,
-                false_val: stable,
-            });
-            block.push(MInst::StoreIndexed {
-                base: BaseReg::SimState,
-                offset: sparse_base + plane_delta,
-                index: data_index,
-                src: initialized,
-                size: OpSize::S64,
-                alias_range: sparse_plane_access_len.and_then(|byte_len| {
-                    MemoryAliasRange::new(sparse_base + plane_delta, byte_len)
-                }),
-            });
-        }
+        initialize_sparse_chunk(ctx, block, addr, data_index, Some(was_dirty));
 
         let new_dirty = ctx.alloc_vreg(SpillDesc::transient());
         block.push(MInst::Or {

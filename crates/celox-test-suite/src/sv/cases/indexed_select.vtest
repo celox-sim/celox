@@ -2603,3 +2603,33 @@ module Top(output bit ok);
 endmodule
 "#)
   (top Top) (run_until 12) (assert_eq ok 1))
+
+(case repeated_unpacked_row_nba
+  (four_state)
+  (source "unpacked_row.sv" #"
+module Top(output bit ok);
+    bit clk, init = 1;
+    logic signed [3:0] idx;
+    logic [21:0] d, q[0:2];
+    always_ff @(posedge clk) begin
+        if (init) begin
+            q[0] <= 22'h012345;
+            q[1] <= 22'h2aaaaa;
+            q[2] <= 22'h155555;
+        end else q[idx] <= d;
+    end
+    task automatic tick();
+        #2 clk = 1; #2 clk = 0; #1;
+    endtask
+    initial begin
+        tick();
+        ok = {q[0], q[1], q[2]} === {22'h012345, 22'h2aaaaa, 22'h155555};
+        init = 0; idx = 0; d = 22'h300001;
+        repeat (5) begin
+            tick();
+            ok &= {q[0], q[1], q[2]} === {22'h300001, 22'h2aaaaa, 22'h155555};
+        end
+    end
+endmodule
+"#)
+  (top Top) (run_until 32) (assert_eq ok 1))
