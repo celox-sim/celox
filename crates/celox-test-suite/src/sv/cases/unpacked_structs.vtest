@@ -3467,3 +3467,37 @@ endmodule
   (assert_eq second 27)
   (assert_eq scale 125)
   (assert_eq calls 1))
+
+(case concatenate_record_array_arguments
+  (source "concatenate_record_array_arguments.sv" #"
+    module Top(output int mixed, split, whole, calls);
+        typedef struct { int n; real scale; } item_t;
+        typedef struct { item_t row[5:4]; } batch_t;
+        batch_t batches[2];
+        item_t last[1];
+        function automatic int pick();
+            ++calls;
+            return 1;
+        endfunction
+        function automatic int inspect(input item_t pair[7:8]);
+            return 100 * pair[7].n + pair[8].n + $rtoi(pair[8].scale * 10.0);
+        endfunction
+        initial begin
+            calls = 0;
+            batches[1].row[5].n = 3;
+            batches[1].row[4].n = 7;
+            batches[1].row[4].scale = 1.5;
+            last[0].n = 4;
+            last[0].scale = 2.5;
+            mixed = inspect({batches[pick()].row[4], last});
+            split = inspect({batches[1].row[5:5], last[0]});
+            whole = inspect({batches[pick()].row});
+        end
+    endmodule
+  "#)
+  (top Top)
+  (run_until 1)
+  (assert_eq mixed 729)
+  (assert_eq split 329)
+  (assert_eq whole 322)
+  (assert_eq calls 2))
