@@ -25,6 +25,12 @@ pub struct Defparams {
 }
 
 impl Defparams {
+    /// Byte length through the innermost unnamed generate block that
+    /// encloses the instance. Its scope is private to that block (27.6).
+    pub fn unnamed_scope_len(&self) -> usize {
+        self.unnamed_scope_len
+    }
+
     pub fn forwarded(&self) -> &[(DefparamTarget, crate::ir::ParameterOverride)] {
         &self.forwarded
     }

@@ -1942,6 +1942,41 @@ int request(int value) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_sibling_calls_the_interface_array_element_by_name() {
+        let sv = r#"interface Bus;
+    import "DPI-C" context task query(input int n, output int answer);
+    export "DPI-C" function add;
+    function automatic int add(input int n);
+        return n+3;
+    endfunction
+endinterface
+module Driver;
+    initial begin
+        int result;
+        $root.top.channel[1].query(.n(17), .answer(result));
+        if (result != 20) $fatal(1, "interface callback");
+        $display("PASS");
+    end
+endmodule
+module top;
+    Bus channel[1:0]();
+    Driver driver();
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int query(int n, int *answer) {
+    svScope s = svGetScope();
+    if (!s || s != svGetScopeFromName("top.channel[1]")) {
+        *answer = -1;
+        return 0;
+    }
+    *answer = add(n);
+    return 0;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_interface_calls_use_enclosing_function_types() {
         let sv = r#"interface Reader;
     int n = 41;

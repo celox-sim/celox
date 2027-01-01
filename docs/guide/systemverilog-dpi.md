@@ -139,6 +139,14 @@ callback uses the parent's `W` even if the nested module declares its
 own `W`. All active instances that share a C name must agree on the
 callback layout.
 
+A program nested in an interface can call the interface's imports by
+name. Another module or program can use a hierarchical name to select
+the interface instance. For example, if `channel` is an array of
+interfaces, a call to `$root.top.channel[1].query(17, result)` runs the
+`context` task `query` in `top.channel[1]`. During that call,
+`svGetScope()` returns the handle for that element. C can call its
+exports without switching scopes.
+
 A portless nested module with no explicit instance uses its declaration
 name as its instance name. If `worker` is such a module inside `top.u`,
 use `svGetScopeFromName("top.u.worker")` to find its scope.
