@@ -4,3 +4,5 @@ rev 2 (content) 2027-01-01 17:00 UTC — Address reviews 5117590330 and 51175903
 rev 1 (initial) 2027-01-01 17:00 UTC
 
 <!-- mergify-revision-data: {"schema_version":1,"pull_number":7919,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"46be4a305877420285594e836cc663c21e4819d1","timestamp_iso":"2027-01-01T17:00:53Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"46be4a305877420285594e836cc663c21e4819d1","new_sha":"d9c7f52e0d38dbb32c6b11c5bd2416600b9c44fa","timestamp_iso":"2027-01-01T17:00:53Z","reason":"Address reviews 5117590330 and 5117590336. Substitute the captured index in both the event and iff. Register per-instance samplers before the creating process can trigger the event.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/46be4a305877420285594e836cc663c21e4819d1...d9c7f52e0d38dbb32c6b11c5bd2416600b9c44fa"}]} -->
+
+Preserve compiled periodic clock drivers when a per-instance sampler arms at construction. Fix the scheduler planning regression in CI job 164651165333.
