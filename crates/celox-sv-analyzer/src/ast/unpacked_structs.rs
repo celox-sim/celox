@@ -1585,7 +1585,15 @@ pub(in crate::ast) fn check_operands(
         _ => return Ok(()),
     };
     for operand in operands {
-        if value_struct(operand, native, tree, session, dims).is_some() {
+        if let Some(source) = value_struct(operand, native, tree, session, dims) {
+            // Casting an unpacked structure to its own declared type copies
+            // its value, including when either name is an alias (6.24.1).
+            if let ExprKind::Cast { target, .. } = native.expression(id).kind
+                && let Some(cast) = expression_types::cast_type(tree, session, target, native, dims)
+                && session.types.matches(source, cast)
+            {
+                return Ok(());
+            }
             return Err(unsupported(
                 "operator, select or cast applied to an unpacked structure",
             ));

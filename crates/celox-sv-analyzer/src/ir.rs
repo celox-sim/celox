@@ -4383,6 +4383,7 @@ pub struct DpiArgument {
     pub(crate) element: Option<Box<ast::Type>>,
     pub(crate) structure: Option<std::sync::Arc<DpiStructure>>,
     pub(crate) record_arrays: Vec<Vec<DpiRecordArray>>,
+    pub(crate) sequence_record: Option<Arc<crate::system_functions::Record>>,
     direction: DpiDirection,
     dimensions: Vec<Option<(i32, i32)>>,
     open_packed: bool,
@@ -4402,6 +4403,7 @@ impl DpiArgument {
             element: None,
             structure: None,
             record_arrays: Vec::new(),
+            sequence_record: None,
             direction,
             dimensions: Vec::new(),
             open_packed: false,
@@ -4441,6 +4443,11 @@ impl DpiArgument {
 
     pub fn structure(&self) -> Option<&DpiStructure> {
         self.structure.as_deref()
+    }
+
+    /// SV heap storage for a record in a computed sequence argument.
+    pub fn sequence_record(&self) -> Option<&crate::system_functions::Record> {
+        self.sequence_record.as_deref()
     }
 
     pub fn open_packed(&self) -> bool {

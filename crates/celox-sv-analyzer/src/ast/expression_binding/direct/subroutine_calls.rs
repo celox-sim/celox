@@ -1366,6 +1366,12 @@ fn preserve_dpi_array_type(
         Some(storage) if storage.fixed.is_some() && storage.stores_structs() => {
             containers::fixed_bits(value, &storage)?
         }
+        // A computed sequence has its own zero-based bounds, even
+        // when a cast in one conditional arm reads a fixed array.
+        // Pass its value without queue references (7.6, 7.10.3).
+        Some(storage) if storage.is_record_sequence(&session.types) => {
+            return Ok(classes::object_call(ObjectOp::ContainerValue, vec![value]));
+        }
         Some(_) => return Ok(value),
         None => value,
     };
