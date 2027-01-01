@@ -36,6 +36,7 @@ pub fn is_container_value_op(code: u64) -> bool {
             | PATTERN
             | HANDLE_PATTERN
             | CONCAT
+            | CONVERT_ELEMENTS
             | SLICE
             | INDEXED_SLICE
             | REVERSED_SLICE
@@ -111,6 +112,10 @@ pub const HANDLE_PATTERN: u64 = 101;
 /// those of sequence `b`, kept to the capacity of the layout (IEEE 1800-2023
 /// 10.10). Either may be empty (0).
 pub const CONCAT: u64 = 102;
+
+/// Assign each element of the first argument to the destination layout.
+/// The second argument is nonzero for signed source elements.
+pub const CONVERT_ELEMENTS: u64 = 167;
 /// `slice(a, b, c)`: a new queue with the inclusive, signed bounds b..c,
 /// clipped to the source queue (IEEE 1800-2023 7.10.1).
 pub const SLICE: u64 = 103;
@@ -350,6 +355,61 @@ impl Layout {
     fn bits(self) -> u64 {
         u64::MAX >> (64 - (self.0 & 127))
     }
+    fn convert_element(self, src: Self, signed: bool, element: Element) -> Element {
+        use celox_design::{FloatPrecision as P, FloatUnaryOp as Op, eval_float_unary};
+
+        let precision = |layout: Self| if layout.width() == 32 { P::F32 } else { P::F64 };
+        if src.0 & REAL_ELEMENTS != 0 {
+            let op = if self.0 & REAL_ELEMENTS != 0 {
+                Op::Convert {
+                    to: precision(self),
+                }
+            } else {
+                Op::ToUnsigned {
+                    width: self.width() as usize,
+                    round: true,
+                }
+            };
+            return Element {
+                value: eval_float_unary(op, precision(src), element.value),
+                mask: 0,
+            };
+        }
+        if self.0 & REAL_ELEMENTS != 0 {
+            let width = src.width() as usize;
+            let op = if signed {
+                Op::FromSigned { width }
+            } else {
+                Op::FromUnsigned { width }
+            };
+            let bits = element.value & !element.mask;
+            return Element {
+                value: eval_float_unary(op, precision(self), bits),
+                mask: 0,
+            };
+        }
+        // Sign extension replicates the sign bit in both planes (including Z).
+        let extend = |v: u64| {
+            let shift = 64 - src.width();
+            let v = if signed {
+                (((v << shift) as i64) >> shift) as u64
+            } else {
+                v & src.bits()
+            };
+            v & self.bits()
+        };
+        let value = extend(element.value);
+        let mask = extend(element.mask);
+        if self.two_state() {
+            Element {
+                value: value & !mask,
+                mask: 0,
+            }
+        } else {
+            Element { value, mask }
+        }
+    }
+
     // Object fields store complemented planes so zero-filled memory represents X.
     fn cell_planes(self, mut element: Element) -> Element {
         if !self.two_state() {
@@ -2704,6 +2764,23 @@ impl Heap {
                 }
                 return self.publish_value_copy(result) as u64;
             }
+            CONVERT_ELEMENTS => {
+                let Some(source) = existing else { return 0 };
+                let Contents::Sequence(values) = &source.contents else {
+                    return 0;
+                };
+                let src = Layout(source.layout);
+                let mut result = Container::empty(layout);
+                if let Contents::Sequence(out) = &mut result.contents {
+                    out.extend(
+                        values
+                            .iter()
+                            .take(layout.capacity())
+                            .map(|&v| layout.convert_element(src, b != 0, v)),
+                    );
+                }
+                return self.publish_container(result, true).into();
+            }
             CONCAT => {
                 let mut result = Container::empty(layout);
                 let Contents::Sequence(v) = &mut result.contents else {
@@ -4118,6 +4195,27 @@ mod tests {
         let clipped = call(&mut heap, WRITE_SLICE, 0, a, (edited << 32) | edited, 2);
         assert_eq!(call(&mut heap, LEN, p, clipped, 0, 0), 3);
         assert_eq!(call(&mut heap, GET, p, clipped, 2, 0), 17);
+    }
+
+    #[test]
+    fn a_numeric_array_item_extends_both_planes_and_converts_before_concatenation() {
+        let mut heap = Heap::new();
+        let src = parameter(4, false, 0, 1, 0, false, false, false);
+        let dst = parameter(9, false, 0, 0, 0, false, false, false);
+        let a = call(&mut heap, INSERT, src, 0, 0, 0b1011);
+        let a = call(&mut heap, SET_MASK, src, a, 0, 0b1010);
+        let signed = 1;
+        let b = call(&mut heap, CONVERT_ELEMENTS, dst, a, signed, 0);
+        assert_eq!(call(&mut heap, GET, dst, b, 0, 0), 0x1fb);
+        assert_eq!(call(&mut heap, GET_MASK, dst, b, 0, 0), 0x1fa);
+        let c = call(&mut heap, CONVERT_ELEMENTS, dst | TWO_STATE, a, signed, 0);
+        assert_eq!(call(&mut heap, GET, dst | TWO_STATE, c, 0, 0), 1);
+        assert_eq!(call(&mut heap, GET_MASK, dst | TWO_STATE, c, 0, 0), 0);
+        let d = call(&mut heap, CONVERT_ELEMENTS, dst, a, 0, 0);
+        assert_eq!(call(&mut heap, GET_MASK, dst, d, 0, 0), 10);
+        assert_eq!(call(&mut heap, GET_MASK, src, a, 0, 0), 10);
+        assert_eq!(call(&mut heap, CONVERT_ELEMENTS, dst, 0, signed, 0), 0);
+        assert!(is_container_value_op(encode(CONVERT_ELEMENTS, dst)));
     }
 
     #[test]

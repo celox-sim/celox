@@ -2038,6 +2038,10 @@
     "sv_indexed_dynamic_record_patterns": {
       "title": "Indexed dynamic array patterns leave unpacked structure elements at their default values",
       "standard": "IEEE 1800-2023 7.5, 10.9.1"
+    },
+    "sv_dynamic_concat_cast": {
+      "title": "A static array cast loses the elements contributed by a dynamic array in an unpacked concatenation",
+      "standard": "IEEE 1800-2023 6.24.1, 10.8, 10.10"
     }
   },
   "cases": [
@@ -9255,6 +9259,14 @@
       "classification": "xezim_bug",
       "bug": "sv_indexed_dynamic_record_patterns",
       "note": "xezim 0.11.7 sets the size to 2 but both n fields are X and both scale fields are 0.0. Explicit keys in either order, constant members and a context-determined pattern give the same result. The indexed pattern also calls pick twice. A positional pattern and explicit allocation and stores give n values 5 and 7, scale values 3.5 and 1.5 and one call."
+    },
+    {
+      "suite": "sv",
+      "name": "containers::cast_to_dynamic_array",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_dynamic_concat_cast",
+      "note": "xezim 0.11.7 gives the cast of {pair[pick()], data} two elements, 8 and 0. The array data holds 5 and -3 and pick runs once. The same concatenation without a cast and the cast with both data elements named individually give 8, 5 and -3. Casting data alone preserves both elements. The failure also occurs with a constant first item or a dynamic array as the cast target."
     }
   ]
 }

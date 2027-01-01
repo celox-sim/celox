@@ -1322,6 +1322,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "containers::cast_to_dynamic_array at 4038:3: assert_eq tail: expected 0xf07, got 0xaf0",
+      "expectation": "Simulation",
+      "name": "containers::cast_to_dynamic_array",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

@@ -613,8 +613,7 @@ fn enter_kind(
                     || virtual_interfaces::holds_virtual_interface(shape, tree, session, dimensions)
                     || (shape.chandle && !shape.unpacked.is_empty())
                     || shape.container().is_some_and(|container| {
-                        container.element.is_chandle()
-                            || container.is_record_sequence(&session.types)
+                        container.element.is_chandle() || container.is_dynamic_sequence()
                     })
             }) {
                 // A cast to an assignment-compatible type gives its
