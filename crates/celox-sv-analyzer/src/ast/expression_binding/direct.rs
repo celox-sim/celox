@@ -695,6 +695,21 @@ fn bit_stream_cast(
     else {
         return false;
     };
+    // A static cast provides an assignment context (10.8). Keep the
+    // elements of an unpacked concatenation (10.10) separate even when
+    // its operands could form an integral or string concatenation.
+    if matches!(
+        native.expression(ungroup(operand, native)).kind,
+        ExprKind::Concatenation(_)
+    ) && matches!(
+        session.types.data(target),
+        semantic_types::TyData::Array {
+            kind: semantic_types::ArrayKind::Dynamic | semantic_types::ArrayKind::Queue { .. },
+            ..
+        }
+    ) {
+        return false;
+    }
     let Ok(source) = expression_types::type_of(tree, session, operand, native, dimensions) else {
         return false;
     };
@@ -1764,7 +1779,7 @@ pub(in crate::ast) fn cast_shape(
                     )
                 })
                 || ty.container().is_some_and(|container| {
-                    container.element.is_chandle() || container.is_record_sequence(&session.types)
+                    container.element.is_chandle() || container.is_dynamic_sequence()
                 })
         })
         .map(|ty| procedural::dimensions_from_type(&ty)))

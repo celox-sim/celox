@@ -800,33 +800,23 @@ fn fixed_size_arrays_of_other_elements_check_dynamic_array_sizes() {
 }
 
 #[test]
-fn casts_to_containers_assigned_to_fixed_size_arrays_are_unsupported() {
-    // A cast to a queue type is a queue value (6.24.1, 6.24.3), which a
-    // fixed-size array takes element by element (7.6). That assignment reads
-    // the elements of a container variable only; a cast value is rejected,
-    // not lowered as some other assignment.
+fn fixed_size_arrays_check_the_length_of_a_cast_to_a_queue() {
+    // The cast produces a queue (6.24.1, 6.24.3). As for a queue
+    // variable, assigning it to a fixed-size array checks the length
+    // at run time (7.6), including for an empty source.
     for body in [
         "typedef int queue_t [$]; int q [$]; int f [2]; initial f = queue_t'(q);",
-        "typedef bit queue_t [$]; bit [7:0] a; bit f [8]; initial f = queue_t'(a);",
+        "typedef bit queue_t [$]; bit [7:0] a; bit f [7]; initial f = queue_t'(a);",
     ] {
         let source = format!("module Top; {body} endmodule");
-        let Err(error) = celox::Simulation::from_sv_sources(
+        let mut sim = celox::Simulation::from_sv_sources(
             vec![(source.as_str(), Path::new("casts.sv"))],
             "Top",
         )
-        .build() else {
-            panic!("a cast to a container was assigned to a fixed-size array: {body}");
-        };
-        let error = error
-            .to_string()
-            .replace('│', " ")
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        assert!(
-            error.contains("assignment of an array that is not dynamically sized"),
-            "{body}: {error}"
-        );
+        .build()
+        .unwrap();
+        let error = sim.run_until(1).unwrap_err().to_string();
+        assert!(error.contains("differ in size"), "{body}: {error}");
     }
 }
 

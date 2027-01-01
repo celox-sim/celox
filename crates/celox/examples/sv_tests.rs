@@ -8046,6 +8046,104 @@ void fill(const svOpenArrayHandle row) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_concatenated_arrays_convert_each_numeric_element() {
+        let sv = r#"module top;
+    typedef int list_t[];
+    typedef real samples_t[];
+    import "DPI-C" context function int check_list(input int a[]);
+    import "DPI-C" function int check_samples(input real a[]);
+    real data[5:4], tail[$];
+    byte signed neg[];
+    shortint unsigned pos[$];
+    initial begin
+        data[5] = -1.5;
+        data[4] = 2.5;
+        tail.push_back(4.1);
+        if (!check_list(list_t'({data, tail})))
+            $fatal(1, "rounding");
+        neg = new[1];
+        neg[0] = -2;
+        pos.push_back(16'hfffe);
+        if (!check_samples(samples_t'({neg, pos, 0.5})))
+            $fatal(1, "signedness");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int check_list(const svOpenArrayHandle a) {
+    const int *p = svGetArrayPtr(a);
+    return p && svSize(a, 1) == 3 && p[0] == -2 && p[1] == 3 && p[2] == 4;
+}
+int check_samples(const svOpenArrayHandle a) {
+    const double *p = svGetArrayPtr(a);
+    return p && svSize(a, 1) == 3 && p[0] == -2.0 && p[1] == 65534.0 && p[2] == 0.5;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_cast_sequences_keep_elements_and_zero_based_bounds() {
+        let sv = r#"module top;
+    typedef int list_t[];
+    typedef real samples_t[$];
+    typedef bit bits_t[$];
+    bit bits[8];
+    int copy[2];
+    import "DPI-C" context function int check_list(input int a[]);
+    import "DPI-C" function int check_samples(input real a[]);
+    int a[7:6], b[$];
+    real s[3:4];
+    int calls;
+    function automatic int pick();
+        ++calls;
+        return 7;
+    endfunction
+    initial begin
+        a[7] = 5;
+        a[6] = -3;
+        s[3] = 1.25;
+        s[4] = 2.5;
+        b.push_back(a[6]);
+        if (check_list(list_t'(a)) != 47)
+            $fatal(1, "converted fixed array");
+        copy = list_t'(a);
+        bits = bits_t'(8'ha3);
+        if (check_list(list_t'(copy)) != 47 ||
+            {bits[0], bits[1], bits[2], bits[3], bits[4], bits[5], bits[6], bits[7]} != 8'ha3)
+            $fatal(1, "cast assigned to fixed array");
+        if (check_list(list_t'({4.5, -2.5})) != 47)
+            $fatal(1, "real items");
+        if (check_list(list_t'({8'sd5, -8'sd3})) != 47)
+            $fatal(1, "separate elements");
+        if (check_list(list_t'({a[pick()], b})) != 47 || calls != 1)
+            $fatal(1, "concatenation");
+        if (check_samples(samples_t'(s)) != 1)
+            $fatal(1, "real queue");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+static int pair(const svOpenArrayHandle a) {
+    return svSize(a, 1) == 2 && svLeft(a, 1) == 0 && svRight(a, 1) == 1;
+}
+int check_list(const svOpenArrayHandle a) {
+    const int *p = svGetArrayPtr(a);
+    return p && pair(a) ? p[0] * 10 + p[1] : -1;
+}
+int check_samples(const svOpenArrayHandle a) {
+    const double *p = svGetArrayPtr(a);
+    return p && pair(a) && p[0] == 1.25 && p[1] == 2.5;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_typed_dynamic_patterns_supply_the_open_array() {
         let sv = r#"module top;
     typedef struct { int n; real scale; } item_t;

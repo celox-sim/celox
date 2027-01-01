@@ -1646,6 +1646,10 @@ pub enum ContainerOp {
     /// second argument builds a sequence from the first argument's bits,
     /// evaluating the array once as in [`Self::Fixed`].
     Convert,
+    /// Assign each numeric element of a concatenation item (10.10).
+    ConvertElements {
+        signed: bool,
+    },
     /// A new sequence of the elements of the sequence in the first argument
     /// and then those of the one in the second.
     Concat,

@@ -3551,6 +3551,31 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "execute",
                             "assert_eq structs: expected 0x1, got 0x0",
                         ),
+                        ("icarus", "containers::numeric_array_concatenation") => (
+                            "compile_error",
+                            "compile",
+                            "the type of the variable 'tail' doesn't match the context type.",
+                        ),
+                        ("verilator", "containers::numeric_array_concatenation") => (
+                            "compile_error",
+                            "compile",
+                            "cannot convert ‘VlQueue<double>’ to ‘const VlQueue<unsigned int>&’",
+                        ),
+                        ("icarus", "containers::cast_to_dynamic_array") => (
+                            "compile_error",
+                            "compile",
+                            "Array pair needs an array index here.",
+                        ),
+                        ("verilator", "containers::cast_to_dynamic_array") => (
+                            "compile_error",
+                            "compile",
+                            "Unsupported: static cast to 'int$[]' from 'int$[7:6]'",
+                        ),
+                        ("xezim", "containers::cast_to_dynamic_array") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq tail: expected 0xf07, got 0xaf0",
+                        ),
                         (
                             "icarus",
                             "containers::casts_of_dynamic_arrays_to_fixed_size_ones_check_the_size",
