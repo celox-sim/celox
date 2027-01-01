@@ -85,8 +85,8 @@ struct AnonymousType {
     marker: Option<usize>,
 }
 
-// The C compiler fixes each record layout before the builder applies any
-// top-level parameter overrides. Match the final helper imports at link time.
+// Check the final helper imports at link time even with explicit options:
+// a builder can override a parameter differently from the compiled model.
 type RecordLayouts = BTreeMap<String, u64>;
 
 struct Subroutine {
@@ -657,7 +657,11 @@ impl Bindings {
                     // Check generate membership before recording any linkage or
                     // inserting a registration for this group.
                     let direct = !task && decl.import && !context;
-                    if types.is_none() && (group_index != 0 || !direct) {
+                    if types.is_none()
+                        && (group_index != 0
+                            || !direct
+                            || unit.is_some_and(|unit| scopes.needs_instance_check(file, unit)))
+                    {
                         types = match unit {
                             Some(unit) => {
                                 scopes.scope(file, unit, (group_index != 0).then_some(*item))
@@ -1601,6 +1605,19 @@ pub enum DpiLogicPartSelectAbi {
     Value,
 }
 
+/// Settings used when generating DPI-C adapters. Match the top modules
+/// and parameter values supplied to the simulation builder.
+#[derive(Debug, Clone, Default)]
+pub struct DpiSourceOptions {
+    /// The ABI for the second argument of `svPutPartSelectLogic`.
+    pub logic_part_select: DpiLogicPartSelectAbi,
+    /// Explicit SystemVerilog tops. An empty list includes all source roots.
+    pub tops: Vec<String>,
+    /// Overrides for a single top, using the SV literals accepted by
+    /// [`crate::SimulatorBuilder::param_literal`].
+    pub parameters: BTreeMap<String, String>,
+}
+
 /// Prepared DPI-C sources and callbacks for a SystemVerilog design.
 /// Use [`crate::SimulatorBuilder::dpi_sources`] to link each simulation.
 #[derive(Debug, Default)]
@@ -1645,6 +1662,47 @@ impl DpiSources {
         libraries: &[PathBuf],
         logic_part_select: DpiLogicPartSelectAbi,
     ) -> Result<Self, super::DpiError> {
+        Self::prepare_with_options(
+            sources,
+            native,
+            includes,
+            libraries,
+            &DpiSourceOptions {
+                logic_part_select,
+                ..Default::default()
+            },
+        )
+    }
+
+    /// Like [`Self::prepare`], with explicit settings for the C ABI and
+    /// the SystemVerilog instances that supply callback types and bounds.
+    ///
+    /// ```no_run
+    /// # fn link(mut sources: Vec<(String, std::path::PathBuf)>, model_c: std::path::PathBuf)
+    /// # -> Result<(), Box<dyn std::error::Error>> {
+    /// let options = celox::DpiSourceOptions {
+    ///     tops: vec!["Top".into()],
+    ///     parameters: [("N".into(), "3".into())].into(),
+    ///     ..Default::default()
+    /// };
+    /// let model = celox::DpiSources::prepare_with_options(
+    ///     &mut sources, &[model_c], &[], &[], &options,
+    /// )?;
+    /// let files = sources.iter().map(|(sv, path)| (sv.as_str(), path.as_path())).collect();
+    /// let builder = celox::Simulation::from_sv_sources(files, "Top").param_literal("N", "3");
+    /// // SAFETY: the trusted model matches the declarations for this value of N.
+    /// let mut sim = unsafe { builder.dpi_sources(&model)? }.build()?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn prepare_with_options(
+        sources: &mut [(String, PathBuf)],
+        native: &[PathBuf],
+        includes: &[PathBuf],
+        libraries: &[PathBuf],
+        options: &DpiSourceOptions,
+    ) -> Result<Self, super::DpiError> {
+        let logic_part_select = options.logic_part_select;
         if logic_part_select == DpiLogicPartSelectAbi::Value
             && !libraries.is_empty()
             && !cfg!(target_os = "linux")
@@ -1671,7 +1729,7 @@ impl DpiSources {
             native,
             includes,
             libraries,
-            logic_part_select,
+            options,
             &mut layouts,
             &runtime_prefix,
         )
@@ -1699,10 +1757,11 @@ impl DpiSources {
         native: &[PathBuf],
         includes: &[PathBuf],
         libraries: &[PathBuf],
-        logic_part_select: DpiLogicPartSelectAbi,
+        options: &DpiSourceOptions,
         layouts: &mut RecordLayouts,
         runtime: &str,
     ) -> Result<Option<tempfile::TempDir>, String> {
+        let logic_part_select = options.logic_part_select;
         if native.is_empty() && (libraries.is_empty() || !cfg!(target_os = "linux")) {
             return Ok(None);
         }
@@ -1721,9 +1780,18 @@ impl DpiSources {
         let scopes = sources
             .iter()
             .any(|(text, _)| text.contains("\"DPI-C\"") || text.contains("\"DPI\""))
-            .then(|| CallbackScopes::parse(sources))
-            .transpose()
-            .map_err(|e| e.to_string())?;
+            .then(|| {
+                let tops: Vec<_> = options.tops.iter().map(String::as_str).collect();
+                let mut parameters = Vec::new();
+                for (name, literal) in &options.parameters {
+                    let value = celox_sv_analyzer::typecheck::parse_parameter_literal(literal)
+                        .ok_or_else(|| format!("invalid SV parameter literal `{literal}`"))?;
+                    parameters.push((name.clone(), value));
+                }
+                CallbackScopes::parse_for_design(sources, &tops, &parameters)
+                    .map_err(|e| e.to_string())
+            })
+            .transpose()?;
         if let Some(scopes) = &scopes {
             for (file, (text, _)) in sources.iter().enumerate() {
                 bindings.collect(file, scopes, text)?;

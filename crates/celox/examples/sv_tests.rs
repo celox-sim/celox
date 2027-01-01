@@ -258,8 +258,17 @@ fn run(options: &Options) -> Result<(), String> {
         return Ok(());
     }
     let native = if rewrite {
-        celox::DpiSources::prepare(&mut texts, &options.native, &options.includes, &[])
-            .map_err(|error| error.to_string())?
+        celox::DpiSources::prepare_with_options(
+            &mut texts,
+            &options.native,
+            &options.includes,
+            &[],
+            &celox::DpiSourceOptions {
+                tops: options.top.iter().cloned().collect(),
+                ..Default::default()
+            },
+        )
+        .map_err(|error| error.to_string())?
     } else {
         celox::DpiSources::default()
     };
@@ -906,6 +915,31 @@ int exercise(int v, int *out) {
         options.native.push(fixture(dir.path(), "stimulus.c", c));
         options.four_state = four_state;
         run(&options)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_explicit_top_ignores_unrelated_roots() {
+        let dir = tempfile::tempdir().unwrap();
+        let sv = r#"module selected;
+    import "DPI-C" context function int value();
+    initial if (value() != 42) $fatal(1, "wrong value");
+endmodule
+module unused;
+    import "DPI-C" function int value();
+endmodule"#;
+        let mut options =
+            fixture_options(vec![fixture(dir.path(), "top.sv", sv)], Mode::Simulation);
+        options.native.push(fixture(
+            dir.path(),
+            "model.c",
+            "int value(void) { return 42; }",
+        ));
+        options.top = Some("selected".into());
+        run(&options).unwrap();
+        options.top = None;
+        let error = run(&options).unwrap_err();
+        assert!(error.contains("incompatible DPI-C signatures"), "{error}");
     }
 
     #[cfg(unix)]
@@ -4415,6 +4449,40 @@ int update(int n) { return n+1; }"#,
             false,
         )
         .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_declarations_in_generated_children_require_a_live_instance() {
+        let model = r#"#include "sv_dpi.h"
+int sample_value(int x) { return x+1; }"#;
+        for decl in [
+            r#"import "DPI-C" context function shortint sample_value(input shortint x);"#,
+            r#"import "DPI-C" function int sample_value(input int x);"#,
+            r#"import "DPI-C" context task sample_value(input int x);"#,
+        ] {
+            let sv = format!(
+                r#"module Leaf;
+    {decl}
+endmodule
+module Wrapper; Leaf sub(); endmodule
+module Gate #(parameter bit ENABLE = 1);
+    if (ENABLE) begin: g Wrapper w(); end
+endmodule
+module top;
+    Gate #(0) off_gate();
+    import "DPI-C" context function int sample_value(input int x);
+    initial if (sample_value(41) != 42) $fatal(1, "disabled");
+endmodule"#
+            );
+            run_dpi(&sv, model, false).unwrap();
+            let both = sv.replace(
+                "Gate #(0) off_gate();",
+                "Gate #(0) off_gate(); Gate #(1) on_gate();",
+            );
+            let error = run_dpi(&both, model, false).unwrap_err();
+            assert!(error.contains("incompatible DPI-C signatures"), "{error}");
+        }
     }
 
     #[cfg(unix)]

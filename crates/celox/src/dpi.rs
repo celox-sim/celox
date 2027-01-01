@@ -26,7 +26,7 @@ mod sources;
 #[cfg(feature = "host-runtime")]
 pub(crate) use sources::Instance;
 #[cfg(feature = "host-runtime")]
-pub use sources::{DpiLogicPartSelectAbi, DpiSources};
+pub use sources::{DpiLogicPartSelectAbi, DpiSourceOptions, DpiSources};
 
 /// Where the C functions of DPI-C imports are found.
 ///
@@ -237,9 +237,9 @@ impl DpiSymbols {
     }
 }
 
-/// Load the shared library at `path`, binding every symbol it refers to now:
-/// one Celox does not provide, such as `svGetScope` of a context import's C
-/// code (IEEE 1800-2023 35.5.3), fails the load instead of the first call.
+/// Bind the library's symbols at load time. A direct load has no DPI
+/// runtime, so an unresolved `svGetScope` fails here. A prepared model
+/// supplies that symbol for context imports (IEEE 1800-2023 35.5.3).
 ///
 /// # Safety
 ///
