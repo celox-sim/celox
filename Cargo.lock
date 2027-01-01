@@ -535,7 +535,7 @@ dependencies = [
  "celox-design",
  "celox-sir",
  "celox-state-layout",
- "cranelift 0.139.0",
+ "cranelift 0.139.1",
  "cranelift-frontend 0.139.1",
  "cranelift-jit",
  "cranelift-module 0.139.1",
@@ -1213,9 +1213,9 @@ dependencies = [
 
 [[package]]
 name = "cranelift"
-version = "0.139.0"
+version = "0.139.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ce823599b0244792ffef3d712c093a70b33fb50592ab0d27893f0e2ca928a39f"
+checksum = "de5775ba91eee8e0d37050f911323c7b871b28aa2678c8ee9ef687950818944b"
 dependencies = [
  "cranelift-codegen 0.139.1",
  "cranelift-frontend 0.139.1",
