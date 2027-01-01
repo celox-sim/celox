@@ -298,7 +298,7 @@ impl Plan<'_> {
         let unit = g.unit_leaving(true, |g| {
             let time = g.load(cx.slots.now, SCHEDULER_TIME_WIDTH);
             let mut guards = guarded.then(|| {
-                ordered::Guards::new(g, self.service_function.expect("native budget guards"))
+                ordered::Guards::new(self.service_function.expect("native budget guards"))
             });
             let finish_exit = g.exit_block(SchedulerExit::Finish);
             let internal_exit = g.exit_block(SchedulerExit::Internal);
