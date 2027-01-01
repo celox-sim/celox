@@ -1043,37 +1043,30 @@ impl BodyBuilder<'_, '_, '_> {
         if nonblocking {
             return Err(unsupported("nonblocking assignment to a class property"));
         }
-        // An embedded covergroup is assigned in the `new` method of its
-        // class alone (IEEE 1800-2023 19.4). There the subroutine that
-        // constructs it takes the object being constructed, so only `this`
-        // names the variable: through another handle of the class, which
-        // the standard does not exclude, it is not supported.
-        if let Some(receiver) = receiver
-            && !matches!(
-                &native.expression(expression_binding::ungroup(receiver, native)).kind,
-                celox_sv_syntax::ExprKind::Name(name) if name.spelling == classes::THIS
-            )
-            && covergroups::embedded_property(&property, &self.session.types)
-        {
-            if self.dims.constructor
-                && self.dims.class_scope.as_deref() == Some(property.owner.as_str())
-            {
-                return Err(unsupported(
-                    "covergroup embedded in a class assigned through another handle than `this` (IEEE 1800-2023 19.4)",
-                ));
-            }
-            return Err(AnalyzerError::CovergroupAssignment {
-                owner: property.owner.clone(),
-                name: property.name.clone(),
-            });
+        let embedded = covergroups::embedded_property(&property, &self.session.types);
+        if embedded {
+            expression_binding::check_writable(&property, &self.dims, &self.session.types)?;
         }
-        let handle = expression_binding::object_receiver(
+        let mut handle = expression_binding::object_receiver(
             &self.tree,
             self.session,
             receiver,
             native,
             &self.dims,
         )?;
+        let mut body = Vec::new();
+        if embedded && receiver.is_some() && handle != expression_binding::object_this() {
+            // Capture once: the constructor, optional event sampler and
+            // assignment must use the same object, even for a[f()].cg = new.
+            let ty = classes::handle(&mut self.session.types, &property.owner);
+            let (local, name) = self.hidden(ty);
+            self.rename_expr(&mut handle);
+            body.push(Stmt::Local {
+                name,
+                init: Some(handle),
+            });
+            handle = Expr::Ident(local);
+        }
         let target = dimensions_from_type(&property.r#type);
         let bind = |session: &mut Session, right| {
             expression_binding::bind_value(
@@ -1129,13 +1122,14 @@ impl BodyBuilder<'_, '_, '_> {
         }
         let mut value = match property.r#type.class_in(&self.session.types) {
             Some(class) if op == "=" => {
-                match expression_binding::object_constructor(
+                match expression_binding::objects::constructor_on(
                     &self.tree,
                     self.session,
                     right,
                     native,
                     &self.dims,
                     &class,
+                    embedded.then_some(&handle),
                 )? {
                     Some(call) => call,
                     None => {
@@ -1163,9 +1157,8 @@ impl BodyBuilder<'_, '_, '_> {
             }
             value = expression_binding::string_operand(value, &self.dims);
         }
-        Ok(Some(vec![
-            self.property_store(&property, handle, op, value)?,
-        ]))
+        body.push(self.property_store(&property, handle, op, value)?);
+        Ok(Some(body))
     }
 
     fn virtual_write(&mut self, left: celox_sv_syntax::ExprId) -> Converted<Option<VirtualWrite>> {
