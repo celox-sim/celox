@@ -157,17 +157,19 @@ fn publish_kernel_directly(kernel: &mut celox_sir::ParallelEventKernel<RegionedA
             *application_count.entry(object).or_default() += 1;
         }
     }
-    // Units touching each object's staged (WORKING or sparse) storage, and
-    // the objects whose staged storage a call touches: the call's function
-    // keeps accessing that storage, so it cannot be redirected to STABLE.
-    let mut staged_users = crate::HashMap::<AbsoluteAddr, usize>::default();
+    // Count pairs touching staged storage. The publishing application is
+    // a user, but its evaluation may only read STABLE. A different pair
+    // could have staged a sparse update that this application must flush.
+    // A call keeps accessing the original storage even after a rewrite.
+    let mut staged_pairs = crate::HashMap::<AbsoluteAddr, usize>::default();
     let mut called_staged = crate::HashSet::<AbsoluteAddr>::default();
-    for unit in kernel.units() {
+    for (evaluation, application) in kernel.evaluations.iter().zip(&kernel.applications) {
         let mut staged = crate::HashSet::<AbsoluteAddr>::default();
-        for instruction in unit
+        for instruction in evaluation
             .unit
             .blocks
             .values()
+            .chain(application.unit.blocks.values())
             .flat_map(|block| &block.instructions)
         {
             let addresses = match instruction {
@@ -198,7 +200,7 @@ fn publish_kernel_directly(kernel: &mut celox_sir::ParallelEventKernel<RegionedA
             }
         }
         for object in staged {
-            *staged_users.entry(object).or_default() += 1;
+            *staged_pairs.entry(object).or_default() += 1;
         }
     }
 
@@ -226,7 +228,7 @@ fn publish_kernel_directly(kernel: &mut celox_sir::ParallelEventKernel<RegionedA
                 last_evaluation.get(object) == Some(&index)
                     && application_count.get(object) == Some(&1)
                     && !called_staged.contains(object)
-                    && staged_users.get(object).is_some_and(|&users| users <= 2)
+                    && staged_pairs.get(object) == Some(&1)
             })
             .collect::<crate::HashSet<_>>();
         if candidates.is_empty() {
