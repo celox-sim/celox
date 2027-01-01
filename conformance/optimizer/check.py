@@ -15,6 +15,8 @@ from store_rules import overlap_predicate, state_reads_name
 from gvn_rules import commutative
 from typed_rules import body, compile_mir
 import process_rules
+import cofactor_rules
+import array_search_rules
 import block_rules
 import split_rules
 import forwarding_rules
@@ -87,7 +89,9 @@ MODULES = {
         "split_size", "split_new", "split_barrier", "split_lo", "split_hi", "split_next", "indexed_domain",
         "indexed_bound", "indexed_lane", "indexed_element", "indexed_exit", "region_arms", "region_targets",
         "case_stage", "case_omit", "case_limit", "case_domain", "case_default", "count_minimum",
-        "count_width", "count_rows",
+        "count_width", "count_rows", "array_size", "array_lane", "array_scan", "array_next",
+        "array_decrement", "array_answer", "selected_arm", "selected_value", "selected_input",
+        "clone_binding", "shared_zero",
     ],
     "SirEquivalence": [
         "projected_parity", "valid_optimize", "bypass_empty_jump", "optimizer_correct", "divergence",
@@ -500,6 +504,29 @@ MODULES = {
         "ready", "begin_at", "step", "fit", "run", "replace", "collapse", "all_inputs", "apply", "action",
         "fires",
     ],
+    "SirSubgraph": [
+        "first", "merge", "at_offset", "params", "covers", "unit", "finish_old", "marked_boundary",
+        "same_finish", "identical", "same_eval", "unchanged", "suffix", "refines", "replace", "region",
+        "packed_at", "packed", "commit", "arrive", "run", "transfer_to",
+    ],
+    "SirArraySearch": [
+        "carry", "cleared", "valid", "progress", "witness", "step", "eager", "read_known", "test", "convert",
+        "compare_ok", "reduce_ok", "and_ok", "or_ok", "compute", "one", "loaded",
+    ],
+    "SirArrayLoop": ["stop", "setup", "loop", "advance", "checks", "send", "stop_run", "branch_if", "touch"],
+    "SirArrayScan": [
+        "probe", "equal", "decrement", "advance_run", "current", "later", "walk", "compare_run", "header",
+        "iterations", "visible", "setup_run", "enters", "routes", "apply", "action", "fires",
+    ],
+    "SirCofactor": [
+        "hit", "miss", "stable", "original", "inputs", "fixed", "skip", "emit", "bind", "promote", "use",
+        "run", "same", "clone", "gate_clear", "eval", "zero_use",
+    ],
+    "SirCofactorArm": ["sound", "sound", "send", "run", "start"],
+    "SirCofactorPlan": [
+        "block_eq", "locate", "choose_arm", "execute_arm", "refines", "apply", "action", "committed",
+        "shared", "signed_guard",
+    ],
 }
 ALLOWED = {"propext", "Classical.choice", "Quot.sound"}
 
@@ -536,7 +563,66 @@ INDEXED = "celox-sir-opt/src/optimizer/passes/dataflow/pass_indexed_store_recove
 REGION_EDGE = "celox-sir-opt/src/optimizer/passes/control_flow/pass_guarded_region_sinking/same_predicate.rs"
 CASE_EDGE = "celox-sir-opt/src/optimizer/passes/control_flow/pass_sparse_case_dispatch.rs"
 COUNT_LOOP = "celox-sir-opt/src/optimizer/passes/dataflow/pass_loop_idiom.rs"
+ARRAY_SEARCH = "celox-sir-opt/src/optimizer/passes/dataflow/pass_masked_array_any.rs"
+REGION_ROOT = "celox-sir-opt/src/optimizer/passes/control_flow/pass_guarded_region_sinking.rs"
 MUTATIONS = [
+    (
+        "selected_arm", REGION_ROOT, "self.true_arm", "self.false_arm", cofactor_rules.method,
+        r"_0 = copy \(_1\.2:", "_0 = copy (_1.3:",
+    ),
+    (
+        "selected_value", REGION_ROOT, "ConditionalArm::Value(true_value)", "ConditionalArm::Value(false_value)",
+        "pass_guarded_region_sinking::conditional_source",
+        r"(?s)( = copy \(\(\(\*_2\) as Mux\)\.2: celox_sir::RegisterId\);\s+)(_\d+)"
+        r"( = copy \(\(\(\*_2\) as Mux\)\.3: [^;]+;\s+_\d+ = [^;]*::Value\(copy )_\d+",
+        r"\1\2\3\2",
+    ),
+    (
+        "selected_input", REGION_ROOT, "if lhs == condition {\n                rhs",
+        "if lhs == condition {\n                lhs", "pass_guarded_region_sinking::conditional_source",
+        r"(?s)(_\d+)( = copy \(\(\(\*_2\) as Binary\)\.1: celox_sir::RegisterId\);\s+)"
+        r"(_\d+)( = copy \(\(\(\*_2\) as Binary\)\.3: [^;]+;.*?_\d+ = copy )\3;",
+        r"\1\2\3\4\1;",
+    ),
+    (
+        "clone_binding", REGION_EDGE, "replacements.insert(old_dst, new_dst)",
+        "replacements.insert(old_dst, old_dst)", "build_same_predicate_arm",
+        r"(HashMap::<celox_sir::RegisterId, celox_sir::RegisterId, [^;]+>::insert\(move _\d+, copy )"
+        r"(_\d+), copy _\d+\)", r"\1\2, copy \2)",
+    ),
+    (
+        "shared_zero", REGION_EDGE, "SIRValue::new(0u8)", "SIRValue::new(1u8)",
+        "build_same_predicate_arm::{closure#0}", "const 0_u8", "const 1_u8",
+    ),
+    (
+        "array_size", ARRAY_SEARCH, "key_count.saturating_add(8)", "key_count.saturating_add(9)",
+        lambda text: array_search_rules.method(text, "recognize_orientation"),
+        r"const 8_usize", "const 9_usize",
+    ),
+    (
+        "array_lane", ARRAY_SEARCH, "let lane = width - 1 - part_index;", "let lane = width - 2 - part_index;",
+        lambda text: array_search_rules.method(text, "match_compare_pack"),
+        r"SubWithOverflow\(copy _3, const 1_usize\)", "SubWithOverflow(copy _3, const 2_usize)",
+    ),
+    (
+        "array_scan", ARRAY_SEARCH,
+        "UnaryOp::CountTrailingZeros,\n                remaining,",
+        "UnaryOp::CountLeadingZeros,\n                remaining,",
+        array_search_rules.APPLY, r"(?s)\A(.*CountTrailingZeros;.*?)CountTrailingZeros;", r"\1CountLeadingZeros;",
+    ),
+    (
+        "array_next", ARRAY_SEARCH, "compare_ids.get(index + 1)", "compare_ids.get(index + 2)",
+        array_search_rules.APPLY, r"AddWithOverflow\(copy (_\d+), const 1_usize\)",
+        r"AddWithOverflow(copy \1, const 2_usize)",
+    ),
+    (
+        "array_decrement", ARRAY_SEARCH, "mask_one, SIRValue::new(1u8)", "mask_one, SIRValue::new(2u8)",
+        array_search_rules.APPLY, r"(?s)\A(.*?SIRValue::new::<u8>\(const )1_u8", r"\g<1>2_u8",
+    ),
+    (
+        "array_answer", ARRAY_SEARCH, "false_value, SIRValue::new(0u8)", "false_value, SIRValue::new(1u8)",
+        array_search_rules.APPLY, r"const 0_u8", "const 1_u8",
+    ),
     (
         "count_width", COUNT_LOOP, "maximum < (1usize << width)", "maximum <= (1usize << width)",
         "width_can_represent", r"_0 = Lt\(copy _2,", "_0 = Le(copy _2,",
