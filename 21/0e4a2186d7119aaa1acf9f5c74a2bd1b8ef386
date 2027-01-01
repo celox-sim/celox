@@ -1,1 +1,6 @@
-Correct the advisory job link in the PR description. No source changes.
+Revision history for #7883:
+
+rev 2 (rebase) 2027-01-01 09:26 UTC — Correct the advisory job link in the PR description. No source changes.
+rev 1 (initial) 2027-01-01 09:26 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7883,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"dec9fe99e27d9572f54dea0a250d0e50874deef0","timestamp_iso":"2027-01-01T09:26:51Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"dec9fe99e27d9572f54dea0a250d0e50874deef0","new_sha":"210e4a2186d7119aaa1acf9f5c74a2bd1b8ef386","timestamp_iso":"2027-01-01T09:26:51Z","reason":"Correct the advisory job link in the PR description. No source changes.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/dec9fe99e27d9572f54dea0a250d0e50874deef0...210e4a2186d7119aaa1acf9f5c74a2bd1b8ef386"}]} -->
