@@ -65,12 +65,16 @@ import x86_cfg_rules
 import x86_component_rules
 import x86_constant_rules
 import x86_dedup_rules
+import x86_facts_rules
 import x86_frame_rules
 import x86_immediate_rules
 import x86_index_rules
+import x86_interval_rules
 import x86_range_rules
+import x86_selection_rules
 import x86_shift_rules
 import x86_store_rules
+import x86_transfer_rules
 
 
 @lru_cache(maxsize=2048)
@@ -327,7 +331,7 @@ X86 = "celox-backend-x86"
 SIR = "celox-sir-opt"
 
 
-PROJECTED_IMPORTS = ("MirVisitor", "MirArithmetic", "SirLattice", "SirPieces")
+PROJECTED_IMPORTS = ("MirVisitor", "MirArithmetic", "MirNativeFoldModel", "SirLattice", "SirPieces")
 
 
 class OriginalRules:
@@ -394,6 +398,10 @@ def _parts(root, mir=None, originals=None):
     yield read(constant_rules, ARM, arm)
     yield read(x86_constant_rules, X86, x86.with_suffix("") / "constants.rs")
     yield read(x86_algebra_rules, X86, x86.with_suffix("") / "algebraic.rs")
+    yield read(x86_facts_rules, X86, x86.with_suffix("") / "known_bits.rs")
+    yield read(x86_interval_rules, X86, x86.with_suffix("") / "known_bits.rs")
+    yield read(x86_transfer_rules, X86, x86.with_suffix("") / "known_bits.rs")
+    yield read(x86_selection_rules, X86, x86.with_suffix("") / "known_bits.rs")
 
 
     yield read(x86_component_rules, X86, x86.with_suffix("") / "algebraic.rs")

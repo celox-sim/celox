@@ -361,6 +361,8 @@ scheduling and the Rust frontend are outside this theorem.
 | [Register compaction](MirCompaction.lean) | Renumber scalar sources and destinations with an order-preserving map and carry spill metadata to the corresponding slot. |
 | [x86 scalar pipeline](MirNativePass.lean) | Embed the scalar passes in the named graph and prove validity after address changes, copy rewriting and removal of unused instructions. Constant index folding checks the original and proposed static offsets, with pointer operands exempt from frame selection. Constant deduplication uses a new table per block, redirects uses including phi inputs across the graph, and erases duplicate definitions. |
 | [x86 arithmetic and masks](MirNativeMask.lean) | Prove mask-chain and component rewrites with fresh helper definitions. Combine and cancel [immediate shifts](MirShiftLaws.lean). For a [wide AND](MirShiftExchange.lean), count phi operands and relate the modified register to its sole consumer across loop iterations. The proofs account for shared sources, 32-bit zero extension and allocator limits. |
+| [Known bits](MirKnownExpr.lean) | Prove soundness of the projected bit and interval transfer functions. Precision may be lost without losing any reachable word. |
+| [Known bits on cycles](MirKnownAnalysis.lean) | Derive inductive facts from the computed worklist solution across repeated visits. Check assertions about a value at its definition and use sites. |
 
 ### Connection to the Rust implementation
 

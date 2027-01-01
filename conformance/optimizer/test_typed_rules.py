@@ -1,5 +1,6 @@
 import unittest
 
+from x86_facts_rules import BASE, Parser
 from typed_rules import PathReader, blocks, check_inputs, declaration, dispatch, integer_constant, match
 
 
@@ -125,3 +126,18 @@ class TypedRuleTests(unittest.TestCase):
             with self.subTest(wrong=wrong), self.assertRaises(ValueError):
                 reader.label = "bb5"
                 reader.block("_0 = copy $value; goto -> @done;")
+
+    def test_known_bits_precedence_and_parentheses(self):
+        x = ("zero", "a")
+        y = ("one", "b")
+        self.assertEqual(
+            Parser("!self.zero&other.one^value|mask", BASE).parse(),
+            ("|", ("^", ("&", ("!", x), y), "x"), "m"),
+        )
+        self.assertEqual(
+            Parser("!(self.zero&other.one).trailing_zeros()", BASE).parse(),
+            ("!", ("trailing_zeros", ("&", x, y))),
+        )
+        for bad in ("!()", "0|value)", "(self.zero", "value&", "mask/64"):
+            with self.subTest(bad=bad), self.assertRaises((ValueError, KeyError)):
+                Parser(bad, BASE).parse()
