@@ -1312,6 +1312,17 @@
     },
     {
       "category": "Types",
+      "detail": "unpacked_structs::typed_dynamic_array_patterns at 3590:3: assert_eq first: expected 0x35, got 0x0",
+      "expectation": "Simulation",
+      "name": "unpacked_structs::typed_dynamic_array_patterns",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "unpacked_structs::whole_record_property_array_references at 2981:3: assert_eq good: expected 0x1f, got 0x1",
       "expectation": "Simulation",
       "name": "unpacked_structs::whole_record_property_array_references",

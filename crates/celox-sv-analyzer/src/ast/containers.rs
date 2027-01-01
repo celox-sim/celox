@@ -517,13 +517,16 @@ impl ContainerType {
         virtual_interfaces::of_type(table, self.key_id(table)?)
     }
 
-    pub(super) fn is_record_sequence(&self, table: &semantic_types::TyTable) -> bool {
+    pub(super) fn is_dynamic_sequence(&self) -> bool {
         self.fixed.is_none()
             && matches!(
                 self.layout.kind,
                 ContainerKind::Dynamic | ContainerKind::Queue { .. }
             )
-            && self.element_is_unpacked_struct(table)
+    }
+
+    pub(super) fn is_record_sequence(&self, table: &semantic_types::TyTable) -> bool {
+        self.is_dynamic_sequence() && self.element_is_unpacked_struct(table)
     }
 
     /// Whether the container's elements are of an unpacked structure type
@@ -760,6 +763,19 @@ pub(super) fn native_type(
     dims: &PackedDimensions,
 ) -> Converted<Option<Arc<ContainerType>>> {
     let ungrouped = expression_binding::ungroup(id, native);
+    if matches!(
+        native.expression(ungrouped).kind,
+        ExprKind::Pattern {
+            target: Some(_),
+            ..
+        }
+    ) && std::ptr::eq(native, tree.declarations())
+        && let Some(shape) = patterns::typed_shape(ungrouped, tree, dims)?
+        && let Some(storage) = shape.container()
+        && storage.is_dynamic_sequence()
+    {
+        return Ok(Some(storage.clone()));
+    }
     if let ExprKind::Cast { target, .. } = native.expression(ungrouped).kind
         && let Some(shape) = expression_binding::cast_shape(target, native, tree, session, dims)?
         && let Some(storage) = shape.container()
@@ -1309,6 +1325,14 @@ pub(super) fn assignment_value(
             default.into_iter().chain(pairs).collect(),
         ));
     }
+    if target.is_dynamic_sequence()
+        && matches!(
+            native.expression(root).kind,
+            ExprKind::Pattern { target: None, .. }
+        )
+    {
+        return patterns::bind_native(root, native, tree, session, dims, Some(&shape(target)));
+    }
     let items = match &native.expression(root).kind {
         ExprKind::Concatenation(items) => Some(items.clone()),
         ExprKind::Pattern {
@@ -1497,6 +1521,13 @@ pub(super) fn fixed_assignment(
                 || items.iter().any(|item| item.key.is_some())) =>
         {
             if explicit.is_some() {
+                // A typed dynamic pattern supplies a sequence of its
+                // own length. Check it before storing it as a fixed row.
+                if native_type(id, native, tree, session, dims)?
+                    .is_some_and(|source| source.is_dynamic_sequence())
+                {
+                    return argument(id, tree, session, dims, target);
+                }
                 check_fixed_compatible(
                     id,
                     tree,
@@ -2056,7 +2087,7 @@ pub(super) fn check_fixed_compatible(
     assignments::check_types(tree, session, dims, source, target, &|| context.into())
 }
 
-fn element_value(
+pub(super) fn element_value(
     id: ExprId,
     tree: &AnalysisContext<'_>,
     session: &mut Session,
