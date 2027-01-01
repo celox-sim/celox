@@ -12,6 +12,7 @@ from pathlib import Path
 
 from project_rules import from_source, project
 from store_rules import overlap_predicate, state_reads_name
+from gvn_rules import commutative
 from typed_rules import body, compile_mir
 import forwarding_rules
 import segment_rules
@@ -52,6 +53,8 @@ MODULES = {
         "sccp_truth", "sccp_cancel", "sccp_entry", "sccp_imm", "sccp_unary", "sccp_binary", "sccp_jump",
         "positive_one", "proves_equality", "same_width", "edge_dominates", "algebraic_id", "self_id",
         "neutral_id", "unshift_id", "keep_and", "known_self", "self_cmp", "controls_iff", "zero_product",
+        "commutative_table", "order_independent", "gvn_binary", "gvn_mux", "skip_mask_analysis", "wide_load",
+        "two_state_load", "two_state_call", "two_state_division", "plane_seed", "divisor_seed", "plane_need",
         "armKeep_eq", "x86Candidate_eq", "x86Keep_eq", "phi_policy", "mark_policy", "sirKeep_eq",
         "seedParams_eq", "dropBlock_eq", "publication_guard", "covers_nil", "covers_step", "commit_part",
         "exclusive_step", "piece_read", "piece_eq", "piece_contains", "piece_left", "piece_right",
@@ -189,6 +192,38 @@ MODULES = {
         "sliced_update", "alike_done", "combined_done", "same_decisions", "safe_step", "zero_gen",
         "finite_step", "moves_step", "finite_flow", "converges", "both_paths", "reads", "overflow",
     ],
+    "SirPlane": [
+        "edges_subset", "term_subset", "reduce_eq", "truth_value", "selected", "cast", "mux_clear", "basic",
+        "encoding", "records", "mono", "infer", "transfer_param", "argument_use", "next", "enter",
+    ],
+    "SirAlgebraic": [
+        "settled", "executes", "fold", "literal", "identity", "arms_ok", "choice_ok", "observed", "accurate",
+        "logic", "select_left", "select_right", "neutral_value", "all_ones_value", "shift_value",
+        "same_value", "unary_value", "binary_value", "clear_two", "clear_not", "combined", "fact_zero",
+        "fact_one", "zeroProduct_value", "zeroAnd_value", "control_value", "equality_conforms", "self_value",
+        "exec", "sound", "row",
+    ],
+    "SirSccpValue": [
+        "cancellation", "numeric_zero", "neutral_sound", "identity_value", "numeric", "shift", "compare",
+        "logic", "logic_conforms", "unaryOp", "plain_ok", "slice", "collect_dep", "collected", "concatOp",
+        "select", "selectFallback", "core_src",
+    ],
+    "SirSccpQueue": [
+        "bit_not_word", "negate_word", "logic_not_word", "and_reduction", "xor_reduction", "grows",
+        "settled", "written_eq", "defined_edit", "send_grows", "send_keeps", "received", "keeps",
+        "transfer_ok", "propagate_grows", "propagate_keeps", "no_new", "delivered", "keeps", "basic",
+        "grows", "output_eq", "foreign", "complete_self", "complete_other", "complete", "score_le", "drops",
+        "drain", "pop", "fixed", "step", "same_body", "unit", "finish_sound", "trace",
+    ],
+    "SirSccp": [
+        "prune_valid", "extend", "embed", "reachable_path", "prune_path", "prune_rows", "fewer",
+        "same_sites", "available_more", "valid", "reachable_active", "active_filter", "sound", "preserves",
+    ],
+    "SirSSACheck": [
+        "located", "bypass_path", "inside_iff", "inside_prev", "ready_iff", "uses_iff", "check_iff",
+        "well_formed", "equivalent", "backedge", "arity", "dedup", "fifo_decreases", "fifo_complete",
+        "solve_eq_run", "narrow", "repeats", "spinning", "mask_matters",
+    ],
     "SvLowerNBA": [
         "source_to_pipeline", "source_to_optimizer", "normalize_sound", "view_memory", "source_to_optimized",
         "shared_z_observable", "capture_sound", "publish_sound", "slot_sound", "valid_program",
@@ -204,6 +239,8 @@ FAILURE_EDGE = (
     r"\g<1>\4\3\2",
 )
 SCCP = "celox-sir-opt/src/optimizer/passes/control_flow/pass_control_flow_simplify.rs"
+GVN = "celox-sir-opt/src/optimizer/passes/dataflow/pass_gvn.rs"
+MASK_ANALYSIS = "celox-sir-opt/src/optimizer/passes/analysis/sir_analysis.rs"
 MUTATIONS = [
     (
         "seedParams_eq",
@@ -213,6 +250,56 @@ MUTATIONS = [
         "remove_dead_definitions",
         "<celox_sir::BlockId as PartialEq>::eq",
         "<celox_sir::BlockId as PartialEq>::ne",
+    ),
+    (
+        "wide_load", MASK_ANALYSIS, "65..) | SIRInstruction::Call", "66..) | SIRInstruction::Call",
+        "proven_clear_registers::{closure#1}::{closure#0}", "65_usize", "66_usize",
+    ),
+    (
+        "two_state_load", MASK_ANALYSIS, "ty.width() <= 64", "ty.width() <= 65",
+        "proven_clear_registers::{closure#2}::{closure#0}", "64_usize", "65_usize",
+    ),
+    (
+        "two_state_call", MASK_ANALYSIS, "|_| false,\n        |_| true,", "|_| true,\n        |_| true,",
+        "proven_clear_registers::{closure#3}", "const false;", "const true;",
+    ),
+    (
+        "two_state_division", MASK_ANALYSIS, "|_| false,\n        |_| true,", "|_| false,\n        |_| false,",
+        "proven_clear_registers::{closure#4}", "const true;", "const false;",
+    ),
+    (
+        "plane_seed", MASK_ANALYSIS, "if val.mask.is_zero()", "if val.payload.is_zero()",
+        "infer_two_state", r"\.1: num_bigint::BigUint", ".0: num_bigint::BigUint",
+    ),
+    (
+        "divisor_seed", MASK_ANALYSIS, "if !val.payload.is_zero()", "if !val.mask.is_zero()",
+        "infer_two_state", r"\.0: num_bigint::BigUint", ".1: num_bigint::BigUint",
+    ),
+    (
+        "plane_need", MASK_ANALYSIS, "nonzero_imm.contains(*rhs)", "nonzero_imm.contains(*lhs)",
+        "infer_two_state",
+        r"(?s)\A(.*?debug nonzero_imm => (_\d+);.*?debug lhs => (_\d+);.*?debug rhs => (_\d+);.*?"
+        r"= &\2;\s*_\d+ = copy \(\*)\4(?=\);\s*_\d+ = RegisterSet::contains)",
+        r"\1\3",
+    ),
+    (
+        "commutative_table", "celox-design/src/lib.rs",
+        "BinaryOp::Add\n                | BinaryOp::Mul\n                | BinaryOp::And",
+        "BinaryOp::Add\n                | BinaryOp::Sub\n                | BinaryOp::And",
+        commutative, r", 2: bb", ", 1: bb",
+    ),
+    (
+        "order_independent", GVN, "dst.width() <= lhs.width()", "dst.width() >= lhs.width()",
+        "order_independent", r"(_[1-9]\d* = )Le\(move ", r"\1Ge(move ",
+    ),
+    (
+        "gvn_binary", GVN, "PureExprKey::Binary(*op, lhs, rhs)", "PureExprKey::Binary(*op, lhs, lhs)",
+        "pure_expression_key", r"(PureExprKey::Binary\(move _\d+, copy (_\d+), copy )_\d+", r"\1\2",
+    ),
+    (
+        "gvn_mux", GVN, "PureExprKey::Mux(*cond, *then_value, *else_value)",
+        "PureExprKey::Mux(*cond, *then_value, *then_value)", "pure_expression_key",
+        r"(PureExprKey::Mux\(move _\d+, move (_\d+), move )_\d+", r"\1\2",
     ),
     (
         "next_id", "celox-sir-opt/src/optimizer/passes/analysis/shared.rs",
