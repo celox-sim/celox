@@ -92,6 +92,36 @@ struct Kept {
     offset: u32,
 }
 
+/// A slot stores either an integral value or all the bits of a fixed
+/// numeric array. Array assignment between different bounds has already
+/// put the elements in the formal's declaration order (7.6).
+fn slot_shape(builder: &BodyBuilder<'_, '_, '_>, formal: &Formal) -> Option<(u32, bool)> {
+    let ty = &formal.r#type;
+    let (bits, signed) = if ty.unpacked_ranges.is_empty() {
+        let shape =
+            casts::expr_type_from_type(&builder.tree.functions, ty, &builder.dims.const_env)?;
+        (shape.width, shape.signed)
+    } else {
+        let array = array_compatibility::unpacked_array_sizes(
+            &builder.tree.functions,
+            builder.dims.get(&formal.name)?,
+            &builder.dims,
+        )?;
+        let element = match ty.kind() {
+            TypeKind::Real => 64,
+            TypeKind::Shortreal => 32,
+            _ => array.element_width,
+        };
+        let bits = array
+            .dims
+            .into_iter()
+            .try_fold(element, usize::checked_mul)?;
+        (bits, false)
+    };
+    let width = u32::try_from(bits).ok().filter(|&n| n > 0)?;
+    Some((width, signed))
+}
+
 /// Keep the arguments of the covergroup named in `read` that `kept` has not
 /// yet: instance `cg` keeps them at its construction (19.3), and `loads`
 /// reads them back into variables of their names. These are declared with
@@ -118,7 +148,9 @@ fn stored_formals(
         let ty = &formal.r#type;
         let local = builder.declare(&formal.name, ty.clone());
         let stored = match ty.kind() {
-            TypeKind::String | TypeKind::Object | TypeKind::Real | TypeKind::Shortreal => {
+            TypeKind::String | TypeKind::Object | TypeKind::Real | TypeKind::Shortreal
+                if ty.unpacked_ranges.is_empty() =>
+            {
                 let field = classes::field(
                     &builder.tree.functions,
                     ty,
@@ -132,15 +164,18 @@ fn stored_formals(
                 ));
                 Stored::Handle(field)
             }
-            TypeKind::Bit | TypeKind::Logic | TypeKind::Reg | TypeKind::Implicit => {
-                let shape = casts::expr_type_from_type(
-                    &builder.tree.functions,
-                    ty,
-                    &builder.dims.const_env,
-                )
-                .ok_or_else(|| unsupported("covergroup argument type"))?;
-                let (width, signed) = (shape.width as u32, shape.signed);
-                let four_state = ty.kind() != TypeKind::Bit;
+            TypeKind::Bit
+            | TypeKind::Logic
+            | TypeKind::Reg
+            | TypeKind::Implicit
+            | TypeKind::Real
+            | TypeKind::Shortreal => {
+                let (width, signed) = slot_shape(builder, formal)
+                    .ok_or_else(|| unsupported("covergroup argument type"))?;
+                let four_state = !matches!(
+                    ty.kind(),
+                    TypeKind::Bit | TypeKind::Real | TypeKind::Shortreal
+                );
                 let slot = kept.slot;
                 kept.slot += 1;
                 loads.push(assign(
