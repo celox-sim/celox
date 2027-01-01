@@ -344,6 +344,7 @@ impl Heap {
             HAS_FAULT => u64::from(self.has_fault()),
             op @ (crate::containers::NEW..=crate::containers::RSORT
             | crate::containers::CONCAT
+            | crate::containers::CONVERT_ELEMENTS
             | crate::containers::SLICE
             | crate::containers::INDEXED_SLICE
             | crate::containers::REVERSED_SLICE

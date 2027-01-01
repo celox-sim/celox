@@ -446,6 +446,28 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error-UNSUPPORTED: <case>/source_0.sv:16:26: Unsupported: static cast to 'int$[]' from 'int$[7:6]'\n                                            : ... note: In instance 'celox_suite_tb.dut'\n   16 |             data = list_t'(pair);\n      |                          ^\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.052\n%Error: Exiting due to 1 error(s)\n",
+      "expectation": "Simulation",
+      "name": "containers::cast_to_dynamic_array",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Verilator build exit status: 2; see <case>/build.log\nVdut___024root__0.cpp:20:56: error: cannot convert ‘VlQueue<double>’ to ‘const VlQueue<unsigned int>&’\nVdut___024root__0.cpp:30:56: error: cannot convert ‘VlQueue<short unsigned int>’ to ‘const VlQueue<unsigned int>&’\nVdut___024root__0.cpp:37:49: error: cannot convert ‘VlQueue<unsigned int>’ to ‘const VlQueue<double>&’",
+      "expectation": "Simulation",
+      "name": "containers::numeric_array_concatenation",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

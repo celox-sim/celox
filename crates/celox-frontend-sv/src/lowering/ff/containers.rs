@@ -347,9 +347,26 @@ impl Ff<'_, '_> {
         }
         let mut args = args
             .iter()
-            .map(|arg| {
-                arg.clone()
-                    .ok_or_else(|| unsupported("omitted container operand"))
+            .enumerate()
+            .map(|(index, arg)| {
+                let value = arg
+                    .clone()
+                    .ok_or_else(|| unsupported("omitted container operand"))?;
+                // A real assigned to an integral element rounds before its
+                // bits are stored (6.12.1). Apply the conversion before a
+                // later argument can force a snapshot at the element width.
+                if !layout.real
+                    && layout.handle.is_none()
+                    && matches!(operand(op, index, args.len()), Operand::Element)
+                    && self.m.expr_float_precision(&value).is_some()
+                {
+                    return Ok(sv::ir::Expr::Resize {
+                        expr: Box::new(value),
+                        width: layout.width as usize,
+                        signed: layout.signed,
+                    });
+                }
+                Ok(value)
             })
             .collect::<Result<Vec<_>, _>>()?;
         // An update of an element of an outer container reads that element
@@ -468,6 +485,7 @@ impl Ff<'_, '_> {
                 | HighestKey
                 | WithDefault
                 | Convert
+                | ConvertElements { .. }
                 | Concat
                 | Slice
                 | IndexedSlice { .. }
@@ -505,6 +523,7 @@ impl Ff<'_, '_> {
                 | Keyed { .. }
                 | WithDefault
                 | Convert
+                | ConvertElements { .. }
                 | Concat
                 | Slice
                 | IndexedSlice { .. }
@@ -673,6 +692,11 @@ impl Ff<'_, '_> {
                 let first = self.handle(&args[0])?;
                 let second = self.handle(&args[1])?;
                 self.heap_call(code(heap::CONCAT), &[first, second])
+            }
+            ConvertElements { signed } => {
+                let source = self.handle(&args[0])?;
+                let signed = self.constant64(u64::from(signed));
+                self.heap_call(code(heap::CONVERT_ELEMENTS), &[source, signed])
             }
             Convert => {
                 let source = self.handle(&args[0])?;
@@ -1768,6 +1792,7 @@ pub(in crate::lowering) fn operand(op: ContainerOp, index: usize, count: usize) 
         Merge
         | Conditional
         | Convert
+        | ConvertElements { .. }
         | Concat
         | Bound { .. }
         | BitSize { .. }

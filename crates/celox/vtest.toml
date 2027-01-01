@@ -770,6 +770,12 @@ add = ["native-image"]
 [sv.cases."concurrent_assertions::sampled_predicate_live_action"]
 add = ["native-image"]
 
+[sv.cases."containers::cast_to_dynamic_array"]
+add = ["interpreter", "tiered"]
+
+[sv.cases."containers::numeric_array_concatenation"]
+add = ["interpreter", "tiered"]
+
 [sv.cases."floating_point::itor_integer_width"]
 add = ["interpreter", "tiered"]
 
