@@ -40,6 +40,23 @@ dpi_backends! {
         assert!(recorded("unexpected_rows").is_empty());
     }
 
+    fn wrong_record_concatenation_length_stops_before_c(sim) {
+        // SAFETY: one pointer to the fixed array, never dereferenced.
+        @build unsafe {
+            builder(r#"
+                module Top(input bit clk, output int result);
+                    typedef struct { int n; real scale; } item_t;
+                    import "DPI-C" function int unexpected_rows(input item_t a[2]);
+                    item_t q[$];
+                    always_ff @(posedge clk) result = unexpected_rows({q, q});
+                endmodule
+            "#).dpi_function("unexpected_rows", unexpected_rows as *const ())
+        };
+        let error = sim.tick(sim.event("clk")).unwrap_err().to_string();
+        assert!(error.contains("differ in size"), "{error}");
+        assert!(recorded("unexpected_rows").is_empty());
+    }
+
     fn fixed_multidimensional(sim) {
         @build unsafe {
             builder(r#"
