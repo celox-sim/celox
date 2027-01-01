@@ -492,9 +492,8 @@ pub(super) fn render_formatted_message(
                 out.extend_from_slice(&format_time(arg, time_format, field));
                 arg_idx += 1;
             }
-            // The analyzer rewrites each `%p` of a literal format; one of a
-            // format read at run time prints a string in quotes and any
-            // other value as `%0d` does (IEEE 1800-2023 21.2.1.6).
+            // The analyzer rewrites literal formats. For a run-time
+            // format, use the argument type here (21.2.1.6).
             'p' | 'P' if site.sizing == DisplaySizing::Ieee => {
                 let Some(arg) = args.get(arg_idx) else {
                     arg_idx += 1;
@@ -509,6 +508,14 @@ pub(super) fn render_formatted_message(
                         FieldSpec::default(),
                     ));
                     out.push(b'"');
+                } else if arg.float_precision.is_some() {
+                    // Match the unformatted real conversion (%#g)
+                    // used for a literal pattern in the analyzer.
+                    let field = FieldSpec {
+                        alternate: true,
+                        ..FieldSpec::default()
+                    };
+                    out.extend_from_slice(&runtime_event_format_arg(arg, 'g', site.sizing, field));
                 } else {
                     let field = FieldSpec {
                         width: Some(0),
