@@ -384,6 +384,24 @@ MODULES = {
         "all_inputs", "grows", "push_ok", "eligibility", "whole_elements", "bounded", "table_size", "grew",
         "representable", "valid", "merge", "preserve_planes", "barrier", "emitted_register", "observes_same",
     ],
+    "SirLateSplit": [
+        "private_dst", "later", "retained", "explicit", "stays", "skip", "take", "replay", "deliver", "one",
+        "two", "red", "runs", "fit", "select", "assigned", "send", "exec", "edge_eq", "covers", "old",
+        "same_params", "first", "side", "merge", "blocks", "fresh_keys",
+    ],
+    "SirLateTrace": [
+        "existing", "typed", "finish_old", "head_go", "jump_go", "terminal", "final", "runs", "scope",
+        "clear", "run_head", "run_arm", "path", "stopped", "changed", "unchanged", "sound", "head_edges",
+        "arm_edges", "last_edges", "outside", "outside_edges", "ends", "lift", "reachable", "ge", "more",
+        "collapse", "partition", "names", "no_dst", "no_out", "middle", "sub", "names", "original_names",
+        "sub", "from_chunk", "unique",
+    ],
+    "SirLatePass": [
+        "other", "distinct", "head_mem", "arm_mem", "row", "head_use", "arm_use", "used", "kept", "earlier",
+        "prev", "into", "input", "offset", "use", "mux_inputs", "head_defined", "arm_defined",
+        "last_defined", "preserves", "count", "count", "original", "decrease", "atBlock", "elsewhere",
+        "smaller", "progress", "correct", "exhausted", "sound", "all_inputs",
+    ],
     "SvLowerNBA": [
         "source_to_pipeline", "source_to_optimizer", "normalize_sound", "view_memory", "source_to_optimized",
         "shared_z_observable", "capture_sound", "publish_sound", "slot_sound", "valid_program",
