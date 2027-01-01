@@ -59,14 +59,17 @@ import split_rules
 import store_rules
 import typed_rules
 import working_rules
+import x86_algebra_rules
 import x86_bound_rules
 import x86_cfg_rules
+import x86_component_rules
 import x86_constant_rules
 import x86_dedup_rules
 import x86_frame_rules
 import x86_immediate_rules
 import x86_index_rules
 import x86_range_rules
+import x86_shift_rules
 import x86_store_rules
 
 
@@ -390,8 +393,10 @@ def _parts(root, mir=None, originals=None):
     yield read(arithmetic_rules, None, arm, x86)
     yield read(constant_rules, ARM, arm)
     yield read(x86_constant_rules, X86, x86.with_suffix("") / "constants.rs")
+    yield read(x86_algebra_rules, X86, x86.with_suffix("") / "algebraic.rs")
 
 
+    yield read(x86_component_rules, X86, x86.with_suffix("") / "algebraic.rs")
     yield read(cse_rules, ARM, arm)
     yield read(arm_memory_rules, ARM, arm.with_suffix("") / "memory.rs")
     yield read(narrow_rules, ARM, arm.with_suffix("") / "memory.rs")
@@ -442,7 +447,7 @@ def _parts(root, mir=None, originals=None):
     yield read(builder_rules, SIR, passes.parent / "pipeline/builder.rs")
     yield read(block_rules, SIR, memory / "block_opt.rs", passes / "control_flow/pass_optimize_blocks.rs")
     yield read(split_rules, SIR, memory / "pass_split_coalesced_stores.rs")
-
+    yield read(x86_shift_rules, X86, x86.with_suffix("") / "algebraic.rs")
     yield read(indexed_rules, SIR, passes / "dataflow/pass_indexed_store_recovery.rs")
     yield read(fan_rules, SIR, passes / "control_flow/pass_guarded_region_sinking/same_predicate.rs", passes / "control_flow/pass_sparse_case_dispatch.rs")
     yield read(count_rules, SIR, passes / "dataflow/pass_loop_idiom.rs")
