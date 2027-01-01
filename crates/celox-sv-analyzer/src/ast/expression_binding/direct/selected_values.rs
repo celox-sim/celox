@@ -304,19 +304,12 @@ pub(in crate::ast::expression_binding) fn path(
     Ok((parts, None))
 }
 
-/// A call used as an implicit variable has the declared result type
-/// (IEEE 1800-2023 13.4.1). Read a member from the single returned
-/// value, including when a further select is out of range.
-fn call_member(
-    root: ExprId,
-    native: &Declarations,
-    tree: &AnalysisContext<'_>,
-    session: &mut Session,
-    dimensions: &PackedDimensions,
-) -> Converted<Option<Expr>> {
-    use value_selects::Step;
-    let mut base = ungroup(root, native);
-    let callee = loop {
+/// Find the call and its callee under a sequence of member and
+/// array selections such as make().field[i] or make()[i].
+pub(super) fn selected_call(root: ExprId, native: &Declarations) -> Option<(ExprId, ExprId)> {
+    let root = ungroup(root, native);
+    let mut base = root;
+    loop {
         base = match &native.expression(base).kind {
             ExprKind::Select { expression, .. } => ungroup(*expression, native),
             ExprKind::Member {
@@ -324,14 +317,27 @@ fn call_member(
                 separator,
                 ..
             } if separator == "." => ungroup(*expression, native),
-            ExprKind::Call { expression, .. } => break *expression,
-            _ => return Ok(None),
+            ExprKind::Call { expression, .. } if base != root => return Some((base, *expression)),
+            _ => return None,
         };
+    }
+}
+
+/// A call used as an implicit variable has the declared result type
+/// (IEEE 1800-2023 13.4.1). Read a selection from the single returned
+/// value, including when a further select is out of range.
+fn read_call_selection(
+    root: ExprId,
+    native: &Declarations,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+) -> Converted<Option<Expr>> {
+    use value_selects::Step;
+    let Some((base, callee)) = selected_call(root, native) else {
+        return Ok(None);
     };
     let steps = value_selects::steps(root, base, native).ok_or_else(disagreement)?;
-    if !matches!(steps.first(), Some(Step::Member(_))) {
-        return Ok(None);
-    }
     let method = objects::method_result(tree, session, base, native, dimensions)?;
     let Some(result) = method.as_ref().or_else(|| {
         let name = function_name(tree, session, callee, native, dimensions)?;
@@ -344,7 +350,20 @@ fn call_member(
     }) else {
         return Ok(None);
     };
-    if !result.unpacked_ranges().is_empty()
+    if !result.unpacked_ranges().is_empty() && result.container().is_none() {
+        let ty = result.clone();
+        let value = array_value(base, native, tree, session, dimensions)?;
+        // A select directly on a real array reads a floating-point
+        // element. Keep the bits until the selected value is decoded.
+        let value = if matches!(ty.kind(), TypeKind::Real | TypeKind::Shortreal) {
+            Expr::Concat(vec![value])
+        } else {
+            value
+        };
+        return value_selects::read(value, &ty, &steps, native, tree, session, dimensions)
+            .map(Some);
+    }
+    if !matches!(steps.first(), Some(Step::Member(_)))
         || result.container().is_some()
         || (result.members.is_empty() && !result.is_unpacked_struct_in(&session.types))
     {
@@ -388,7 +407,10 @@ fn call_member(
             lsb: ConstExpr::Literal(offset.to_string()),
             signed: ty.is_signed(),
         };
-        if matches!(ty.kind(), TypeKind::Real | TypeKind::Shortreal) && ty.container().is_none() {
+        if matches!(ty.kind(), TypeKind::Real | TypeKind::Shortreal)
+            && ty.container().is_none()
+            && ty.unpacked_ranges().is_empty()
+        {
             if !suffix.is_empty() {
                 return Err(unsupported("bit-select or part-select of a real variable"));
             }
@@ -465,7 +487,7 @@ pub(super) fn selected_value(
         let value = array_value(element, native, tree, session, dimensions)?;
         return value_selects::read(value, &r#type, &steps, native, tree, session, dimensions);
     }
-    if let Some(value) = call_member(root, native, tree, session, dimensions)? {
+    if let Some(value) = read_call_selection(root, native, tree, session, dimensions)? {
         return Ok(value);
     }
     let mut base = root;
