@@ -15,6 +15,8 @@ from store_rules import overlap_predicate, state_reads_name
 from gvn_rules import commutative
 from typed_rules import body, compile_mir
 import process_rules
+import block_rules
+import split_rules
 import forwarding_rules
 import segment_rules
 import partial_rules
@@ -80,7 +82,9 @@ MODULES = {
         "store_reads", "store_keep", "can_redirect", "copy_removed", "phi_control", "phi_eligible",
         "phi_width", "phi_sense", "phi_member", "phi_combine", "segment_write", "segment_read",
         "segment_clip", "process_order", "cfg_order", "cfg_again", "cfg_finish", "hoist_targets",
-        "hoist_shared", "hoist_pair", "hoist_barrier", "hoist_remove",
+        "hoist_shared", "hoist_pair", "hoist_barrier", "hoist_remove", "block_local_order", "cache_origin",
+        "cache_load", "cache_commit", "cache_slice", "block_order", "split_target", "split_source",
+        "split_size", "split_new", "split_barrier", "split_lo", "split_hi", "split_next",
     ],
     "SirEquivalence": [
         "projected_parity", "valid_optimize", "bypass_empty_jump", "optimizer_correct", "divergence",
@@ -452,6 +456,22 @@ MODULES = {
         "optimized_slot",
     ],
     "SvNBAInput": ["source_to_schedule", "valid_ssa", "source_to_ssa_optimizer"],
+    "SirBlockCache": [
+        "kept", "remembered", "next", "exact", "slice", "raw", "replay", "same_planes", "dest", "correct",
+        "record_ok", "all_inputs", "entry", "erased", "body_eq", "finish_eq", "sound", "result", "result",
+        "delayed", "optimize_blocks", "boundary", "both_planes", "caller_mask", "no_drop", "replayed",
+        "from_store", "adjacent", "grouped", "in_use",
+    ],
+    "SirSplitChunks": [
+        "decode", "unsliced", "combined", "together", "bounded", "stores_append", "offsets", "retained",
+        "recorded", "updated", "candidate_ok", "replace_ok", "expand_ok", "pre", "post", "then", "move_many",
+        "move_store", "expr_world", "over_expr",
+    ],
+    "SirSplitStores": [
+        "commute_chunk", "place_ok", "arranged", "direct", "match_code", "reads", "write_ok", "materialized",
+        "built", "placed", "edited", "all_inputs", "action", "input_valid", "packed", "blocked",
+        "partial_write", "overflow",
+    ],
 }
 ALLOWED = {"propext", "Classical.choice", "Quot.sound"}
 
@@ -461,6 +481,9 @@ FAILURE_EDGE = (
     r"switchInt\(move _\d+\) -> \[0: )(bb\d+)(, otherwise: )(bb\d+)",
     r"\g<1>\4\3\2",
 )
+SPLIT_STORE = "celox-sir-opt/src/optimizer/passes/memory/pass_split_coalesced_stores.rs"
+BLOCK_OPT = "celox-sir-opt/src/optimizer/passes/memory/block_opt.rs"
+OPTIMIZE_BLOCKS = "celox-sir-opt/src/optimizer/passes/control_flow/pass_optimize_blocks.rs"
 PROCESS_START = (
     "fn process(&self) -> ExecutionUnitPassManager {\n        let mut passes = self.manager();\n"
     "        if self.on(SirPass::"
@@ -740,6 +763,99 @@ MUTATIONS = [
     (
         "hoist_remove", SHARED_LOAD, "t_block.instructions.remove(0)", "t_block.instructions.remove(1)",
         HOIST_NAME, r"(?s)\A(.*?::remove\(move _\d+, const )0_usize", r"\g<1>1_usize",
+    ),
+    (
+        "cache_origin", BLOCK_OPT,
+        "Cached::Stored(src_reg, *width)", "Cached::Loaded(src_reg, *width)",
+        block_rules.ELIMINATE, r"Cached::Stored\(copy ", "Cached::Loaded(copy ",
+    ),
+    (
+        "cache_load", BLOCK_OPT,
+        "can_forward_planes(planes.four_state", "can_forward_planes(!planes.four_state",
+        block_rules.cache_method("for_load"),
+        r"( = copy \(_2.0: bool\);)(\s+_\d+ = copy \(_2.1:[^\n]+;\s+_\d+ = can_forward_planes\(move )(_\d+),",
+        r"\1 _900 = Not(move \3);\2_900,",
+    ),
+    (
+        "cache_commit", BLOCK_OPT,
+        "four_state || width > 64", "four_state || width >= 64",
+        block_rules.cache_method("for_commit"), r"Gt\(copy ", "Ge(copy ",
+    ),
+    (
+        "cache_slice", BLOCK_OPT,
+        "load.load_width > width", "load.load_width >= width",
+        block_rules.SUBSUME + "::{closure#1}::{closure#0}", r"Gt\(move ", "Ge(move ",
+    ),
+    (
+        "block_local_order", BLOCK_OPT,
+        "if !skip_final_schedule {", "if skip_final_schedule {",
+        block_rules.ORDER,
+        r"(switchInt\(copy _5\) -> \[0: )(bb\d+), otherwise: (bb\d+)", r"\1\3, otherwise: \2",
+    ),
+    (
+        "block_order", OPTIMIZE_BLOCKS,
+        "schedule_instructions(&mut block.instructions, 8)", "schedule_instructions(&mut block.instructions, 7)",
+        block_rules.run_name, r"(schedule_instructions::<[^\n]+, const )8_usize", r"\g<1>7_usize",
+    ),
+    (
+        "block_order", OPTIMIZE_BLOCKS,
+        "true,\n                &self.element_widths,", "false,\n                &self.element_widths,",
+        block_rules.run_name, r"(optimize_block::<[^\n]+, const )true,", r"\1false,",
+    ),
+    (
+        "split_target", SPLIT_STORE,
+        "if *width > 64 && triggers.is_empty()", "if *width >= 64 && triggers.is_empty()",
+        split_rules.MAIN, r"Gt\(move (_\d+), const 64_usize\)", r"Ge(move \1, const 64_usize)",
+    ),
+    (
+        "split_target", SPLIT_STORE,
+        "args.len() >= 4", "args.len() > 4",
+        split_rules.closure(1), r"Ge\(move ", "Gt(move ",
+    ),
+    (
+        "split_source", SPLIT_STORE,
+        "*width == 0 || *width > 64", "*width == 0 || *width > 32",
+        split_rules.closure(3), "const 64_usize", "const 32_usize",
+    ),
+    (
+        "split_size", SPLIT_STORE,
+        "!= Some(width)", "== Some(width)",
+        split_rules.MAIN, r"(<Option<usize> as PartialEq>::)ne\(", r"\1eq(",
+    ),
+    (
+        "split_barrier", SPLIT_STORE,
+        "inst.is_observable() || inst.may_fail()", "inst.is_observable() || !inst.may_fail()",
+        split_rules.MAIN,
+        r"(?s)(::may_fail\(copy _\d+\) -> \[return: (bb\d+), unwind: bb\d+\];\s+}\s+\2: \{\s+"
+        r"switchInt\(move _\d+\) -> \[0: )(bb\d+), otherwise: (bb\d+)", r"\1\4, otherwise: \3",
+    ),
+    (
+        "split_new", SPLIT_STORE,
+        "> max_store_width", ">= max_store_width",
+        split_rules.closure(4), r"Gt\(move ", "Ge(move ",
+    ),
+    (
+        "split_next", SPLIT_STORE, "chunk_offset += chunk_width", "chunk_offset -= chunk_width",
+        split_rules.MAIN,
+        r"AddWithOverflow(\(copy _\d+, copy _\d+\);\s+assert\(!move \(_\d+.1: bool\), "
+        r"\"attempt to compute .\{\} )\+", r"SubWithOverflow\1-",
+    ),
+    (
+        "split_lo", SPLIT_STORE,
+        "zip(arg_widths).rev().collect", "zip(arg_widths).collect",
+        split_rules.MAIN,
+        r"(_\d+) = <(Zip<[^\n]+>) as Iterator>::rev\(move (_\d+)\) -> \[return: (bb\d+), unwind: bb\d+\];"
+        r"\s+}\s+\4: \{\s+(_\d+ = <)Rev<\2>( as Iterator>::collect::<[^\n]+>\(move )\1\)",
+        r"\5\2\6\3)",
+    ),
+    (
+        "split_hi", SPLIT_STORE,
+        ".rev()\n                        .map(|(source, _)| *source)", ".map(|(source, _)| *source)",
+        split_rules.MAIN,
+        r"(_\d+) = <(std::slice::Iter<[^\n]+>) as Iterator>::rev\(move (_\d+)\) -> "
+        r"\[return: (bb\d+), unwind: bb\d+\];\s+}\s+\4: \{\s+(_\d+ = <)Rev<\2>"
+        r"( as Iterator>::map::<[^\n]+>\(move )\1(, const ZeroSized:[^\n]+\s+}\s+bb\d+: \{\s+_\d+ = <Map<)Rev<\2>",
+        r"\5\2\6\3\7\2",
     ),
     (
         "cfg_order", SCCP,
