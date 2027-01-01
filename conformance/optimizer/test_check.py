@@ -3,7 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from check import HERE, ROOT, MODULES, MUTATIONS, check_axioms, check_negative, negative_source, imports, mutants, mutations, proofs
-from project_rules import PROJECTED_IMPORTS
+from project_rules import PROJECTED_IMPORTS, OriginalRules
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
@@ -27,6 +27,34 @@ class AxiomReportTests(unittest.TestCase):
     def test_duplicate_report(self):
         with self.assertRaisesRegex(SystemExit, "Missing or unexpected"):
             check_axioms(self.source, self.listed * 2 + self.empty)
+
+
+class ProjectionTests(unittest.TestCase):
+    def test_changed_crates_are_always_reread(self):
+        calls = []
+
+        class Reader:
+            @staticmethod
+            def from_mir(text):
+                if isinstance(text, dict):
+                    text = text["a"] + text["b"]
+                calls.append(text)
+                return text.upper()
+
+            @staticmethod
+            def emit(rule):
+                return f"[{rule}]"
+
+        dumps = {"a": "first", "b": "second"}
+        rules = OriginalRules(dumps)
+        pristine = dict(dumps)
+        dumps["a"] = "mutated"
+        for _ in range(2):
+            self.assertEqual(rules.read(Reader, "a", pristine), "[FIRST]")
+            self.assertEqual(rules.read(Reader, "b", dumps), "[SECOND]")
+            self.assertEqual(rules.read(Reader, "a", dumps), "[MUTATED]")
+            self.assertEqual(rules.read(Reader, None, dumps), "[MUTATEDSECOND]")
+        self.assertEqual(calls, ["first", "second", "mutated", "mutatedsecond", "mutated", "mutatedsecond"])
 
 
 class MutationTests(unittest.TestCase):
@@ -138,7 +166,7 @@ class MutationTests(unittest.TestCase):
             patch("check.MUTATIONS", [record] * 5),
             patch("check.ROOT", Path(directory)),
             patch("check.body", return_value="old"),
-            patch("check.project", side_effect=lambda mir: mir["celox-sir"]),
+            patch("check.project", side_effect=lambda mir, *, originals: mir["celox-sir"]),
             patch("check.from_source", side_effect=lambda p: (p / "crates" / path).read_text()),
             patch("check.negative_source", side_effect=lambda original, mutated: mutated),
         ):
