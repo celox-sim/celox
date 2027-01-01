@@ -2398,6 +2398,21 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("verilator", "wide_container_elements::integral_reductions") => {
                             ("compile_error", "compile", "VlWide<3>::VlWide(int)")
                         }
+                        ("icarus", "wide_container_elements::constant_concatenation_casts") => (
+                            "compile_error",
+                            "compile",
+                            "Unable to evaluate parameter S value",
+                        ),
+                        ("verilator", "wide_container_elements::constant_concatenation_casts") => (
+                            "compile_error",
+                            "compile",
+                            "Unsupported: static cast to 'bit[96:0]$[4:3]' from 'logic[7:0]'",
+                        ),
+                        ("xezim", "wide_container_elements::constant_concatenation_casts") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq widened: expected 0x1, got 0x0",
+                        ),
                         ("icarus", "wide_container_elements::fixed_expression_concatenation") => (
                             "compile_error",
                             "compile",
