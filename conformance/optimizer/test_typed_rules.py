@@ -42,6 +42,23 @@ class TypedRuleTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "found 0"):
                 integer_constant(bad, "pass::LIMIT", "u64")
 
+    def test_nested_match_cannot_hide_a_duplicate_declaration(self):
+        head = "const A: &X = {\n"
+        row = head + "  bb0: {\n  }\n}\n"
+        pattern = r"const A: &X = \{((?s:.*?))^\}"
+        self.assertEqual(declaration(row, pattern, "A"), "\n  bb0: {\n  }\n")
+        with self.assertRaisesRegex(ValueError, "found 2"):
+            declaration(head + row, pattern, "A")
+
+    def test_declaration_checks_each_dump_and_both_header_kinds(self):
+        pattern = r"fn (guard)\(_1: u32\)"
+        text = "const SIZE: usize = const 1_usize;\nfn guard(_1: u32) -> () {\n}\n"
+        self.assertEqual(declaration(text, pattern, "guard"), "guard")
+        with self.assertRaisesRegex(ValueError, "found 0"):
+            declaration(text.replace("u32", "u64"), pattern, "guard")
+        with self.assertRaisesRegex(ValueError, "found 2"):
+            declaration(text + text, pattern, "guard")
+
     def test_promoted_constant_stops_at_its_own_closing_brace(self):
         row = "const A: &X = {\n  bb0: {\n  }\n}\nconst B: &X = {\n}\n"
         self.assertEqual(declaration(row, r"const A: &X = \{((?s:.*?))^\}", "A"), "\n  bb0: {\n  }\n")

@@ -47,15 +47,15 @@ def headers(text):
 
 
 def declaration(text, pattern, description):
-    """Capture one field from a top-level MIR declaration.
+    """Capture one field from a top-level rustc function or constant.
 
-    Start the search with a literal prefix. Anchoring the regex at ^ costs
-    a scan of a multi-megabyte dump for each declaration in every mutant.
-    Check the same line boundary on the few candidate matches instead.
+    Try every indexed start independently. A malformed multiline constant
+    can otherwise consume the next declaration and hide a second match.
+    The index is keyed by the complete dump, including each mutation.
     """
+    match_at = re.compile(pattern, re.MULTILINE).match
     return unique(
-        (m[1] for m in re.finditer(pattern, text, re.MULTILINE)
-         if m.start() == 0 or text[m.start() - 1] == "\n"),
+        (m[1] for starts in headers(text).values() for pos in starts if (m := match_at(text, pos))),
         description,
     )
 
