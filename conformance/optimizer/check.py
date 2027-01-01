@@ -24,6 +24,7 @@ import forwarding_rules
 import segment_rules
 import partial_rules
 import working_rules
+import operand_rules
 import path_rules
 import motion_rules
 import local_rules
@@ -57,13 +58,16 @@ MODULES = {
     "MirIdentity": ["identities_sound", "mov32_required"],
     "MirDce": ["mark_least", "mark_sound", "dce_sound", "dce_fixed"],
     "MirPipeline": ["pipeline_sound"],
+    "MirArithmetic": ["same", "flag_le", "log_index", "fallback", "fill"],
+    "MirVisitor": ["valid_fields", "fold_fields", "rewritten", "complete"],
     "SirLattice": ["keeps", "decreases", "upper"],
     "SirPieces": ["made", "kept"],
     "Projected": [
-        "arm64_eq", "x86_eq", "select_eq", "mux_eq", "extract_guard", "parity_guard", "sccp_join",
-        "sccp_truth", "sccp_cancel", "sccp_entry", "sccp_imm", "sccp_unary", "sccp_binary", "sccp_jump",
-        "positive_one", "proves_equality", "same_width", "edge_dominates", "algebraic_id", "self_id",
-        "neutral_id", "unshift_id", "keep_and", "known_self", "self_cmp", "controls_iff", "zero_product",
+        "arm64_eq", "x86_eq", "select_eq", "mux_eq", "extract_guard", "parity_guard", "compare_eq",
+        "inverted_eq", "signed32_eq", "multiply_eq", "low_eq", "remove_mask", "sccp_join", "sccp_truth",
+        "sccp_cancel", "sccp_entry", "sccp_imm", "sccp_unary", "sccp_binary", "sccp_jump", "positive_one",
+        "proves_equality", "same_width", "edge_dominates", "algebraic_id", "self_id", "neutral_id",
+        "unshift_id", "keep_and", "known_self", "self_cmp", "controls_iff", "zero_product",
         "commutative_table", "order_independent", "gvn_binary", "gvn_mux", "skip_mask_analysis", "wide_load",
         "two_state_load", "two_state_call", "two_state_division", "plane_seed", "divisor_seed", "plane_need",
         "initial_unknown", "equal_edge", "wildcard_right", "case_present", "load_planes", "field_inside",
@@ -74,29 +78,30 @@ MODULES = {
         "join_kind", "join_load_barrier", "path_id", "path_conflict", "path_kind", "path_seed", "path_entry",
         "path_survives", "path_record", "path_predicate", "path_read", "path_query", "path_diff", "path_arg",
         "bypass_entry", "bypass_incoming", "bypass_take", "bypass_outside", "bypass_cycle", "bypass_type",
-        "if_eligible", "if_plain", "if_conflict", "if_reject", "if_arguments", "if_values", "armKeep_eq",
-        "x86Candidate_eq", "x86Keep_eq", "phi_policy", "mark_policy", "sirKeep_eq", "seedParams_eq",
-        "dropBlock_eq", "publication_guard", "covers_nil", "covers_step", "commit_part", "exclusive_step",
-        "piece_read", "piece_eq", "piece_contains", "piece_left", "piece_right", "piece_whole",
-        "piece_order", "forward_planes", "previous_store", "covers_load", "or_alias", "copy_ident",
-        "copy_mux", "stop_alias", "interp_and", "reduce_logic", "arm_and_mask", "x86_and_mask",
-        "working_key", "working_overlap", "working_covers", "working_keep", "next_id", "retry_id",
-        "concat_source", "alias_eq", "seal_eq", "coalescible_eq", "barrier_eq", "access_overlaps",
-        "store_reads", "store_keep", "can_redirect", "copy_removed", "phi_control", "phi_eligible",
-        "phi_width", "phi_sense", "phi_member", "phi_combine", "segment_write", "segment_read",
-        "segment_clip", "process_order", "cfg_order", "cfg_again", "cfg_finish", "hoist_targets",
-        "hoist_shared", "hoist_pair", "hoist_barrier", "hoist_remove", "add_initial_simplification_order",
-        "add_if_conversion_order", "add_memory_lowering_order", "add_packed_recovery_order",
-        "fused_ff_order", "fused_comb_ff_order", "fused_comb_ff_late_order", "fused_ff_post_order",
-        "eval_only_order", "apply_only_order", "function_order", "combinational_order", "block_local_order",
-        "cache_origin", "cache_load", "cache_commit", "cache_slice", "block_order", "split_target",
-        "split_source", "split_size", "split_new", "split_barrier", "split_lo", "split_hi", "split_next",
-        "indexed_domain", "indexed_bound", "indexed_lane", "indexed_element", "indexed_exit", "region_arms",
-        "region_targets", "case_stage", "case_omit", "case_limit", "case_domain", "case_default",
-        "count_minimum", "count_width", "count_rows", "array_size", "array_lane", "array_scan", "array_next",
-        "array_decrement", "array_answer", "circular_allowed", "circular_mask", "circular_shift",
-        "circular_extract", "circular_first", "circular_narrow", "circular_found", "circular_empty",
-        "selected_arm", "selected_value", "selected_input", "clone_binding", "shared_zero",
+        "if_eligible", "if_plain", "if_conflict", "if_reject", "if_arguments", "if_values", "flag_condition",
+        "operand_layout", "armKeep_eq", "x86Candidate_eq", "x86Keep_eq", "phi_policy", "mark_policy",
+        "sirKeep_eq", "seedParams_eq", "dropBlock_eq", "branch_uses", "memory_targets", "publication_guard",
+        "covers_nil", "covers_step", "commit_part", "exclusive_step", "piece_read", "piece_eq",
+        "piece_contains", "piece_left", "piece_right", "piece_whole", "piece_order", "forward_planes",
+        "previous_store", "covers_load", "or_alias", "copy_ident", "copy_mux", "stop_alias", "interp_and",
+        "reduce_logic", "arm_and_mask", "x86_and_mask", "working_key", "working_overlap", "working_covers",
+        "working_keep", "next_id", "retry_id", "concat_source", "alias_eq", "seal_eq", "coalescible_eq",
+        "barrier_eq", "access_overlaps", "store_reads", "store_keep", "can_redirect", "copy_removed",
+        "phi_control", "phi_eligible", "phi_width", "phi_sense", "phi_member", "phi_combine",
+        "segment_write", "segment_read", "segment_clip", "process_order", "cfg_order", "cfg_again",
+        "cfg_finish", "hoist_targets", "hoist_shared", "hoist_pair", "hoist_barrier", "hoist_remove",
+        "add_initial_simplification_order", "add_if_conversion_order", "add_memory_lowering_order",
+        "add_packed_recovery_order", "fused_ff_order", "fused_comb_ff_order", "fused_comb_ff_late_order",
+        "fused_ff_post_order", "eval_only_order", "apply_only_order", "function_order",
+        "combinational_order", "block_local_order", "cache_origin", "cache_load", "cache_commit",
+        "cache_slice", "block_order", "split_target", "split_source", "split_size", "split_new",
+        "split_barrier", "split_lo", "split_hi", "split_next", "indexed_domain", "indexed_bound",
+        "indexed_lane", "indexed_element", "indexed_exit", "region_arms", "region_targets", "case_stage",
+        "case_omit", "case_limit", "case_domain", "case_default", "count_minimum", "count_width",
+        "count_rows", "array_size", "array_lane", "array_scan", "array_next", "array_decrement",
+        "array_answer", "circular_allowed", "circular_mask", "circular_shift", "circular_extract",
+        "circular_first", "circular_narrow", "circular_found", "circular_empty", "selected_arm",
+        "selected_value", "selected_input", "clone_binding", "shared_zero",
     ],
     "SirEquivalence": [
         "projected_parity", "valid_optimize", "bypass_empty_jump", "optimizer_correct", "divergence",
@@ -565,6 +570,16 @@ MODULES = {
         "capture_slot", "batch", "layoutOf", "outcome", "equivalent", "source_to_builder", "source_defs",
         "wrapped_add", "folded_add", "reused_literals",
     ],
+    "MirBranch": [
+        "trace_map_steps", "counts", "dead", "sound", "count_eq", "branch_single", "stable", "test_value",
+        "targets_sound", "evaluate", "checked", "sound", "live_eq_mark", "retained_phi", "worklist_sound",
+    ],
+    "MirBranchPipeline": [
+        "terminates", "unique", "fold_sound", "arm_eq", "classify", "x86_sound", "sound", "sound",
+        "pipeline", "found", "mark_eq", "all_inputs", "sublist", "map_ssa", "ssa", "effects", "preserved",
+        "emit_eq", "rewriteRev_eq", "run_eq", "run_sound", "run_valid", "run_effects", "pipeline",
+    ],
+    "MirPublication": ["agree", "lower_fields", "retained"],
 }
 ALLOWED = {"propext", "Classical.choice", "Quot.sound"}
 
@@ -582,6 +597,8 @@ PROCESS_START = (
     "fn process(&self) -> ExecutionUnitPassManager {\n        let mut passes = self.manager();\n"
     "        if self.on(SirPass::"
 )
+ARM_OPT = "celox-backend-arm64/src/mir_opt.rs"
+X86_OPT = "celox-backend-x86/src/backend/native/mir_opt.rs"
 SCCP = "celox-sir-opt/src/optimizer/passes/control_flow/pass_control_flow_simplify.rs"
 CASE_PRED = "pass_control_flow_simplify::exact_equality_predicate"
 GVN = "celox-sir-opt/src/optimizer/passes/dataflow/pass_gvn.rs"
@@ -590,6 +607,7 @@ SHARED_LOAD = "celox-sir-opt/src/optimizer/passes/analysis/shared.rs"
 HOIST_NAME = "hoist_common_branch_loads"
 IF_CONVERSION = "celox-sir-opt/src/optimizer/passes/control_flow/pass_if_conversion.rs"
 SWAP_ALTERNATIVES = (r", copy (_\d+), copy (_\d+)\);", r"\1, copy \3, copy \2);")
+X86_MIR = "celox-backend-x86/src/backend/native/mir.rs"
 BYPASS = "celox-sir-opt/src/optimizer/passes/control_flow/pass_branchify_mux/cleanup.rs"
 INLINE = "inline_param_only_jump_blocks"
 PATH_FACTS = "celox-sir-opt/src/optimizer/passes/control_flow/pass_branchify_mux/path_facts.rs"
@@ -976,6 +994,40 @@ MUTATIONS = [
     (
         "bypass_type", BYPASS, "get(&args[index]) == eu.register_map", "get(&args[index]) != eu.register_map",
         "branch_type_preserved::{closure#1}", r"PartialEq>::eq", "PartialEq>::ne",
+    ),
+    (
+        "flag_condition",
+        "celox-backend-x86/src/backend/native/mir_verify.rs",
+        "cond.is_some() == predicate.is_some()",
+        "cond.is_some() != predicate.is_some()",
+        "verify_instruction_constraints",
+        r"(Option::<native::mir::BranchPredicate>::is_some\([^\n]+\s+}\s+bb\d+: \{\s+_\d+ = )Eq\(",
+        r"\1Ne(",
+    ),
+    (
+        "operand_layout", X86_MIR, "Uses::one(*c)", "Uses::none()",
+        lambda text: operand_rules.method_name(text, "uses"),
+        r"(as Some\)\.0: native::mir::VReg\);)\s*_\d+ = copy \(\*_\d+\);\s*_0 = Uses::one\(move _\d+\)",
+        r"\1 _0 = Uses::none()",
+    ),
+    (
+        "operand_layout", X86_MIR,
+        "Some(BranchPredicate::Compare { lhs, rhs, .. }) => Uses::two(*lhs, *rhs)",
+        "Some(BranchPredicate::Compare { lhs, rhs, .. }) => Uses::two(*lhs, *lhs)",
+        lambda text: operand_rules.method_name(text, "uses"),
+        r"(as Some\)\.0: native::mir::BranchPredicate\) as Compare\)\.)1(: native::mir::VReg)", r"\g<1>0\2",
+    ),
+    (
+        "operand_layout", X86_MIR, "Uses::five(*guard, *lhs, *rhs, *true_val, *false_val)",
+        "Uses::five(*guard, *lhs, *rhs, *true_val, *true_val)",
+        lambda text: operand_rules.method_name(text, "uses"),
+        r"(Uses::five\((?:move _\d+, ){3}move (_\d+), move )_\d+", r"\g<1>\2",
+    ),
+    (
+        "operand_layout", X86_MIR, "if *high == old {\n                    *high = new;",
+        "if *low == old {\n                    *low = new;",
+        lambda text: operand_rules.method_name(text, "rewrite_use"),
+        r"(as Pack128\)\.)2(: native::mir::VReg)", r"\g<1>1\2",
     ),
     (
         "if_eligible", IF_CONVERSION, "known.is_none_or", "known.is_some_and",
@@ -1427,6 +1479,38 @@ MUTATIONS = [
         ]
     ],
     (
+        "compare_eq", ARM_OPT,
+        "CmpKind::LtU => lhs < rhs,", "CmpKind::LtU => lhs <= rhs,",
+        "compare", r"Lt\(copy _2, copy _3\)", "Le(copy _2, copy _3)",
+    ),
+    (
+        "inverted_eq", X86_OPT,
+        "CmpKind::GeS => CmpKind::LtS,", "CmpKind::GeS => CmpKind::LtU,",
+        "mir_opt::invert_compare_kind", "CmpKind::LtS;", "CmpKind::LtU;",
+    ),
+    (
+        "signed32_eq", ARM_OPT,
+        "(immediate as i64 as u64) == value", "(immediate as i64 as u64) != value",
+        "signed_i32", r"Eq\(move (_\d+), copy _1\)", r"Ne(move \1, copy _1)",
+    ),
+    (
+        "multiply_eq", ARM_OPT,
+        "value if value.is_power_of_two() => Some(MInst::ShlImm",
+        "value if value.is_power_of_two() => Some(MInst::ShrImm",
+        "multiply_by_constant", "MInst::ShlImm", "MInst::ShrImm",
+    ),
+    (
+        "low_eq", ARM_OPT,
+        "value != 0 && value.checked_add(1)", "value == 0 && value.checked_add(1)",
+        "is_low_mask", r"Ne\(copy _1, const 0_u64\)", "Eq(copy _1, const 0_u64)",
+    ),
+    (
+        "remove_mask", ARM_OPT,
+        "bound <= u64::from(imm)", "bound >= u64::from(imm)",
+        "remove_redundant_low_masks::{closure#1}",
+        r"Le\(copy (_\d+), move (_\d+)\)", r"Ge(copy \1, move \2)",
+    ),
+    (
         "previous_store",
         "celox-sir-opt/src/optimizer/passes/memory/pass_store_load_forwarding.rs",
         "start + entry.width > off", "start + entry.width >= off",
@@ -1701,6 +1785,26 @@ MUTATIONS = [
         r"(Vec::<celox_design::TriggerIdWithKind>::is_empty\(copy _\d+\)[^;]+;\s*}\s*bb\d+: \{\s*"
         r"switchInt\(move _\d+\) -> \[0: )(bb\d+)(, otherwise: )(bb\d+)",
         r"\g<1>\4\3\2",
+    ),
+    (
+        "memory_targets",
+        "celox-backend-x86/src/backend/native/mir_opt.rs",
+        "if kind == CmpKind::Ne {\n                (true_bb, false_bb)",
+        "if kind == CmpKind::Ne {\n                (false_bb, true_bb)",
+        "fold_branch_predicates",
+        r"(_\d+ = \(copy )(_\d+)(, copy )(_\d+)(\);\s+goto -> bb\d+;\s+}\s+bb\d+: \{\s+"
+        r"_\d+ = \(copy \4, copy \2\);)",
+        r"\g<1>\4\3\2\5",
+    ),
+    (
+        "branch_uses",
+        "celox-backend-x86/src/backend/native/mir_opt.rs",
+        "&& use_counts[cond.0 as usize] == 1",
+        "&& use_counts[cond.0 as usize] == 2",
+        "fold_branch_predicates",
+        r"(Eq\(move _\d+, const )1(_u8\);\s+switchInt\(move _\d+\) -> \[0: bb\d+, otherwise: "
+        r"(bb\d+)\];\s+}\s+\3: \{\s+_\d+ = discriminant\(_2\);)",
+        r"\g<1>2\2",
     ),
     (
         "exclusive_step",

@@ -11,8 +11,10 @@ from pathlib import Path
 
 import algebraic_rules
 import alias_rules
+import arithmetic_rules
 import array_search_rules
 import block_rules
+import branch_rules
 import builder_rules
 import bypass_rules
 import case_rules
@@ -34,6 +36,7 @@ import local_rules
 import logic_rules
 import memory_rules
 import motion_rules
+import operand_rules
 import outcome_rules
 import partial_rules
 import path_rules
@@ -303,7 +306,7 @@ X86 = "celox-backend-x86"
 SIR = "celox-sir-opt"
 
 
-PROJECTED_IMPORTS = ("MirIdentity", "SirLattice", "SirPieces")
+PROJECTED_IMPORTS = ("MirVisitor", "MirArithmetic", "SirLattice", "SirPieces")
 
 
 def _parts(root, mir=None):
@@ -341,6 +344,7 @@ def _parts(root, mir=None):
         yield "end Optimizer.Mir\n"
         yield _emit_mux(*typed_rules.mux(mir[SIR]))
         yield _emit_guards(*typed_rules.extract(mir[SIR]), *typed_rules.parity(mir[SIR]))
+    yield read(arithmetic_rules, None, arm, x86)
 
 
     yield read(sccp_rules, SIR, sir)
@@ -362,7 +366,11 @@ def _parts(root, mir=None):
     yield read(if_rules, SIR, passes / "control_flow/pass_if_conversion.rs")
 
 
+    yield operand_rules.emit(x86.with_name("mir.rs"), None if mir is None else mir[X86])
+
+
     yield read(dce_rules, None, arm, x86.with_suffix("") / "algebraic.rs", sir)
+    yield read(branch_rules, None, arm, x86)
 
 
     yield read(commit_rules, SIR, memory / "commit_ops.rs")
