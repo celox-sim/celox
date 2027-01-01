@@ -41,6 +41,7 @@ fn fixed_ty(width: usize, signed: bool) -> crate::ir::Type {
 
 fn function(name: &str, params: Vec<(&str, crate::ir::Type)>, body: Vec<Stmt>) -> ConstantFunction {
     ConstantFunction {
+        declared_result: None,
         argument_names: params.iter().map(|(name, _)| (*name).to_string()).collect(),
         argument_defaults: vec![None; params.len()],
         params: params

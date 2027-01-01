@@ -755,17 +755,24 @@ fn bind_in_context(
                         }
                         value => value,
                     };
+                    // A member of a constant function result can select a
+                    // signed range or convert a field to two states.
+                    let selected_member =
+                        matches!(&native.expression(id).kind, ExprKind::Member { .. })
+                            && matches!(value, Expr::Select { .. } | Expr::Resize { .. });
                     // `$sformatf` of constants is a constant (11.2.1): the
                     // string it makes, once the values of its operands are
                     // known. Parameters whose values are literals, as those
                     // of strings are, are known here.
-                    if matches!(
-                        &value,
-                        Expr::Call {
-                            callee: Callee::String(StringOp::Format { .. }),
-                            ..
-                        }
-                    ) {
+                    if selected_member
+                        || matches!(
+                            &value,
+                            Expr::Call {
+                                callee: Callee::String(StringOp::Format { .. }),
+                                ..
+                            }
+                        )
+                    {
                         let Some(value) = selects::indexed_expression_value(
                             tree,
                             session.get(),

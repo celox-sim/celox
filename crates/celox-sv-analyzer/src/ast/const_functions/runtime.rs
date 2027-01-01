@@ -160,6 +160,7 @@ impl<'a> RuntimeConstantFunctions<'a> {
             functions.insert(
                 subroutine.name.clone(),
                 ConstantFunction {
+                    declared_result: None,
                     params: subroutine
                         .params
                         .iter()

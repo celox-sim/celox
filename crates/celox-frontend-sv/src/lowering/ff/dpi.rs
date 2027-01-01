@@ -67,7 +67,9 @@ impl Ff<'_, '_> {
             } else {
                 self.hoist(arg)?
             };
-            let value = self.eval(&arg, Some((r#type.width(), r#type.is_signed())))?;
+            // Copy-in extends the actual according to its own type before
+            // applying the formal's signedness (IEEE 1800-2023 35.6.1, 11.8).
+            let value = self.eval(&arg, Some((r#type.width(), self.expr_signed(&arg))))?;
             let register = self.dpi_register(value, r#type);
             if last_suspension.is_some_and(|last| index < last) {
                 let four_state = matches!(self.b.register(&register), RegisterType::Logic { .. });
