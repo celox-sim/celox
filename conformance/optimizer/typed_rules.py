@@ -62,7 +62,9 @@ def declaration(text, pattern, description):
 
 def integer_constant(text, name, ty="usize"):
     pattern = rf"const {re.escape(name)}: {ty} = const (\d+)_{ty};$"
-    return declaration(text, pattern, name)
+    match_at = re.compile(pattern, re.MULTILINE).match
+    starts = headers(text).get(f"const {name}:", ())
+    return unique((m[1] for pos in starts if (m := match_at(text, pos))), name)
 
 
 def body(text, name, *, const=False):
