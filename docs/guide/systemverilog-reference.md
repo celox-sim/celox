@@ -226,7 +226,7 @@ See [Random numbers](#random-numbers) for solver choices and `rand join` probabi
 | Aspect | Not supported |
 | --- | --- |
 | **Declarations (19.3, 19.4)** | Cross-file `covergroup extends` (derived and base classes must be in the same compilation unit), declarations in checkers or loop generate blocks, or construction/sampling through module type parameters. Interface covergroups cannot be used from outside the interface, through class properties, or by subroutines called through virtual interfaces. Classes declared in an interface cannot embed or use its covergroups. An interface instantiated in or bound into another interface cannot construct or sample its own covergroups. |
-| **Coverpoints (19.5)** | Enums with X/Z enumerators, and clockvars read through an interface instance. |
+| **Coverpoints (19.5)** | Enums with a base type wider than 128 bits. |
 | **Bins (19.5)** | Constant transition repetition counts above 65,535. Ignored or illegal transitions cannot coexist with wildcard transitions spanning more than 65,536 ranges. Bin arrays and filtered bins have the same wildcard range limit. A `with` filter on bin arrays, `ignore_bins`, or `illegal_bins` cannot enumerate more than 1,048,576 constant values. Set expressions are limited to constant/class/fixed-size 1D integral or real arrays, integral or real dynamic arrays and queues, assignment patterns (`'{...}`), and conditional (`? :`) expressions over them. |
 | **Crosses (19.6)** | `&&` and `\|\|` that alternate through more than 32 levels of parentheses; an `intersect` list that includes [values tested at sample time](#deviations-standard-code) |
 | **Options (19.7, 19.7.1)** | Nonblocking assignments to members. Using `option` or `type_option` as a whole structure |
@@ -306,9 +306,9 @@ These accepted IEEE 1800-2023 constructs deliberately behave differently from th
   Process-based sampling can miss events before the first wait, including
   at time zero or just after construction. Reassigning `h` while waiting
   for `@(h.e)` leaves the sampler on the old object until its event fires.
-- **Explicit X and Z (19.5.4, 19.5.7).** For a single value with X or Z
-  bits in an ordinary bin on a four-state coverpoint, Celox follows
-  19.5.4 and matches the exact bit pattern.
+- **Explicit X and Z (19.5.4, 19.5.7).** For a singleton in an ordinary
+  bin on a four-state coverpoint, Celox uses exact matching (19.5.4)
+  and skips the exclusion in 19.5.7.
 - **Large bins (19.5).** Celox tests wildcards spanning more than 65,536
   ranges and single-bin `with` filters over more than 1,048,576 constant
   values at sample time. Exclusions or filters can leave an empty bin in
