@@ -6608,6 +6608,166 @@ int examine(const svBitVecVal *data) { return data[0]; }"#;
 
     #[cfg(unix)]
     #[test]
+    fn dpi_open_array_selects_a_returned_record_member() {
+        let sv = r#"module top;
+    typedef struct { byte tag; int data[5:3]; } item_t;
+    typedef item_t list_t[1:2];
+    int calls, indices;
+    function automatic list_t make();
+        calls++;
+        make[1].data[5] = 11;
+        make[2].data[5] = -19;
+        make[2].data[4] = 7;
+        make[2].data[3] = 23;
+    endfunction
+    function automatic int which();
+        indices++;
+        return 2;
+    endfunction
+    import "DPI-C" function int check_member(input int data[]);
+    initial begin
+        calls = 0;
+        indices = 0;
+        if (!check_member(make()[which()].data)) $fatal(1, "member");
+        if (calls != 1 || indices != 1) $fatal(1, "%0d %0d", calls, indices);
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int check_member(const svOpenArrayHandle data) {
+    if (svDimensions(data) != 1 || svLeft(data, 1) != 5 || svRight(data, 1) != 3) return 0;
+    const int expected[] = {-19, 7, 23};
+    for (int i = 0; i < 3; ++i) {
+        const int *p = svGetArrElemPtr1(data, 5 - i);
+        if (!p || *p != expected[i]) return 0;
+    }
+    return 1;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_open_array_reads_a_managed_record_method_result() {
+        let sv = r#"module top;
+    typedef struct { string name; int values[2:1]; } item_t;
+    class Source;
+        typedef item_t list_t[-2:-1];
+        int calls;
+        function automatic list_t make();
+            list_t items;
+            item_t entry;
+            calls++;
+            entry.name = "first";
+            entry.values[2] = -17;
+            entry.values[1] = 23;
+            items[-2] = entry;
+            return items;
+        endfunction
+    endclass
+    import "DPI-C" function int check(input int values[]);
+    initial begin
+        Source obj;
+        int i;
+        obj = new();
+        i = -2;
+        #1;
+        if (!check(obj.make()[i].values)) $fatal(1, "values");
+        if (obj.calls != 1) $fatal(1, "calls=%0d", obj.calls);
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int check(const svOpenArrayHandle values) {
+    if (svDimensions(values) != 1 || svLeft(values, 1) != 2 || svRight(values, 1) != 1) return 0;
+    const int *a = svGetArrElemPtr1(values, 2), *b = svGetArrElemPtr1(values, 1);
+    return a && b && *a == -17 && *b == 23;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_open_array_reads_a_row_of_a_method_result() {
+        let sv = r#"module top;
+    typedef bit table_t[0:1];
+    class Source;
+        typedef int row_t[-2:-3];
+        typedef row_t table_t[1:3];
+        int calls;
+        function automatic table_t make(input int n);
+            calls++;
+            make[2][-2] = n;
+            make[2][-3] = n + 7;
+        endfunction
+    endclass
+    import "DPI-C" function int check_row(input int d[]);
+    initial begin
+        Source obj;
+        int i;
+        i = 2;
+        obj = new();
+        if (!check_row(obj.make(-3)[i])) $fatal(1, "row");
+        if (obj.calls != 1) $fatal(1, "calls=%0d", obj.calls);
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int check_row(const svOpenArrayHandle d) {
+    if (svDimensions(d) != 1 || svLeft(d, 1) != -2 || svRight(d, 1) != -3) return 0;
+    const int *a = svGetArrElemPtr1(d, -2), *b = svGetArrElemPtr1(d, -3);
+    return a && b && *a == -3 && *b == 4;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_reads_fixed_arrays_of_records_returned_by_value() {
+        let sv = r#"module top;
+    typedef struct { byte tag; int id; int values[3:2]; } item_t;
+    typedef item_t items_t[5:4];
+    import "DPI-C" context function int inspect(input item_t data[]);
+    import "DPI-C" context function int inspect_one(input item_t item);
+    import "DPI-C" function int inspect_id(input int id);
+    int calls;
+    function automatic items_t make(input int n);
+        calls++;
+        make[5].tag = -4;
+        make[5].id = n;
+        make[5].values[3] = 23;
+        make[5].values[2] = 9;
+        make[4].id = n + 1;
+    endfunction
+    class Producer;
+        function automatic items_t build(input int n);
+            return make(n);
+        endfunction
+    endclass
+    initial begin
+        Producer obj = new();
+        if (!inspect(make(-17))) $fatal(1, "open array");
+        if (!inspect_one(make(-17)[5])) $fatal(1, "element");
+        if (!inspect_id(obj.build(-17)[5].id)) $fatal(1, "method");
+        if (calls != 3) $fatal(1, "calls=%0d", calls);
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int inspect_id(int id) { return id == -17; }
+int inspect_one(const item_t *p) {
+    return p && p->tag == -4 && p->id == -17 && p->values[1] == 23 && p->values[0] == 9;
+}
+int inspect(const svOpenArrayHandle data) {
+    if (svDimensions(data) != 1 || svLeft(data, 1) != 5 || svRight(data, 1) != 4) return 0;
+    const item_t *first = svGetArrElemPtr1(data, 5), *second = svGetArrElemPtr1(data, 4);
+    return inspect_one(first) && second && second->id == -16;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_open_arrays_distinguish_rows_and_slices_of_array_results() {
         let sv = r#"module top;
     typedef int row_t[5:4];

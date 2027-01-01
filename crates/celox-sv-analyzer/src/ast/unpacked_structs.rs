@@ -723,7 +723,9 @@ pub(in crate::ast) fn record_array_storage(
     };
     let leaves = aggregate.leaves();
     if flat_array_two_state(&leaves).is_some() {
-        return Ok(ty);
+        // Function results need the same member offsets as a local
+        // array, both inside the function and when selecting a call.
+        return Ok(flat_structure_storage(ty));
     }
     let strings = leaves
         .iter()
@@ -751,12 +753,8 @@ pub(in crate::ast) fn array_storage(
     table: &semantic_types::TyTable,
     dims: &PackedDimensions,
 ) -> Converted<Type> {
-    let aggregate = ty.unpacked_struct().expect("an unpacked structure");
-    if flat_array_two_state(&aggregate.leaves()).is_some() {
-        return Ok(flat_structure_storage(ty));
-    }
     let ty = record_array_storage(ty, tree, table, dims)?;
-    if ty.container().is_none() {
+    if ty.container().is_none() && ty.members.is_empty() {
         return Err(unsupported(
             "array of unpacked structures with unsupported handles",
         ));

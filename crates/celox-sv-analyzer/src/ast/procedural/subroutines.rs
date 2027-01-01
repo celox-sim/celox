@@ -1341,10 +1341,12 @@ pub(in crate::ast) fn lower_subroutine(
     let mut aggregate_epilogue = Vec::new();
     // A result of unpacked structure type assigned through the function's
     // name is assembled from its members when the body ends without
-    // `return` (IEEE 1800-2023 13.4.1).
+    // `return` (IEEE 1800-2023 13.4.1). A fixed array of structures
+    // already has storage indexed by the array dimensions.
     let mut result_leaves = None;
     if dispatch.is_none()
         && let (Some(result), Some(r#type)) = (&return_var, &return_type)
+        && r#type.unpacked_ranges.is_empty()
         && r#type.is_unpacked_struct_in(&builder.session.types)
         && !constructor
     {
