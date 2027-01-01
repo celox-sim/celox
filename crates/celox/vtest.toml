@@ -1252,3 +1252,6 @@ add = ["interpreter", "tiered"]
 
 [sv.cases."wide_container_elements::numeric_array_concatenation"]
 add = ["interpreter", "tiered"]
+
+[sv.cases."wide_container_elements::fixed_expression_concatenation"]
+add = ["interpreter", "tiered"]

@@ -27,6 +27,17 @@ impl Type {
         })
     }
 
+    /// Storage type for the value of a numeric expression. The semantic
+    /// type still decides whether assignment to the destination is legal.
+    pub(super) fn numeric(data: &semantic_types::TyData) -> Option<Self> {
+        Some(match data {
+            semantic_types::TyData::Packed(bits) => Self::packed_bits(bits),
+            semantic_types::TyData::Real => type_binding::builtin_type("real", None)?,
+            semantic_types::TyData::Shortreal => type_binding::builtin_type("shortreal", None)?,
+            _ => return None,
+        })
+    }
+
     /// The bits of a packed value with its self-determined dimensions.
     /// A named element also needs the members or enumeration of its declaration.
     pub(super) fn packed_bits(bits: &semantic_types::Packed) -> Self {

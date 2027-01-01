@@ -2398,6 +2398,15 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("verilator", "wide_container_elements::integral_reductions") => {
                             ("compile_error", "compile", "VlWide<3>::VlWide(int)")
                         }
+                        ("icarus", "wide_container_elements::fixed_expression_concatenation") => (
+                            "compile_error",
+                            "compile",
+                            "the type of the variable 'sample' doesn't match the context type.",
+                        ),
+                        (
+                            "verilator",
+                            "wide_container_elements::fixed_expression_concatenation",
+                        ) => ("compile_error", "compile", "Internal: Unexpected Call"),
                         ("icarus", "wide_container_elements::numeric_array_concatenation") => (
                             "compile_error",
                             "compile",
