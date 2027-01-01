@@ -1,7 +1,7 @@
 cocotb==2.1.0
 cocotb-test==0.3.0
 cocotb-bus==0.3.0
-cocotbext-axi==0.1.28
+cocotbext-axi==0.1.30
 cocotbext-eth==0.1.28
 find_libpython==0.5.1
 pytest==9.2.0
