@@ -46,6 +46,31 @@ class MutationTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "structure"):
             negative_source(original, original + part("added", "value"))
 
+    def test_scope_of_projection_dependencies(self):
+        def part(ns, name, body):
+            return f"namespace Optimizer.{ns}\ndef {name} := {body}\nend Optimizer.{ns}\n"
+
+        header = "import Std\n"
+        parent = part("Projected", "source", "1")
+        nested = part("Projected.Decision", "arg", "source")
+        sibling = part("Projected.Elsewhere", "read", "0")
+        other = part("Projected.Other", "arg", "read")
+        target = part("Projected.Decision.Case", "value", "arg + Elsewhere.read + 1")
+        changed = target.replace("+ 1", "+ 2")
+        original = header + parent + nested + sibling + other + target
+        self.assertEqual(
+            negative_source(original, original.replace(target, changed)),
+            header + parent + nested + sibling + changed,
+        )
+        opened = "open Elsewhere (read)\n"
+        target = target.replace("def value", opened + "def value").replace("Elsewhere.read", "read")
+        changed = target.replace("+ 1", "+ 2")
+        original = header + parent + nested + sibling + other + target
+        self.assertEqual(
+            negative_source(original, original.replace(target, changed)),
+            header + parent + nested + sibling + changed,
+        )
+
     def test_exact_failure(self):
         check_negative("fuse_values", 1, self.failure + self.report)
 
