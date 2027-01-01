@@ -258,6 +258,8 @@ struct ModuleBinding<'a> {
     instantiations: Vec<celox_sv_syntax::BodyItemId>,
     /// The symbols the module imports, with the interface members bound so far.
     imported: scope::ScopeSymbols,
+    /// The paths to value parameters of the module's interface instances.
+    parameter_paths: HashMap<String, String>,
     /// The declaring instance of each handle with local enumeration types.
     /// Two ports can denote the same instance, even after forwarding (6.22).
     enum_instances: HashMap<String, Arc<str>>,
@@ -341,6 +343,7 @@ pub(super) fn analyze_module(
         view_ports,
         instantiations,
         imported,
+        parameter_paths: HashMap::default(),
         enum_instances: HashMap::default(),
         caller_ports: Vec::new(),
         caller_symbols: scope::ScopeSymbols::default(),
@@ -874,6 +877,22 @@ pub(super) fn binding_names_with_prefix(
         imported,
         HashMap::default(),
     )
+}
+
+/// Keep the authored paths to parameters of nested instances (23.6, 25.3).
+/// Rebuilding paths from flattened aliases would expose `inner$N` for `inner.N`.
+fn bind_parameter_paths(
+    paths: &mut HashMap<String, String>,
+    handle: &str,
+    module: &Module,
+    names: &HashMap<String, String>,
+) {
+    let declared = module.parameters.iter().map(|p| (&p.name, &p.name));
+    for (path, local) in declared.chain(&module.generated_parameters.interface_parameters) {
+        if let Some(bound) = names.get(local) {
+            paths.insert(format!("{handle}.{path}"), bound.clone());
+        }
+    }
 }
 
 fn binding_names(

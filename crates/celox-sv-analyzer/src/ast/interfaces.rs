@@ -1784,18 +1784,36 @@ impl<'a> Design<'a> {
         files: &'a [File<'a>],
         selected: Option<&HashSet<String>>,
     ) -> Converted<Self> {
-        let interface_names = files
-            .iter()
-            .map(|file| roots(&file.syntax_tree))
-            .collect::<Converted<Vec<_>>>()?
-            .into_iter()
-            .flatten()
-            .filter(|(_, unit)| unit.kind == native::UnitKind::Interface)
-            .map(|(_, unit)| native_name(&unit.name))
-            .collect::<HashSet<_>>();
+        let mut interface_names = HashSet::default();
+        let mut programs = HashSet::default();
+        for file in files {
+            for (_, unit) in roots(&file.syntax_tree)? {
+                match unit.kind {
+                    native::UnitKind::Interface => {
+                        interface_names.insert(native_name(&unit.name));
+                    }
+                    native::UnitKind::Program => {
+                        programs.insert(file.syntax_tree.module_key(unit).to_owned());
+                    }
+                    _ => {}
+                }
+            }
+        }
         let mut interfaces = HashMap::default();
+        let mut port_children = HashSet::default();
         for (index, file) in files.iter().enumerate() {
             for (handle, unit) in roots(&file.syntax_tree)? {
+                if matches!(
+                    unit.kind,
+                    native::UnitKind::Program | native::UnitKind::Interface
+                ) && unit.ports.iter().any(|port| {
+                    interface_port_type(port, file.syntax_tree.declarations(), &|name| {
+                        interface_names.contains(name)
+                    })
+                    .is_some()
+                }) {
+                    port_children.insert(file.syntax_tree.module_key(unit).to_owned());
+                }
                 if unit.kind != native::UnitKind::Interface {
                     continue;
                 }
@@ -1806,7 +1824,8 @@ impl<'a> Design<'a> {
                 if unit.port_style != native::PortStyle::Ansi {
                     return Err(unsupported("non-ANSI interface declarations"));
                 }
-                let interface = InterfaceDecl::collect(handle, index, file, &interface_names)?;
+                let interface =
+                    InterfaceDecl::collect(handle, index, file, &interface_names, &programs)?;
                 if interfaces.insert(name.clone(), interface).is_some() {
                     return Err(AnalyzerError::DuplicateModule { name });
                 }
@@ -1831,12 +1850,30 @@ impl<'a> Design<'a> {
                         modules.insert(module.name.clone(), module);
                     } else if unit.kind == native::UnitKind::Interface
                         && unit.port_style == native::PortStyle::Ansi
-                        && !unit.ports.is_empty()
-                        && let Ok(interface) = ModuleDecl::collect(handle, index, file, &|name| {
-                            interfaces.contains_key(name)
-                        })
                     {
-                        if interface.has_interface_ports() {
+                        // A portless interface may itself connect interface
+                        // handles to a program or to a forwarding interface.
+                        let connects = !port_children.is_empty()
+                            && body_items(unit, native)?.into_iter().any(|id| {
+                                let native::BodyItemKind::Instance(instance) =
+                                    native.body_item(id).kind
+                                else {
+                                    return false;
+                                };
+                                port_children.contains(
+                                    file.syntax_tree
+                                        .instantiated_key(native.instantiation(instance)),
+                                )
+                            });
+                        if !connects && unit.ports.is_empty() {
+                            continue;
+                        }
+                        let Ok(interface) = ModuleDecl::collect(handle, index, file, &|name| {
+                            interfaces.contains_key(name)
+                        }) else {
+                            continue;
+                        };
+                        if connects || interface.has_interface_ports() {
                             modules.insert(interface.name.clone(), interface);
                         } else if !interfaces.contains_key(&interface.name) {
                             port_interfaces.insert(interface.name.clone(), interface);
@@ -3612,6 +3649,7 @@ impl InterfaceDecl {
         file_index: usize,
         file: &File<'_>,
         interfaces: &HashSet<String>,
+        programs: &HashSet<String>,
     ) -> Converted<Self> {
         let tree = file.syntax_tree.scoped(handle)?;
         let unit = tree.root_unit()?;
@@ -3712,7 +3750,7 @@ impl InterfaceDecl {
                     "modport declaration in a generate region (IEEE 1800-2023 A.1.6)".into(),
                 ));
             }
-            interface.collect_item(id, file, interfaces)?;
+            interface.collect_item(id, file, interfaces, programs)?;
         }
         for (modport, items) in &interface.modports {
             for item in items {
@@ -3928,6 +3966,7 @@ impl InterfaceDecl {
         id: BodyId,
         file: &File<'_>,
         interfaces: &HashSet<String>,
+        programs: &HashSet<String>,
     ) -> Converted<()> {
         let native = file.syntax_tree.declarations();
         let item = native.body_item(id);
@@ -4053,12 +4092,6 @@ impl InterfaceDecl {
                 }
                 let data_type = file.range_span(native.data_type(declaration.data_type).tokens);
                 for variable in &declaration.variables {
-                    if variable.value.is_some() {
-                        return Err(unsupported(format!(
-                            "net declaration assignment in interface `{}`",
-                            self.name
-                        )));
-                    }
                     self.add_member(Member {
                         variable: false,
                         name: native_name(&variable.name),
@@ -4068,13 +4101,22 @@ impl InterfaceDecl {
                             .iter()
                             .map(|dimension| file.span(dimension.tokens))
                             .collect::<Converted<_>>()?,
-                        initializer: None,
+                        initializer: variable
+                            .value
+                            .map(|id| file.expression_span(id))
+                            .transpose()?,
                     })?;
                 }
             }
+            native::BodyItemKind::Unit(id)
+                if native.unit(*id).kind == native::UnitKind::Program =>
+            {
+                self.items.push(Item::Process(span));
+            }
             native::BodyItemKind::Instance(id) => {
                 let declaration = native.instantiation(*id);
-                if interfaces.contains(file.syntax_tree.instantiated_key(declaration)) {
+                let target = file.syntax_tree.instantiated_key(declaration);
+                if interfaces.contains(target) || programs.contains(target) {
                     for instance in &declaration.instances {
                         self.declare(native_name(&instance.name))?;
                     }

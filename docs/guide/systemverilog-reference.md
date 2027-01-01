@@ -89,7 +89,7 @@ Configurations use only the `work` library. Library maps, nested configurations,
 
 | Aspect | Not supported |
 | --- | --- |
-| **Program declarations (Clause 24)** | Programs inside interfaces, anonymous programs, and implicit top-level programs |
+| **Program declarations (Clause 24)** | Anonymous programs and implicit top-level programs |
 
 Program region and `$exit` differences are listed under [Deviations affecting standard-conforming code](#deviations-standard-code).
 

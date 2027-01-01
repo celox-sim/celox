@@ -14,12 +14,22 @@ use super::*;
 /// visible to an instance of a nested declaration (IEEE 1800-2023 23.4).
 /// The sorted entries distinguish specializations without depending on
 /// declaration traversal or hash table order.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct EnclosingScope {
+    // The same program under two interface instances must bind to
+    // the corresponding signals and subroutines of its host (24.3).
+    interface: Option<Vec<ProgramMember>>,
     aliases: Vec<(String, Type)>,
     constants: Vec<(String, i128)>,
     literals: Vec<(String, String)>,
     types: Vec<(String, EnclosingConstant)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ProgramMember {
+    name: String,
+    target: String,
+    callable: bool,
 }
 
 // Interned type IDs belong to one analysis. Specializations can be visited
@@ -107,7 +117,90 @@ impl EnclosingScope {
             constants,
             literals,
             types,
+            interface: None,
         }))
+    }
+
+    pub(super) fn bind_interface(
+        enclosing: &mut Option<Arc<Self>>,
+        names: &HashMap<String, String>,
+        symbols: &ScopeSymbols,
+    ) {
+        let owner = Arc::make_mut(enclosing.get_or_insert_with(Arc::default));
+        if let Some(members) = &mut owner.interface {
+            // A further interface instance changes how the host names
+            // these objects. It does not introduce new lexical members.
+            for member in members {
+                if let Some(bound) = names.get(&member.target) {
+                    member.target.clone_from(bound);
+                }
+            }
+            return;
+        }
+        let calls = symbols
+            .subroutines
+            .iter()
+            .map(|s| s.name.as_str())
+            .chain(symbols.subroutine_params.keys().map(String::as_str))
+            .chain(symbols.dpi_imports.iter().map(|item| item.name()))
+            .collect::<HashSet<_>>();
+        // Keep the paths a program can spell (inner.value) alongside
+        // the local names the binder uses for them (inner$value).
+        let mut members = names
+            .keys()
+            .map(|name| (name, name))
+            .chain(&symbols.interface_members)
+            .filter_map(|(name, local)| {
+                Some(ProgramMember {
+                    name: name.clone(),
+                    target: names.get(local)?.clone(),
+                    callable: calls.contains(local.as_str()),
+                })
+            })
+            .collect::<Vec<_>>();
+        members.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+        owner.interface = Some(members);
+    }
+
+    /// Retain the interface subroutines called from its program even
+    /// when the host module has no calls of its own (23.8).
+    pub(super) fn program_calls(&self) -> impl Iterator<Item = &str> {
+        self.interface
+            .iter()
+            .flatten()
+            .filter(|m| m.callable)
+            .map(|m| m.target.as_str())
+    }
+
+    fn interface_member(&self, name: &str) -> Option<&ProgramMember> {
+        let members = self.interface.as_ref()?;
+        let i = members
+            .binary_search_by(|m| m.name.as_str().cmp(name))
+            .ok()?;
+        Some(&members[i])
+    }
+
+    /// A call from a program looks in its interface before the host module.
+    pub fn interface_subroutine(&self, name: &str) -> Option<&str> {
+        self.interface_member(name)
+            .filter(|m| m.callable)
+            .map(|m| m.target.as_str())
+    }
+
+    /// A bare signal name can come from a program's lexical parent, but
+    /// cannot cross an interface to the module instantiating it (24.3).
+    pub fn parent_signal<'a>(&'a self, name: &'a str) -> Option<&'a str> {
+        if self.interface.is_none() {
+            return Some(name);
+        }
+        self.interface_signal(name)
+    }
+
+    /// The host name of a signal or parameter in the program's enclosing interface.
+    pub fn interface_signal(&self, name: &str) -> Option<&str> {
+        self.interface_member(name)
+            .filter(|m| !m.callable)
+            .map(|m| m.target.as_str())
     }
 
     pub(super) fn symbols(&self) -> ScopeSymbols {
@@ -361,6 +454,8 @@ pub(super) struct ScopeSymbols {
     /// binds, by their bound names: state of the scope, as the instances'
     /// signals and processes are (see `ScopeElaboration::exported_locals`).
     pub instance_items: HashSet<String>,
+    /// Programs of bound interface instances remain distinct children (24.3).
+    pub interface_programs: Vec<Instance>,
     pub interface_instances:
         HashMap<interface_binding::InstanceKey, interface_binding::InstanceBinding>,
     /// The names the imports of a generate block bind there to another
@@ -965,6 +1060,7 @@ impl ScopeSymbols {
             interface_arrays: self.interface_arrays.clone(),
             interface_scopes: self.interface_scopes.clone(),
             interface_declarations: self.interface_declarations.clone(),
+            interface_programs: Vec::new(),
             instance_items: self
                 .instance_items
                 .iter()

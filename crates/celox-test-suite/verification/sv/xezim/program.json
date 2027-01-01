@@ -68,6 +68,17 @@
     },
     {
       "category": "Sequential",
+      "detail": "xezim build exit status: 1; see <case>/build.log\nParsed 3 file(s): 3 descriptions, 0 errors, 0 warnings\nSimulation error: Module 'Sample' instantiated but not found\n",
+      "expectation": "Simulation",
+      "name": "program::program_ports_in_an_interface_follow_net_updates",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "",
       "expectation": "Simulation",
       "name": "program::program_reads_design_after_nonblocking_updates_settle",
