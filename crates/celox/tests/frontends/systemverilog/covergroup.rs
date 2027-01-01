@@ -63,6 +63,62 @@ fn samples(report: &celox::CoverageReport, name: &str) -> Vec<u64> {
 }
 
 sv_backends! {
+    /// 19.3, 19.4, 20.6.1: the declaring scope, not the path of an
+    /// expression, identifies a covergroup type. No instance is needed.
+    fn typename_uses_covergroup_declaration(sim) {
+        @setup {
+            let source = r#"
+covergroup ug; endgroup
+package p; covergroup cg; endgroup endpackage
+module Sub #(type T = int)(output bit ok);
+    T v;
+    initial ok = $typename(T) == "Top.cg" && $typename(v) == $typename(T);
+endmodule
+module Top(output int result, output bit port_ok);
+    covergroup cg; endgroup
+    localparam string NAME = $typename(cg);
+    Sub #(.T(cg)) sub(port_ok);
+    typedef struct { cg h; int n; } s_t;
+    class C;
+        covergroup cg; endgroup
+        function new; cg = new; endfunction
+    endclass
+    class D extends C; endclass
+    class G #(type T = int);
+        covergroup cg; endgroup
+        function new; cg = new; endfunction
+    endclass
+    D derived;
+    G#(byte) actual;
+    cg c, many[2];
+    p::cg from_pkg;
+    ug from_unit;
+    C obj;
+    initial begin
+        result[0] = NAME == "Top.cg";
+        result[1] = $typename(c) == $typename(cg);
+        result[2] = $typename(many) == "Top.cg$[0:1]";
+        result[3] = $typename(from_pkg) == "p::cg";
+        result[4] = $typename(from_unit) == "$unit::ug";
+        result[5] = $typename(obj.cg) == "Top.C::cg";
+        result[6] = $typename(s_t) == "struct{Top.cg h;int n;}Top.s_t";
+        result[7] = $typename(derived.cg) == $typename(obj.cg);
+        result[8] = $typename(actual.cg) == "Top.G#(byte)::cg";
+        result[9] = $typename(p::cg) == $typename(from_pkg);
+    end
+endmodule
+"#;
+        }
+        @build simulation(source).four_state(false);
+        sim.run_until(0).unwrap();
+        let port_ok=sim.signal("port_ok");
+        assert_eq!(sim.get(port_ok), BigUint::from(1u8));
+        let result = sim.signal("result");
+        assert_eq!(sim.get(result), BigUint::from(0x3ffu16));
+    }
+}
+
+sv_backends! {
     /// 19.8: each call of `sample()` samples the instance once.
     fn sample_counts_once_per_call(sim) {
         @setup {

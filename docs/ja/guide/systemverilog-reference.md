@@ -249,7 +249,6 @@ Celox は拡張として、メンバに初期値の宣言がない一部の非�
 | **サンプリング（19.3、19.8.1）** | クロック付きインスタンスはパッケージ・コンパイル単位の宣言初期値から構築できません。クラス埋め込み・パッケージ・コンパイル単位のクロック付きインスタンスは、呼び出し経由も含めて `always_comb`、`always_latch`、`always_ff`、連続代入、`final` から構築できません。interface ポート経由の関数内での interface のクロック付きインスタンスの構築にも未対応です。埋め込みグループのイベント・`iff` からハンドルプロパティ経由で値メンバーを読む操作、グループ引数を参照するイベント、ブロックイベント、[`Simulator`](./systemverilog-execution#covergroups) でのクロックサンプリング、シーケンスのマッチ項目での `sample()` は未対応です。 |
 | **引数（19.3、19.8.1）** | グループの `ref` 引数には module・interface・program の宣言初期値が必要です（generate 内を含む）。インスタンス変数への再代入と別名経由のサンプリングには未対応です。`ref` の実引数には整数または整数の固定長配列を明示します。階層名、非 static クラスプロパティ、unpacked 構造体変数以外のメンバー、変数添字、動的コンテナ要素は使用できません。unpacked 入力引数には未対応です。サンプル時に読む入力は整数、`real`、`shortreal`、文字列、クラスハンドルに限られます。 |
 | **構築（19.4）** | 親クラスのコンストラクターで別のハンドルを介して埋め込み covergroup を生成する `other.cg = new;` |
-| **型名（20.6.1）** | covergroup 型、その変数、それを含む配列や構造体の `$typename` |
 | **結果（19.9）** | 即時 `cover` を含むアサーションカバレッジと 40 節のコードカバレッジ |
 
 ### I/O・書式出力・システムタスク {#formatted-output-to-strings}
@@ -284,7 +283,7 @@ Celox は拡張として、メンバに初期値の宣言がない一部の非�
 - **型と式:**
   - 構造体メンバーの範囲外の定数部分選択と、配列要素・内側の packed 次元の範囲外を含む部分選択への連続代入（[#88](https://github.com/celox-sim/celox/issues/88)）。
   - 入力ポート `data_in` に対する `var type(data_in) copy;` は `initial` ブロック内では使えますが、モジュール直下ではエラーになります（6.23）。また、generate ブロック内で先に宣言した変数 `word` に対する `var type(word) copy;` もエラーになります。
-  - `$typename` <a id="type-names"></a>（20.6.1）: 一意な綴りを持たない型に対して処理系生成名を作らず拒否します。匿名 enum・構造体・union、soft/tagged union、unpacked 配列メンバを持つ unpacked 構造体、enum や符号付き typedef の packed 配列、整数でない値パラメータを持つクラス、`$typename(a + b)` のように、名前・データ型・戻り値の型が宣言された関数呼び出しのいずれにも当てはまらない被演算子が該当します。20.6.1 に規則のない virtual interface 型は宣言どおり出力します（`virtual bus_if`、`virtual bus_if.mp`、`virtual bus_if#(8, 4)`）。
+  - `$typename` <a id="type-names"></a>（20.6.1）は、匿名 enum・構造体・union、soft/tagged union、unpacked 配列メンバを持つ unpacked 構造体、enum や符号付き typedef の packed 配列、整数でない値パラメータを持つクラス、`$typename(a + b)` のように、名前・データ型・戻り値の型が宣言された関数呼び出しのいずれにも当てはまらない被演算子に未対応です。
   - unpacked 配列パラメータはシミュレーション開始時から値を持ちます。定数式では、X/Z を含む場合も、packed 整数からなる1次元配列の要素を選択できます。要素が符号付き名前付き型の packed 配列の場合を除き、その packed 次元も選択できます。配列全体は定数式に使えません。
 - **プロセスとサブルーチン:**
   - static 引数を持つ package および `$unit` の時間付き task。
@@ -365,6 +364,9 @@ Celox は拡張として、メンバに初期値の宣言がない一部の非�
 
 IEEE 1800-2023 が処理系に委ねる点、順序を指定しない点、非決定的とする点について、
 Celox は次のように選びます。移植可能なコードはこれらに依存しないでください。
+
+`$typename` は、クラスに埋め込んだ匿名 covergroup 型には宣言元のクラス名とプロパティ名を使い（例 `Top.C::cg`）、
+virtual interface 型には宣言どおりの名前を使います（例 `virtual bus_if.mp`）。
 
 ### 定数の幅 {#constant-widths}
 

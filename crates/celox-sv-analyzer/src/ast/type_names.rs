@@ -583,6 +583,15 @@ fn element_name(
             if &*class == events::CLASS {
                 return Ok("event".to_owned());
             }
+            if covergroups::is_class(&class) {
+                return typedef_name(
+                    Some(decl),
+                    "a covergroup without a visible declaration",
+                    tree,
+                    session,
+                    env,
+                );
+            }
             class_name(&class, tree, session, env)
         }
         TyData::UnpackedStruct(Decl::Aggregate { decl, members }) => {
@@ -852,13 +861,6 @@ fn declared_class_name(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
 ) -> Converted<String> {
-    // A covergroup type is a reserved class name that no source spells, and
-    // 20.6.1 has no rule for the name of one.
-    if covergroups::is_class(class) {
-        return Err(unsupported(
-            "covergroup type as the operand of `$typename` (IEEE 1800-2023 19.3, 20.6.1)",
-        ));
-    }
     if class == processes::CLASS {
         return Ok("std::process".to_owned());
     }
