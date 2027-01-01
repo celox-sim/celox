@@ -270,14 +270,14 @@ fn point_type(
         .filter(|width| *width != 0)
         .ok_or_else(|| unsupported("covergroup coverpoint of this many bits"))?;
     let value_type = heap::ValueType::integral(width, packed.signed);
-    // The automatic bins of an enumeration are its enumerators (19.5.3).
+    // Keep both planes. Automatic bins exclude X/Z (19.5.3) and must
+    // not count the value bits of such a member as another enumerator.
     let members = match &packed.element {
         semantic_types::PackedElement::Enum { array_dims: 0, .. } => {
             let domain = builder
                 .session
                 .types
                 .enum_domain(ty)
-                .filter(|domain| !domain.has_unknown())
                 .ok_or_else(|| {
                     unsupported(
                         "covergroup coverpoint of an enumeration whose members have no known values (IEEE 1800-2023 19.5.3)",
@@ -294,7 +294,7 @@ fn point_type(
                                 width: 128,
                                 signed: true,
                                 value: num_bigint::BigUint::from(member.value as u128),
-                                mask: num_bigint::BigUint::default(),
+                                mask: num_bigint::BigUint::from(member.mask),
                             },
                             Some(value_type),
                         ),

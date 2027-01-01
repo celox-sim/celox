@@ -1557,7 +1557,7 @@ fn unsupported_coverpoint_constructs_are_rejected_where_used() {
              transitions of a coverpoint may have (IEEE 1800-2023 19.5.2)",
         ),
         (
-            "typedef enum logic [1:0] { A, B = 2'b1x } e_t; e_t e; \
+            "typedef enum logic [128:0] { A, B } e_t; e_t e; \
              covergroup cg; coverpoint e; endgroup",
             "covergroup coverpoint of an enumeration whose members have no known values (IEEE \
              1800-2023 19.5.3)",
@@ -1636,7 +1636,7 @@ fn unsupported_coverpoint_constructs_are_rejected_where_used() {
     .unwrap();
     // What a package covergroup that nothing of the package uses does not
     // support is rejected where a module uses the type.
-    let package = "package p; typedef enum logic [1:0] { A, B = 2'b1x } e_t; e_t e; \
+    let package = "package p; typedef enum logic [128:0] { A, B } e_t; e_t e; \
          covergroup pcg; coverpoint e; endgroup \
          covergroup fine(int a); coverpoint a; endgroup endpackage";
     analyze(&format!(
