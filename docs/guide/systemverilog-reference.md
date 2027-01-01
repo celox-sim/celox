@@ -251,7 +251,6 @@ See [Random numbers](#random-numbers) for solver choices and `rand join` probabi
 | **Sampling (19.3, 19.8.1)** | Clocked instances cannot be constructed from package or compilation-unit initializers. Class-embedded, package and compilation-unit clocked instances cannot be constructed from `always_comb`, `always_latch`, `always_ff`, continuous assignments or `final`, including through calls. Interface clocked instances cannot be constructed by functions called through interface ports. No embedded-group events or `iff` on value members reached through handle properties, events naming group arguments, block events, clocked sampling under [`Simulator`](./systemverilog-execution#covergroups), or `sample()` in sequence match items. |
 | **Arguments (19.3, 19.8.1)** | Group `ref` arguments require a module, interface or program declaration initializer, including in generate blocks. The instance variable cannot be reassigned or sampled through an alias. A `ref` actual must be explicit and integral or a fixed integral array. Hierarchical names, nonstatic class properties, members other than those of unpacked struct variables, variable indices and dynamic-container elements are unsupported. No unpacked input arguments. Inputs read at sample time must be integral, `real`, `shortreal`, strings, or class handles. |
 | **Construction (19.4)** | Constructing an embedded covergroup through another handle in the parent class constructor (`other.cg = new;`) |
-| **Type names (20.6.1)** | `$typename` of a covergroup type, of a variable of one, or of an array or structure that holds one |
 | **Results (19.9)** | Assertion coverage, including immediate `cover`, and clause 40 code coverage |
 
 ### I/O, formatting, and system tasks {#formatted-output-to-strings}
@@ -284,7 +283,7 @@ Runtime I/O (`$fopen`, file `$display`/`$write`, `$system`, plusargs, `$sformatf
 - **Types and expressions:**
   - Constant out-of-range part-selects of structure members, and continuous assignments to out-of-range part-selects of array elements or inner packed dimensions ([#88](https://github.com/celox-sim/celox/issues/88)).
   - With an input port `data_in`, Celox accepts `var type(data_in) copy;` in an `initial` block but rejects it at module scope (6.23). In a generate block, Celox rejects `var type(word) copy;` when `word` is a variable declared earlier in that block.
-  - `$typename` <a id="type-names"></a> (20.6.1): rejects types without one exact spelling instead of inventing system-generated names — anonymous enumerations, structs, and unions, soft and tagged unions, unpacked structures with unpacked array members, packed arrays of enumerations or of signed typedefs, classes with non-integral value parameters, and operands other than names, data types and calls with a declared result type (such as `$typename(a + b)`). Virtual interface types (unspecified in 20.6.1) are written as declared (`virtual bus_if`, `virtual bus_if.mp`, `virtual bus_if#(8, 4)`).
+  - `$typename` <a id="type-names"></a> (20.6.1) rejects anonymous enumerations, structs, and unions, soft and tagged unions, unpacked structures with unpacked array members, packed arrays of enumerations or of signed typedefs, classes with non-integral value parameters, and operands other than names, data types and calls with a declared result type (such as `$typename(a + b)`).
   - Unpacked array parameters hold their value from simulation start. In constant expressions, element selects support 1D arrays of packed integral values, including X/Z bits. Their packed dimensions can be selected unless the element is a packed array of a signed named type. Whole unpacked arrays cannot be used as constants.
 - **Processes and subroutines:**
   - Package and `$unit` timed tasks with `static` arguments.
@@ -370,6 +369,10 @@ Per-code settings in [`[diagnostics]`](./celox-toml.md#diagnostics) take precede
 Where IEEE 1800-2023 leaves a choice to the implementation, or declares an
 order unspecified or nondeterministic, Celox chooses as follows.
 Portable code must not depend on these choices.
+
+`$typename` uses the declaring class and property name for an anonymous
+embedded covergroup type (`Top.C::cg`) and the declared spelling for a
+virtual interface (`virtual bus_if.mp`).
 
 ### Constant widths {#constant-widths}
 

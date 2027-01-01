@@ -237,6 +237,17 @@ pub(super) struct Names {
     pub display: String,
 }
 
+impl Names {
+    /// Carry the public spelling on the semantic type, including when a
+    /// type parameter takes the handle into a scope with no sampler.
+    fn record(&self, session: &mut Session, name: type_names::TypedefName) {
+        let semantic_types::Decl::Class(decl) = session.types.class(&self.class) else {
+            unreachable!("a covergroup has a class handle")
+        };
+        session.types.record_spelling(decl, Some(&name), None);
+    }
+}
+
 /// The names of scope-level covergroup `id` of the file of `tree`, declared
 /// in elaborated generate scope `generate_scope` when it is in one. A
 /// covergroup of a module, interface or program is a type of the elaborated
@@ -303,7 +314,7 @@ pub(super) fn scope_names(
 /// scope tells its covergroups from those of another module's class.
 pub(super) fn embedded_names(
     tree: &AnalysisContext<'_>,
-    session: &Session,
+    session: &mut Session,
     id: CovergroupId,
     class: &str,
 ) -> Names {
@@ -315,13 +326,23 @@ pub(super) fn embedded_names(
         Some(identifier) => format!("{}::{identifier}", packages::UNIT),
         None => class.to_owned(),
     };
-    Names {
+    let names = Names {
         class: match scope {
             Some(scope) => format!("{PREFIX}{EMBEDDED}{scope}::{class}::{identifier}"),
             None => format!("{PREFIX}{EMBEDDED}{class}::{identifier}"),
         },
         display: format!("{spelled}::{identifier}"),
-    }
+    };
+    // An embedded group has an anonymous type (19.4). Qualify its
+    // property with the declaring class, including specialization arguments.
+    names.record(
+        session,
+        type_names::TypedefName::Class {
+            class: class.into(),
+            name: identifier.into(),
+        },
+    );
+    names
 }
 
 /// The scope-level covergroup that body item `item` declares, as a type of
@@ -342,6 +363,10 @@ pub(super) fn item_type(
         return None;
     }
     let names = scope_names(tree, session, id, generate_scope);
+    names.record(
+        session,
+        type_names::TypedefName::Scope(names.display.as_str().into()),
+    );
     Some((
         identifier(native, id),
         classes::handle(&mut session.types, &names.class),
