@@ -68,6 +68,24 @@ impl TyData {
 }
 
 impl TyTable {
+    /// A cast to these sequence types supplies an element context to
+    /// an unpacked concatenation before bit-stream conversion (6.24.1,
+    /// 10.8, 10.10). Some operands, such as reals, cannot form a packed
+    /// concatenation at all.
+    pub(in crate::ast) fn array_concatenation_cast(&self, id: TyId) -> bool {
+        match self.data(id) {
+            TyData::Array {
+                kind: ArrayKind::Dynamic | ArrayKind::Queue { .. },
+                ..
+            } => true,
+            TyData::Array {
+                kind: ArrayKind::Fixed(_),
+                element,
+            } => self.data(*element).is_numeric(),
+            _ => false,
+        }
+    }
+
     /// Whether `id` is an integral type: a packed type, made of bits, of an
     /// enumeration or of a packed structure or union (IEEE 1800-2023 6.11.1).
     pub fn is_integral(&self, id: TyId) -> bool {

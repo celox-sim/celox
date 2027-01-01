@@ -158,16 +158,8 @@ pub(super) fn projection_scope(
 }
 
 fn numeric_type(data: &semantic_types::TyData) -> Converted<Type> {
-    Ok(match data {
-        semantic_types::TyData::Packed(bits) => Type::packed_bits(bits),
-        semantic_types::TyData::Real => type_binding::builtin_type("real", None).unwrap(),
-        semantic_types::TyData::Shortreal => type_binding::builtin_type("shortreal", None).unwrap(),
-        _ => {
-            return Err(unsupported(
-                "array reduction operator is undefined for the projected type",
-            ));
-        }
-    })
+    Type::numeric(data)
+        .ok_or_else(|| unsupported("array reduction operator is undefined for the projected type"))
 }
 
 /// Evaluate a method of a constant array at elaboration (11.2.1). Use
