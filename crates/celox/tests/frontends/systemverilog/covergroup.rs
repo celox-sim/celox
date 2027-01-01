@@ -1502,6 +1502,37 @@ endmodule
         );
     }
 
+    fn loop_generate_covergroups_have_independent_types(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+module Top;
+    for (genvar i = 0; i < 3; i++) begin : g
+        bit [1:0] v;
+        covergroup cg;
+            cp: coverpoint v { bins selected = {i}; }
+        endgroup
+        cg c = new;
+        initial begin
+            v = 1;
+            c.sample();
+        end
+    end
+endmodule
+"#;
+        }
+        @build simulation(source).four_state(false);
+        sim.run_until(1).unwrap();
+        let report = sim.coverage();
+        for i in 0..3 {
+            let name = format!("Top.g[{i}].cg");
+            assert_eq!(
+                bins(&report, &name, 0, "cp"),
+                hits(&[("selected", u64::from(i == 1))]),
+                "{name}"
+            );
+        }
+    }
+
     /// X and Z members have no automatic bin to cover (19.5.3, 19.11.1).
     /// Their value bits alone would alias ONES or ZERO.
     fn automatic_bins_with_four_state_enumerators(sim) {
