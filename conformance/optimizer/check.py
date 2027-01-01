@@ -33,6 +33,7 @@ import motion_rules
 import local_rules
 import concat_rules
 import concat_merge_rules
+import x86_facts_rules
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -62,6 +63,17 @@ MODULES = {
     "MirDce": ["mark_least", "mark_sound", "dce_sound", "dce_fixed"],
     "MirPipeline": ["pipeline_sound"],
     "MirArithmetic": ["same", "flag_le", "log_index", "fallback", "fill"],
+    "MirKnownBits": [
+        "any", "exact_value", "refined", "joined", "agree", "bounds", "determined", "all_zero",
+        "test_of_truth", "bool_value", "trunc", "limited", "inv", "and_ok", "or_ok", "xor_ok", "impossible",
+        "between", "monotone", "computed", "carry_eq", "fixed_sum", "sum", "difference", "trailing",
+        "trailing_dvd", "agrees_low", "delta", "power", "residue", "same_low", "low_bit", "high_bit",
+        "high_zero", "product", "flip", "biased", "ordered", "bound", "interval_ok", "range_ok",
+    ],
+    "MirNativeFoldModel": [
+        "conflict_ok", "for_flag", "comparison", "left", "right", "shift_ok", "low_zeros", "move_add",
+        "move_mul", "shifted_eq", "move_shl", "count_lt", "count_sub", "range",
+    ],
     "MirVisitor": ["valid_fields", "fold_fields", "rewritten", "complete"],
     "SirLattice": ["keeps", "decreases", "upper"],
     "SirPieces": ["made", "kept"],
@@ -69,25 +81,28 @@ MODULES = {
         "arm64_eq", "x86_eq", "select_eq", "mux_eq", "extract_guard", "parity_guard", "compare_eq",
         "inverted_eq", "signed32_eq", "multiply_eq", "low_eq", "remove_mask", "fold_pair", "x86_pair",
         "x86_test", "x86_scan", "alg_masks", "alg_masks32", "alg_add32", "alg_store", "alg_restore",
-        "alg_select", "component_count", "component_parent", "component_skip", "component_tree",
-        "component_meet", "component_short", "component_alloc", "component_split", "component_move",
-        "cse_key", "cse_distance", "cse_move", "arm_find", "arm_clear", "arm_cover", "arm_read",
-        "arm_window", "arm_move", "arm_field", "arm_zero", "arm_unique", "arm_fits", "arm_within",
-        "arm_adjust", "sccp_join", "sccp_truth", "sccp_cancel", "sccp_entry", "sccp_imm", "sccp_unary",
-        "sccp_binary", "sccp_jump", "positive_one", "proves_equality", "same_width", "edge_dominates",
-        "algebraic_id", "self_id", "neutral_id", "unshift_id", "keep_and", "known_self", "self_cmp",
-        "controls_iff", "zero_product", "commutative_table", "order_independent", "gvn_binary", "gvn_mux",
-        "skip_mask_analysis", "wide_load", "two_state_load", "two_state_call", "two_state_division",
-        "plane_seed", "divisor_seed", "plane_need", "initial_unknown", "equal_edge", "wildcard_right",
-        "case_present", "load_planes", "field_inside", "field_ident", "fields_begin", "fields_end",
-        "fields_keep", "reject_pair", "pair_op", "original_planes", "can_read", "adjacent_fields",
-        "combined_width", "beyond_width", "merged_planes", "splits_element", "emit_run", "merged_slice",
-        "use_packed", "merged_width", "local_arg", "local_param", "local_dest", "local_merge", "local_store",
-        "join_use", "join_foreign", "join_late", "join_kind", "join_load_barrier", "path_id",
-        "path_conflict", "path_kind", "path_seed", "path_entry", "path_survives", "path_record",
-        "path_predicate", "path_read", "path_query", "path_diff", "path_arg", "bypass_entry",
-        "bypass_incoming", "bypass_take", "bypass_outside", "bypass_cycle", "bypass_type", "if_eligible",
-        "if_plain", "if_conflict", "if_reject", "if_arguments", "if_values", "rhs_immediate",
+        "alg_select", "kb_constant", "kb_truncate", "kb_join", "kb_not", "kb_and", "kb_or", "kb_xor",
+        "kb_add", "kb_sub", "kb_mul", "kb_shl", "kb_shr", "kb_refine", "kb_truth", "kb_value", "kb_exact",
+        "kb_conflict", "kb_order", "kb_interval", "kb_compare", "kb_binary", "kb_imm", "kb_scale",
+        "kb_query", "kb_scan", "kb_unknown_condition", "kb_guard", "kb_arm", "component_count",
+        "component_parent", "component_skip", "component_tree", "component_meet", "component_short",
+        "component_alloc", "component_split", "component_move", "cse_key", "cse_distance", "cse_move",
+        "arm_find", "arm_clear", "arm_cover", "arm_read", "arm_window", "arm_move", "arm_field", "arm_zero",
+        "arm_unique", "arm_fits", "arm_within", "arm_adjust", "sccp_join", "sccp_truth", "sccp_cancel",
+        "sccp_entry", "sccp_imm", "sccp_unary", "sccp_binary", "sccp_jump", "positive_one",
+        "proves_equality", "same_width", "edge_dominates", "algebraic_id", "self_id", "neutral_id",
+        "unshift_id", "keep_and", "known_self", "self_cmp", "controls_iff", "zero_product",
+        "commutative_table", "order_independent", "gvn_binary", "gvn_mux", "skip_mask_analysis", "wide_load",
+        "two_state_load", "two_state_call", "two_state_division", "plane_seed", "divisor_seed", "plane_need",
+        "initial_unknown", "equal_edge", "wildcard_right", "case_present", "load_planes", "field_inside",
+        "field_ident", "fields_begin", "fields_end", "fields_keep", "reject_pair", "pair_op",
+        "original_planes", "can_read", "adjacent_fields", "combined_width", "beyond_width", "merged_planes",
+        "splits_element", "emit_run", "merged_slice", "use_packed", "merged_width", "local_arg",
+        "local_param", "local_dest", "local_merge", "local_store", "join_use", "join_foreign", "join_late",
+        "join_kind", "join_load_barrier", "path_id", "path_conflict", "path_kind", "path_seed", "path_entry",
+        "path_survives", "path_record", "path_predicate", "path_read", "path_query", "path_diff", "path_arg",
+        "bypass_entry", "bypass_incoming", "bypass_take", "bypass_outside", "bypass_cycle", "bypass_type",
+        "if_eligible", "if_plain", "if_conflict", "if_reject", "if_arguments", "if_values", "rhs_immediate",
         "lhs_immediate", "below_eq", "normalize_eq", "invert_use", "record_shift", "x_scale", "x_can_scale",
         "x_disp", "sink_window", "sink_base", "sink_move", "sink_changed", "sink_swap", "compact_mark",
         "compact_zero", "compact_next", "compact_skip", "compact_drop", "compact_keep", "flag_condition",
@@ -788,6 +803,20 @@ MODULES = {
         "relocation", "sink_ok", "all_inputs", "delayed_mask", "shared_phi", "crosses_word", "low_result",
         "narrow", "high_result", "exhausted", "shared",
     ],
+    "MirKnownExpr": [
+        "wide", "reduced", "narrow", "binary_ok", "scale_ok", "immediate", "query_ok", "scan_ok", "choose",
+        "guarded", "checks", "condition", "correct",
+    ],
+    "MirReachability": [
+        "occurs_lt", "mem", "legal", "fromEnd", "after_end", "prefix_facts", "prefix", "before", "args",
+        "one", "initial", "rule", "learn", "no_increase", "decrease", "processed", "walked", "solved",
+        "actual_on_path", "reached", "at_visit", "with_stable",
+    ],
+    "MirKnownAnalysis": [
+        "stable", "phi_in_row", "previous", "selected", "chosen", "improve", "reduce_ok", "common",
+        "power_data", "modulo", "quotient", "division", "special_ok", "width", "written", "computed", "row",
+        "phi_ok", "inst_ok", "all", "initial", "inferred", "from_scratch", "inductive_facts", "weaken",
+    ],
 }
 ALLOWED = {"propext", "Classical.choice", "Quot.sound"}
 
@@ -845,6 +874,7 @@ X86_CONSTANTS = "celox-backend-x86/src/backend/native/mir_opt/constants.rs"
 X86_FOLD = "constants::constant_fold"
 X86_ALGEBRA = "celox-backend-x86/src/backend/native/mir_opt/algebraic.rs"
 X86_SIMPLIFY = "algebraic::algebraic_simplify"
+X86_FACTS = "celox-backend-x86/src/backend/native/mir_opt/known_bits.rs"
 LOCAL_MUX = "celox-sir-opt/src/optimizer/passes/control_flow/pass_branchify_mux/local_mux.rs"
 CONCAT = "celox-sir-opt/src/optimizer/passes/dataflow/pass_concat_folding.rs"
 PRIVATE = CONCAT.removesuffix(".rs") + "/private.rs"
@@ -1193,6 +1223,89 @@ MUTATIONS = [
     (
         "local_store", LOCAL_MUX, "                    true_val,", "                    false_val,",
         local_rules.DISTRIBUTE, r"(::Store\(move _\d+, move _\d+, move _\d+, copy )_4,", r"\g<1>_5,",
+    ),
+    (
+        "kb_guard", X86_FACTS, "(Some(false), _) | (_, Some(false)) => Some(false),",
+        "(Some(false), _) | (_, Some(false)) => Some(true),",
+        "comparison_selection", r"Some\(const false\)", "Some(const true)",
+    ),
+    (
+        "kb_arm", X86_FACTS, "condition.map(|condition| if condition { true_val } else { false_val })",
+        "condition.map(|condition| if condition { false_val } else { true_val })",
+        "comparison_selection::{closure#0}", r"copy \(_1\.0(: &native::mir::VReg[\s\S]{1,190}?copy \(_1\.)1:",
+        r"copy (_1.1\g<1>0:",
+    ),
+    (
+        "kb_binary", X86_FACTS, "MInst::Xor { lhs, rhs, .. } => bits(*lhs).xor(bits(*rhs)),",
+        "MInst::Xor { lhs, rhs, .. } => bits(*lhs).or(bits(*rhs)),",
+        "instruction_bits", r"_0 = KnownBits::xor(?=[\s\S]*_0 = KnownBits::xor)", "_0 = KnownBits::or",
+    ),
+    (
+        "kb_imm", X86_FACTS, "bits(*src).xor(KnownBits::constant(*imm))",
+        "bits(*src).or(KnownBits::constant(*imm))",
+        "instruction_bits", r"_0 = KnownBits::xor(?![\s\S]*_0 = KnownBits::xor)", "_0 = KnownBits::or",
+    ),
+    (
+        "kb_imm", X86_FACTS, "bits(*src).shl(*imm)", "bits(*src).shr(*imm)",
+        "instruction_bits", "_0 = KnownBits::shl", "_0 = KnownBits::shr",
+    ),
+    (
+        "kb_query", X86_FACTS, "KnownBits::default().truncate(0x7f)",
+        "KnownBits::default().truncate(0x3f)", "instruction_bits", "const 127_u64", "const 63_u64",
+    ),
+    (
+        "kb_scan", X86_FACTS, "0x3f | u64::from(*zero_value)", "0x3f & u64::from(*zero_value)",
+        "instruction_bits", r"BitOr\(const 63_u64", "BitAnd(const 63_u64",
+    ),
+    (
+        "kb_unknown_condition", X86_FACTS, "None => bits(*true_val).join(bits(*false_val))",
+        "None => bits(*true_val).and(bits(*false_val))", "instruction_bits",
+        "_0 = KnownBits::join", "_0 = KnownBits::and",
+    ),
+    (
+        "kb_exact", X86_FACTS, "CmpKind::LtS => (lhs as i64) < (rhs as i64)",
+        "CmpKind::LtS => (lhs as i64) <= (rhs as i64)",
+        x86_facts_rules.selector("compare"), r"Lt\(move (_\d+), move (_\d+)\)", r"Le(move \1, move \2)",
+    ),
+    (
+        "kb_conflict", X86_FACTS, "(self.one & other.zero) != 0", "(self.one & other.zero) == 0",
+        x86_facts_rules.selector("compare"), r"Ne\(move (_\d+), const 0_u64\)", r"Eq(move \1, const 0_u64)",
+    ),
+    (
+        "kb_order", X86_FACTS, "let sign = Self::constant(1 << 63)", "let sign = Self::constant(1 << 62)",
+        x86_facts_rules.selector("compare"), r"63_i32([\s\S]{1,225}?)63_i32([\s\S]{1,135}?)63_i32", r"62_i32\g<1>62_i32\g<2>62_i32",
+    ),
+    (
+        "kb_interval", X86_FACTS, "if max_left < min_right => Some(true)",
+        "if max_left <= min_right => Some(true)",
+        x86_facts_rules.selector("compare"),
+        r"= Lt\(copy (_\d+), copy (_\d+)\)(;\s*switchInt[\s\S]{1,160}? = )Lt\(copy \1, copy \2\)(?=;\s*switchInt[\s\S]{1,130}?::Some\(const true\))",
+        r"= Le(copy \1, copy \2)\3Le(copy \1, copy \2)",
+    ),
+    (
+        "kb_join", X86_FACTS, "zero: self.zero & other.zero,\n            one: self.one &",
+        "zero: self.zero | other.zero,\n            one: self.one &",
+        x86_facts_rules.selector("join"), r"(\.0: u64\);\s*_\d+ = )BitAnd", r"\1BitOr",
+    ),
+    (
+        "kb_refine", X86_FACTS, "self.one |= computed.one", "self.one &= computed.one",
+        x86_facts_rules.selector("refine"), r"(\.1: u64\) = )BitOr", r"\1BitAnd",
+    ),
+    (
+        "kb_truth", X86_FACTS, "if self.one != 0 {", "if self.one == 0 {",
+        x86_facts_rules.selector("truth"), r"Ne\(move ", "Eq(move ",
+    ),
+    (
+        "kb_add", X86_FACTS, "!(min_carry ^ max_carry)", "!(min_carry & max_carry)",
+        x86_facts_rules.selector("add"), r"BitXor(\(copy _\d+, copy _\d+\))", r"BitAnd\1",
+    ),
+    (
+        "kb_mul", X86_FACTS, "zero |= u64::MAX.checked_shl", "zero ^= u64::MAX.checked_shl",
+        x86_facts_rules.selector("mul"), r"(_\d+) = BitOr\(copy \1,", r"\1 = BitXor(copy \1,",
+    ),
+    (
+        "kb_shr", X86_FACTS, "one: self.one.checked_shr", "one: self.one.checked_shl",
+        x86_facts_rules.selector("shr"), r"checked_shr(\(move _\d+, move _\d+\) -> \[return: bb5,)", r"checked_shl\1",
     ),
     (
         "component_count", X86_ALGEBRA,
