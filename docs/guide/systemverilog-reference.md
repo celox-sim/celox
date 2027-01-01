@@ -72,19 +72,6 @@ Configurations use only the `work` library. Library maps, nested configurations,
 
 ### Interfaces {#interface-restrictions}
 
-An interface can share a variable with its caller through a `ref` port
-(23.3.3.2). For example, given `interface Bus(ref int data);`, the
-declarations `int value;` and `Bus b(value);` make `b.data` and `value`
-refer to the same storage. Celox accepts whole variables of equivalent
-type, including unpacked structures.
-
-The same rule applies to `interface Channel(ref mailbox messages)`.
-A modport can also expose
-a variable by reference (25.5). With `modport reader(clocking cb, ref messages)`
-and a port `Bus.reader p`, a monitor can wait on `@(p.cb)` and replace the
-mailbox with `p.messages = new()`. The interface sees the new handle. Copies
-of the previous handle still refer to the original mailbox.
-
 | Aspect | Not supported |
 | --- | --- |
 | **Declarations** | Implicit nets, macros, and compiler directives inside an interface; recursive specializations or nesting beyond 64 levels; variable declaration initializers on members of an interface array; default lifetime (`interface automatic`) differing from the using module |
@@ -113,7 +100,7 @@ Program region and `$exit` differences are listed under [Deviations affecting st
 | **Bind directives (23.11)** | Bind target instance lists (`bind m: u1, u2 ...`) and target instances (`bind top.u ...`); bind directives in generate blocks; instantiations whose actuals name an interface port or interface instance of the target or of the scope holding the directive |
 
 Celox applies each `bind` directive once, even when the enclosing module has
-several instances. The bound instance sees the target scope's `$unit` declarations.
+several instances.
 
 ### Unpacked structures {#unpacked-structures}
 
@@ -165,15 +152,10 @@ its child processes, but they never start.
 | **Declarations (14.3, 14.4)** | `$global_clock` (14.14), property, sequence and `let` declarations in a clocking block, named local clocking blocks in generate blocks |
 | **Clockvars (14.5)** | Unpacked structures except direct variable inputs, containers (including those inside structures), and unpacked arrays of structures, real numbers, strings, events, class handles or unpacked unions |
 
-### Named events and mailboxes {#named-events}
+### Named events {#named-events}
 
 Celox does not support arrays of events (15.5), event ports, event members of unpacked
 structures, functions returning an `event` and `triggered` in a `wait` that needs separate pattern setup.
-
-#### Mailboxes {#mailboxes}
-
-As an extension, Celox accepts some whole unpacked structures as `mailbox` messages.
-The extension excludes structures with member initializers.
 
 ### Classes {#classes}
 
@@ -342,7 +324,10 @@ These accepted IEEE 1800-2023 constructs deliberately behave differently from th
 
 ### Permissive acceptance of non-standard code {#deviations-nonstandard-code}
 
-These extensions warn by default and become errors in strict mode.
+Celox allows `bind` connections to use declarations from the target's
+`$unit` scope (23.11).
+
+The extensions in this table warn by default and become errors in strict mode.
 Per-code settings in [`[diagnostics]`](./celox-toml.md#diagnostics) take precedence.
 
 | Diagnostic | What Celox accepts or does |
@@ -363,6 +348,11 @@ Per-code settings in [`[diagnostics]`](./celox-toml.md#diagnostics) take precede
 | `isunbounded_literal` | `$isunbounded` returns 0 for integer literals. |
 | `standalone_generate_block` | Treat a standalone block in `generate` as `if (1)`, preserving its scope. |
 | `vector_strength_format` | For vector arguments to `%v` or `%V` in literal formats, print bit strengths from MSB to LSB separated by `_`. |
+
+#### Mailboxes {#mailboxes}
+
+As an extension, Celox accepts some whole unpacked structures as `mailbox` messages.
+The extension excludes structures with member initializers.
 
 ## Implementation-defined and unspecified behavior {#semantics-worth-knowing}
 
