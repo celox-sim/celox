@@ -1541,6 +1541,7 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             | "unpacked_structs::conditional_integral_struct_elements"
                             | "unpacked_structs::conditional_record_array_comparisons"
                             | "unpacked_structs::defaults_of_records_in_fixed_array_members"
+                            | "unpacked_structs::copy_fixed_record_member_into_class_array"
                             | "unpacked_structs::conditional_record_member_defaults"
                             | "unpacked_structs::constant_structure_results"
                             | "unpacked_structs::fixed_record_array_ports"
@@ -1625,6 +1626,14 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "mismatch",
                             "execute",
                             "assert_eq scale: expected 0x7d, got 0x0",
+                        ),
+                        (
+                            "xezim",
+                            "unpacked_structs::copy_fixed_record_member_into_class_array",
+                        ) => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq first: expected 0xd, got 0x0",
                         ),
                         ("xezim", "unpacked_structs::conditional_record_member_defaults") => (
                             "mismatch",

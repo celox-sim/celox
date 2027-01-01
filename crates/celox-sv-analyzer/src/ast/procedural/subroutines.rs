@@ -1276,9 +1276,12 @@ pub(in crate::ast) fn lower_subroutine(
     let mut aggregate_prologue = Vec::new();
     // An inout actual can be dynamically sized. Copy-in must check its
     // current length before the body reads or writes the fixed formal (7.6).
+    // A DPI adapter can forward a flat field directly. Leave the
+    // length check to the helper that copies the actual to C, which
+    // knows whether it has a heap handle (7.7, 35.6.1).
     for param in lowered_params
         .iter()
-        .filter(|p| p.direction == ParamDirection::Inout)
+        .filter(|p| p.direction == ParamDirection::Inout && !p.r#type.is_dpi_sized_formal())
     {
         if let Some(storage) = formal_types[&param.name].container()
             && let Some(size) = storage.fixed_size()
@@ -1294,10 +1297,12 @@ pub(in crate::ast) fn lower_subroutine(
     }
     // Output formals and results start with an allocated fixed array, once
     // per activation for automatic subroutines and once per scope for statics.
+    // A sized DPI output uses a separate, default-initialized buffer.
+    // Do not write its forwarded destination before the call returns.
     let mut static_defaults = Vec::new();
     for name in lowered_params
         .iter()
-        .filter(|p| p.direction == ParamDirection::Output)
+        .filter(|p| p.direction == ParamDirection::Output && !p.r#type.is_dpi_sized_formal())
         .map(|p| &p.name)
         .chain(return_var.iter())
     {

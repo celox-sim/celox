@@ -1882,7 +1882,7 @@ enum Reference {
 
 struct Eval<'a> {
     index_values: Vec<Option<SIRValue>>,
-    fixed_source: Option<u64>,
+    fixed_source: Option<SIRValue>,
     sites: &'a [(RuntimeEventKind, bool, bool)],
     depth: usize,
     references: Vec<(usize, Reference)>,

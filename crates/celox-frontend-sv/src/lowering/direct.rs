@@ -3269,6 +3269,11 @@ impl<'module> Context<'module> {
                 width: bits,
                 signed: cast_signed,
             } => {
+                // A flat array can be wider than a handle. Select its
+                // elements from the complete captured value.
+                if matches!(&**expr, SourceExpr::Ident(name) if name == containers::FIXED_SOURCE) {
+                    return Some(resize(self.expr(expr, Some(*bits))?, width, signed));
+                }
                 if let Some(p) = self.precision(expr) {
                     let raw = self.real_value(expr, p)?;
                     return Some(resize(

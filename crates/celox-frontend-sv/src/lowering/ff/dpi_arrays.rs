@@ -85,7 +85,7 @@ pub(in crate::lowering) fn slice_output(actual: &Expr, value: Expr) -> (&Expr, E
 
 /// Both slices and string arrays can have an aggregate wrapper. Loading
 /// a whole field retains its bounds even if the field holds one string.
-fn array_payload(actual: &Expr) -> (&Expr, bool) {
+pub(super) fn array_payload(actual: &Expr) -> (&Expr, bool) {
     if let Some((_, value)) = reversed_slice(actual) {
         return (value, true);
     }

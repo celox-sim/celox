@@ -1589,6 +1589,9 @@ pub enum ContainerOp {
     /// and takes their [`Self::Merge`]. The optional second argument
     /// describes record fields for logical comparison, as in [`Self::Equal`].
     Conditional,
+    /// Convert a sequence to this layout. For a flat fixed array, the
+    /// second argument builds a sequence from the first argument's bits,
+    /// evaluating the array once as in [`Self::Fixed`].
     Convert,
     /// A new sequence of the elements of the sequence in the first argument
     /// and then those of the one in the second.

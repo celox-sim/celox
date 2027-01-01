@@ -2014,6 +2014,10 @@
     "sv_nested_record_initialization": {
       "title": "Instantiating a module drops the explicit scalar initializer alongside a fixed array of unpacked records",
       "standard": "IEEE 1800-2023 7.2.2, 7.4.5, 10.5"
+    },
+    "sv_class_fixed_record_array_copy": {
+      "title": "Copying a fixed array of unpacked records into a class property leaves the elements at their defaults",
+      "standard": "IEEE 1800-2023 7.6, 8.4, 13.4.1"
     }
   },
   "cases": [
@@ -9159,6 +9163,14 @@
       "classification": "xezim_bug",
       "bug": "sv_nested_record_initialization",
       "note": "Both b and c have a tag initialized to 31. In xezim 0.11.7 the module run directly reads 31 from the copy, but instantiating it in a wrapper leaves the original and copied tags at 0 even when read inside the module. Reordering, connecting and renaming the port do not change the result. The array elements retain their declared values. Verilator 5.052 reads both tags as 31 but initializes the real field to 0.0 instead of 1.25, including in a standalone record."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::copy_fixed_record_member_into_class_array",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_class_fixed_record_array_copy",
+      "note": "The source members are 13, 27 and 1.25 immediately before assignment. xezim 0.11.7 reads 0, 0 and 0.0 from the class property immediately afterwards, including with a constant selector or matching array bounds. The selector function runs 30 times. Assigning the two records separately copies their values. Verilator 5.052 and 5.054 copy the complete array and evaluate the selector once."
     }
   ]
 }
