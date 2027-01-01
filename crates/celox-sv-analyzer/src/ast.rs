@@ -847,7 +847,8 @@ impl Type {
         self.enumeration()
             .filter(|e| e.dims == self.packed_ranges.len())?
             .exact
-            .as_deref()
+            .as_ref()
+            .map(|exact| exact.words.as_slice())
     }
 
     /// Encoded members for a memory-file word or associative key. Heap words

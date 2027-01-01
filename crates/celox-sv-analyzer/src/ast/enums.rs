@@ -1,5 +1,14 @@
 //! Enumerated types (IEEE 1800-2023 6.19) and their methods (6.19.5).
 
+/// Complete member patterns outside the numeric domain. Keep the sorted
+/// words used for file and key validation, and the name and word index
+/// of each member in declaration order for coverage (6.19, 19.5.3).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) struct ExactEnum {
+    pub words: Vec<celox_design::EnumWord>,
+    pub members: Vec<(String, usize)>,
+}
+
 /// One named member of an enumerated type.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) struct EnumMember {

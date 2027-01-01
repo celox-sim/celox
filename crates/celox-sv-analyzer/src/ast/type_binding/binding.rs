@@ -1273,7 +1273,7 @@ pub(in crate::ast) fn validate_enum_initializers(
     context: &PackedDimensions,
     ty: &Type,
     retain_words: bool,
-) -> Converted<Option<Arc<[celox_design::EnumWord]>>> {
+) -> Converted<Option<Arc<enums::ExactEnum>>> {
     let DataTypeKind::Enum { base, items } = &native.data_type(id).kind else {
         return Ok(None);
     };
@@ -1446,9 +1446,15 @@ pub(in crate::ast) fn validate_enum_initializers(
     if !retain_words || values.members.len() != items.len() {
         return Ok(None);
     }
-    let mut patterns: Vec<_> = values.members.into_keys().collect();
-    patterns.sort_unstable();
-    Ok(Some(patterns.into()))
+    let mut patterns: Vec<_> = values.members.into_iter().collect();
+    patterns.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+    let mut words = Vec::with_capacity(items.len());
+    let mut members = vec![(String::new(), 0); items.len()];
+    for (word, (name, ordinal)) in patterns {
+        members[ordinal] = (name, words.len());
+        words.push(word);
+    }
+    Ok(Some(Arc::new(enums::ExactEnum { words, members })))
 }
 
 /// The values of the members of an enumeration, as the bits of its base
@@ -1456,7 +1462,7 @@ pub(in crate::ast) fn validate_enum_initializers(
 struct EnumValues {
     width: usize,
     signed: bool,
-    members: HashMap<celox_design::EnumWord, String>,
+    members: HashMap<celox_design::EnumWord, (String, usize)>,
     /// The value of the last member, if it is known and has no X/Z bits;
     /// before the first member, the value an implicit first member takes.
     last: Option<num_bigint::BigUint>,
@@ -1531,7 +1537,7 @@ impl EnumValues {
 
     fn insert(&mut self, name: &str, word: celox_design::EnumWord) -> Converted<()> {
         let value = &word.value;
-        if let Some(other) = self.members.get(&word) {
+        if let Some((other, _)) = self.members.get(&word) {
             let shown = if word.mask.bits() != 0 {
                 resize_integral_literal_for_cast(
                     typecheck::IntegralLiteral {
@@ -1556,7 +1562,8 @@ impl EnumValues {
             ));
         }
         self.last = (word.mask.bits() == 0).then(|| value.clone());
-        self.members.insert(word, name.to_owned());
+        self.members
+            .insert(word, (name.to_owned(), self.members.len()));
         Ok(())
     }
 }
