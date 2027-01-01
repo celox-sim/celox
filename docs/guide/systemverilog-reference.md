@@ -198,7 +198,7 @@ See [Random numbers](#random-numbers) for solver choices and `rand join` probabi
 | Aspect | Not supported |
 | --- | --- |
 | **Qualifiers (13.5.2)** | `ref static` |
-| **Actual arguments** | Elements of nested containers or fixed-size array class properties, and elements stored as unpacked aggregates or wide records |
+| **Actual arguments** | Queues of different bounds for writable `ref` formals, elements of nested containers or fixed-size array class properties, and elements stored as unpacked aggregates or wide records |
 | **Operations on `ref` formals** | Partial (bit/part-select) writes to a formal bound to a class property or its member; selects on a formal bound to an array element at a run-time-only position |
 
 ### Deferred assertions, assertion controls, and sampled values {#sampled-values}
@@ -231,7 +231,7 @@ See [Random numbers](#random-numbers) for solver choices and `rand join` probabi
 | **Crosses (19.6)** | `&&` and `\|\|` that alternate through more than 32 levels of parentheses; an `intersect` list that includes [values tested at sample time](#deviations-standard-code) |
 | **Options (19.7, 19.7.1)** | Nonblocking assignments to members. Using `option` or `type_option` as a whole structure |
 | **Sampling (19.3, 19.8.1)** | Clocked instances cannot be constructed from package or compilation-unit initializers. Class-embedded, package and compilation-unit clocked instances cannot be constructed from `always_comb`, `always_latch`, `always_ff`, continuous assignments or `final`, including through calls. Interface clocked instances cannot be constructed by functions called through interface ports. No embedded-group events or `iff` on value members reached through handle properties, events naming `input` arguments, block events, clocked sampling under [`Simulator`](./systemverilog-execution#covergroups), or `sample()` in sequence match items. |
-| **Arguments (19.3, 19.8.1)** | Group `ref` arguments require a module, interface or program declaration initializer, including in generate blocks. The instance variable cannot be reassigned or sampled through an alias. A `ref` actual must be explicit and integral or a fixed integral array. Hierarchical names, nonstatic class properties, members other than those of unpacked struct variables, variable indices and dynamic-container elements are unsupported. Unpacked inputs to `new` must be fixed-size arrays of integral or floating-point elements. Other inputs read at sample time must be integral, floating-point, strings or class handles. |
+| **Arguments (19.3, 19.8.1)** | Group `ref` arguments require a module, interface or program declaration initializer, including in generate blocks. The instance variable cannot be reassigned or sampled through an alias. A `ref` actual must be explicit. Whole unpacked structs, hierarchical names, nonstatic class properties, members other than those of unpacked struct variables, variable indices and dynamic-container elements are unsupported. Unpacked inputs to `new` must be fixed-size arrays of integral or floating-point elements. Other inputs read at sample time must be integral, floating-point, strings or class handles. |
 | **Construction (19.4)** | Constructing an embedded covergroup through another handle in the parent class constructor (`other.cg = new;`) |
 
 ### I/O, formatting, and system tasks {#formatted-output-to-strings}

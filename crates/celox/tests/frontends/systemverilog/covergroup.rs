@@ -7898,6 +7898,49 @@ endmodule
         assert_eq!(instance_bins(&sim.coverage(), "Top.cg"), [with_bins(1, &["cp.auto[1]=1"])]);
     }
 
+    fn reference_arguments_read_current_values_and_handles(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+module Top;
+    class Packet;
+        int data;
+    endclass
+    event ready;
+    Packet p;
+    real r;
+    string name;
+    int q[$], a[], by_name[string];
+    covergroup cg(ref event ev, ref Packet pkt, ref real value, ref string label,
+                  ref int entries[$:1], ref int words[], ref int lookup[string]) @(ev);
+        obj: coverpoint pkt.data { bins one = {1}; bins two = {2}; }
+        text: coverpoint (label == "second" && value == 1.5);
+        data: coverpoint (entries[0] + words[0] + lookup["n"]) { bins b[] = {6, 9}; }
+        // A const ref still reads the entire actual beyond the formal's bound.
+        full: coverpoint (entries.size() == 3 && entries[2] == 10);
+    endgroup
+    cg c = new(ready, p, r, name, q, a, by_name);
+    initial begin
+        p = new; p.data = 1; name = "first"; r = 0.5;
+        q = '{1}; a = new[1]; a[0] = 2; by_name["n"] = 3;
+        #1 -> ready;
+        #1 p = new; p.data = 2; name = "second"; r = 1.5;
+        q = '{2, 8, 10}; a = new[2]; a[0] = 3; by_name["n"] = 4;
+        #1 -> ready;
+    end
+endmodule
+"#;
+        }
+        @build simulation(source).four_state(true);
+        sim.run_until(4).unwrap();
+        let report = sim.coverage();
+        assert_eq!(samples(&report, "Top.cg"), [2]);
+        for name in ["obj", "text", "data", "full"] {
+            let counts = bins(&report, "Top.cg", 0, name);
+            assert_eq!(counts.len(), 2, "{name}: {counts:?}");
+            assert!(counts.iter().all(|(_, n)| *n == 1), "{name}: {counts:?}");
+        }
+    }
+
     /// 19.3: "A ref argument tracks the value of the actual argument as it
     /// changes": an instance that a declaration constructs reads, at each
     /// sample at its clocking event, the variables that the actuals of the

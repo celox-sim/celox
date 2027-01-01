@@ -4112,22 +4112,10 @@ fn reference_formals_outside_declarations_are_rejected() {
             "int arr[4]; int i; cg c = new(arr[i]);",
             "covergroup ref argument bound to a class property or to an element at an index that is not constant",
         ),
-        // Formals of other types than integral ones and fixed-size arrays
-        // of them.
-        (
-            "",
-            "covergroup sr(ref string s); endgroup string t; sr c = new(t);",
-            "covergroup ref argument of a type that is neither integral nor a fixed-size array",
-        ),
-        (
-            "",
-            "covergroup sq(ref int s[$]); endgroup int t[$]; sq c = new(t);",
-            "covergroup ref argument of a type that is neither integral nor a fixed-size array",
-        ),
         (
             "",
             "typedef struct { int m; } s_t; covergroup ss(ref s_t s); endgroup s_t t; ss c = new(t);",
-            "covergroup ref argument of a type that is neither integral nor a fixed-size array",
+            "covergroup ref argument of unpacked structure type",
         ),
     ] {
         let error = rejected(before, &format!("{types}{items}"));
@@ -4146,6 +4134,25 @@ fn reference_formals_outside_declarations_are_rejected() {
          cg c = new(bus_x, bus_event); initial c.sample(); endmodule",
     )
     .unwrap();
+}
+
+#[test]
+fn covergroup_ref_arguments_still_require_equivalent_types() {
+    for (formal, actual) in [
+        ("real a", "shortreal v"),
+        ("string a", "int v"),
+        ("int a[$]", "int v[]"),
+        ("int a[string]", "int v[int]"),
+    ] {
+        let error = rejected(
+            "",
+            &format!("covergroup cg(ref {formal}); endgroup {actual}; cg c = new(v);"),
+        );
+        assert!(
+            matches!(error, AnalyzerError::InvalidCovergroup(_)),
+            "{formal}: {error:?}"
+        );
+    }
 }
 
 #[test]
