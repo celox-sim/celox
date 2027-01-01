@@ -1594,7 +1594,7 @@ endmodule"#;
 }
 
 #[test]
-fn wide_packed_2d_array_uses_indexed_loads_and_element_stores() {
+fn wide_packed_2d_array_uses_indexed_loads_and_stores() {
     let source = r#"
 module Top(
     input logic clk,
@@ -1641,7 +1641,7 @@ endmodule
         .unwrap() else {
             panic!("expected scheduled RTL")
         };
-        let mut element_stores = 0usize;
+        let mut indexed_stores = 0usize;
         for (_, units) in lowered
             .scheduled
             .sir
@@ -1662,23 +1662,20 @@ endmodule
                             inst,
                             celox_sir::SIRInstruction::Store(
                                 _,
-                                celox_sir::SIROffset::Element {
-                                    element_width: 32 | 26,
-                                    ..
-                                },
+                                celox_sir::SIROffset::Dynamic(_),
                                 32 | 26,
                                 ..
                             )
                         ) {
-                            element_stores += 1;
+                            indexed_stores += 1;
                         }
                     }
                 }
             }
         }
         assert!(
-            element_stores >= 2,
-            "four_state={four_state}: expected wide packed 2D array writes to lower to SIROffset::Element stores, got {element_stores}"
+            indexed_stores >= 2,
+            "four_state={four_state}: expected wide packed 2D array writes to lower to SIROffset::Dynamic stores, got {indexed_stores}"
         );
         let indexed_loads = lowered
             .scheduled
