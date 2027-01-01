@@ -120,6 +120,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "streaming::wide_sequence_stream_destination at 318:3: assert_eq padded: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "streaming::wide_sequence_stream_destination",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

@@ -456,10 +456,13 @@ impl Ff<'_, '_> {
             data.reverse();
             return Ok(self.append_bytes(buffer, &data));
         }
-        let value = self.eval(&expr, Some((bytes * 8, false)))?;
-        let known = self.b.alloc_bit(bytes * 8, false);
+        // Evaluate at the operand's own width, then pad on the left
+        // with zeroes to complete a byte, even for signed values (6.16).
+        let value = self.lower_slt(&arena, natural)?;
+        let known = self.b.alloc_bit(width, false);
         self.b
             .emit(SIRInstruction::Unary(known, UnaryOp::ToTwoState, value));
+        let known = self.zero_extended(known, width, bytes * 8);
         let mut first = 0;
         while first < bytes {
             let count = (bytes - first).min(8);

@@ -277,6 +277,12 @@ pub(in crate::ast) enum Receiver {
     Fixed(StreamArg),
     /// A queue or dynamic array, resized to hold the stream.
     Container(ContainerLayout),
+    /// Each element is represented by a record, with its own packed width.
+    WideContainer {
+        layout: ContainerLayout,
+        width: u32,
+        four_state: bool,
+    },
     String,
     /// The integral type of a bit-stream cast: a stream of fixed-size data
     /// keeps its own width for the cast to convert; a dynamically sized one
@@ -288,6 +294,11 @@ pub(in crate::ast) enum Receiver {
     /// A fixed-size unpacked type of a bit-stream cast, which takes only a
     /// stream of its own width (6.24.3).
     CastFixed(StreamArg),
+    /// A dynamically sized bit-stream cast (6.24.3).
+    CastElements {
+        width: u32,
+        target: Box<Self>,
+    },
 }
 
 /// The receiver of a bit-stream cast to a type of `shape` that is not
@@ -300,6 +311,18 @@ pub(in crate::ast) fn cast_receiver(
 ) -> Converted<Receiver> {
     Ok(match receiver(shape, table, functions, dims)? {
         Receiver::Fixed(target) => Receiver::CastFixed(target),
+        target @ Receiver::WideContainer { width, .. } => Receiver::CastElements {
+            width,
+            target: Box::new(target),
+        },
+        Receiver::Container(layout) => Receiver::CastElements {
+            width: layout.width,
+            target: Box::new(Receiver::Container(layout)),
+        },
+        Receiver::String => Receiver::CastElements {
+            width: 8,
+            target: Box::new(Receiver::String),
+        },
         receiver => receiver,
     })
 }
@@ -346,6 +369,15 @@ pub(in crate::ast) fn receiver(
         ));
     }
     if let Some(container) = shape.container() {
+        if container.is_dynamic_sequence()
+            && let Some(field) = wide_field(container, table)
+        {
+            return Ok(Receiver::WideContainer {
+                layout: container.layout.clone(),
+                width: field.width,
+                four_state: field.four_state,
+            });
+        }
         return Ok(Receiver::Container(stream_container(container)?));
     }
     if shape.string {
@@ -921,15 +953,31 @@ pub(in crate::ast) fn pack(
         (Packed::Fixed(value, width), Some(Receiver::Fixed(target))) => {
             return pack_fixed(value, width, target);
         }
-        (Packed::Fixed(value, width), Some(receiver)) => convert(
-            heap_stream(
-                vec![Item::Fixed(value, StreamArg::packed(width))],
-                None,
-                false,
-                None,
-            ),
-            receiver,
-        ),
+        (Packed::Fixed(value, width), Some(receiver)) => {
+            let receiver = match receiver {
+                Receiver::CastElements {
+                    width: element,
+                    target,
+                } => {
+                    if !width.is_multiple_of(element as usize) {
+                        return Err(AnalyzerError::InvalidCast(format!(
+                            "a bit-stream cast of {width} bits cannot fill whole {element}-bit elements"
+                        )));
+                    }
+                    *target
+                }
+                target => target,
+            };
+            convert(
+                heap_stream(
+                    vec![Item::Fixed(value, StreamArg::packed(width))],
+                    None,
+                    false,
+                    None,
+                ),
+                receiver,
+            )
+        }
         (Packed::Dynamic(_), None) => {
             return Err(unsupported(
                 "dynamically sized streaming concatenation without a target type",
@@ -1194,6 +1242,22 @@ pub(super) fn convert(stream: Expr, receiver: Receiver) -> Expr {
             StreamOp::ToBits {
                 width,
                 size: StreamSize::Cast,
+            },
+            vec![stream],
+        ),
+        Receiver::CastElements { width, target } => convert(
+            stream_op(StreamOp::CheckElements(width), vec![stream]),
+            *target,
+        ),
+        Receiver::WideContainer {
+            layout,
+            width,
+            four_state,
+        } => stream_op(
+            StreamOp::ToWideContainer {
+                layout,
+                width,
+                four_state,
             },
             vec![stream],
         ),

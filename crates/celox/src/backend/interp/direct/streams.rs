@@ -62,6 +62,7 @@ impl Eval<'_> {
                 let mut stream = word(&values[0]);
                 if let Some(check) = check {
                     stream = heap.call(encode(heap::CHECK, *check), stream, 0, 0);
+                    crate::backend::take_heap_fault(heap)?;
                 }
                 let skip = values.get(1).map_or(0, word);
                 let mut result = SIRValue::new(0u8);
@@ -94,6 +95,9 @@ impl Eval<'_> {
             } => {
                 let stream = word(&values[0]);
                 let handle = heap.call(*opcode, stream, *reserve, 0);
+                if opcode & 0xff == heap::CHECK {
+                    crate::backend::take_heap_fault(heap)?;
+                }
                 if *free {
                     heap.call(heap::FREE, stream, 0, 0);
                 }

@@ -34,10 +34,22 @@ pub const CONTAINER: u64 = 115;
 /// so an element without a record streams the default X bits.
 pub const WIDE_CONTAINER: u64 = 139;
 
+/// Consume a stream into a new sequence of wide integral elements.
+/// The parameter gives the container layout. The second argument is
+/// the field layout produced by [`wide_destination`].
+pub const TO_WIDE_CONTAINER: u64 = 166;
+
 /// The [`WIDE_CONTAINER`] parameter: the elements' width, and whether they
 /// are 4-state values stored with complemented planes.
 pub const fn wide_parameter(width: u32, complemented: bool) -> u64 {
     width as u64 | (complemented as u64) << 32
+}
+
+/// When two-state simulation omits a logic element's mask, reserve its
+/// zero-filled space anyway. Equal records must have the same byte size
+/// to share the handle produced by ordinary element assignment.
+pub const fn wide_destination(width: u32, logic: bool, four_state: bool) -> u64 {
+    wide_parameter(width, logic && four_state) | ((logic && !four_state) as u64) << 33
 }
 
 /// `append(stream, other)`: `stream` extended by the unread bits of stream
@@ -87,6 +99,8 @@ pub const CAST: u64 = 1;
 /// The size check of a [`CHECK`]: the elements of a dynamically sized array
 /// fill the fixed-size array it is assigned to.
 pub const ASSIGNMENT: u64 = 2;
+/// A cast to a dynamically sized type requires whole elements (6.24.3).
+pub const WHOLE_ELEMENTS: u64 = 3;
 
 /// `truncate(stream)`: `stream` without its unread bits past the first
 /// parameter's number: a source wider than its fixed-size targets gives
@@ -94,7 +108,7 @@ pub const ASSIGNMENT: u64 = 2;
 pub const TRUNCATE: u64 = 127;
 
 /// The [`CHECK`] parameter, of size check [`FITS`], [`CAST`] or
-/// [`ASSIGNMENT`].
+/// [`ASSIGNMENT`] or [`WHOLE_ELEMENTS`].
 pub const fn check_parameter(width: u64, check: u64) -> u64 {
     width | check << 40
 }
@@ -237,6 +251,46 @@ impl Heap {
             .collect()
     }
 
+    /// Store the most significant bits first, in the same little-endian
+    /// record representation read by WIDE_CONTAINER. Stream::read fills
+    /// the low bits of a partial last element with zeros (11.4.14).
+    fn wide_sequence(&mut self, layout: Layout, stream: Stream, field: u64) -> Handle {
+        let width = field as u32 as usize;
+        let logic = field >> 32 & 1 != 0;
+        let bytes = width.div_ceil(8);
+        let count = stream.unread().len().div_ceil(width).min(layout.capacity());
+        if count as u64 > crate::containers::MAX_SEQUENCE_LENGTH {
+            self.record_fault(Fault::ContainerAllocationLimit);
+            return crate::NULL;
+        }
+        let mut result = Container::empty(layout);
+        if let Contents::Sequence(values) = &mut result.contents {
+            for index in 0..count {
+                let start = index * width;
+                let record =
+                    self.new_object(crate::RECORD_CLASS, bytes << usize::from(field >> 32 != 0));
+                for first in (0..width).step_by(64) {
+                    let count = (width - first).min(64);
+                    let (value, mask) = stream.read(start + (width - first - count), count);
+                    let offset = first / 8;
+                    let n = count.div_ceil(8);
+                    if logic {
+                        let valid = u64::MAX >> (64 - count);
+                        self.store(record, offset, n, !value & valid);
+                        self.store(record, bytes + offset, n, !mask & valid);
+                    } else {
+                        self.store(record, offset, n, value & !mask);
+                    }
+                }
+                values.push_back(Element {
+                    value: self.finish_record(record).into(),
+                    mask: 0,
+                });
+            }
+        }
+        self.publish_container(result, true)
+    }
+
     pub(crate) fn stream_call(&mut self, op: u64, parameter: u64, a: u64, b: u64, c: u64) -> u64 {
         // The containers a stream reads or fills, as they are stored.
         if matches!(op, CONTAINER | WIDE_CONTAINER | TAKE_RANGE) {
@@ -296,6 +350,10 @@ impl Heap {
                     }
                 }
                 a
+            }
+            TO_WIDE_CONTAINER => {
+                let stream = self.take_stream(a);
+                self.wide_sequence(Layout(parameter), stream, b).into()
             }
             WIDE_CONTAINER => {
                 let width = parameter as u32;
@@ -383,6 +441,11 @@ impl Heap {
                 let width = parameter & ((1 << 40) - 1);
                 let unread = self.stream(a).unread().len() as u64;
                 match parameter >> 40 {
+                    WHOLE_ELEMENTS => {
+                        if !unread.is_multiple_of(width) {
+                            self.stream_fault("the stream and its cast type differ in size");
+                        }
+                    }
                     ASSIGNMENT if unread != width => {
                         self.record_fault(Fault::ArraySize);
                     }
@@ -482,6 +545,56 @@ mod tests {
     const BYTES: u64 = parameter(8, true, 0, 1, 0, false, false, false);
 
     #[test]
+    fn wide_elements_round_trip_both_planes_and_pad_the_last_word() {
+        let mut heap = Heap::new();
+        let source = heap.call(NEW, 0, 0, 0);
+        heap.call(encode(BITS, 17), source, 0x12345, 0x4000);
+        heap.call(encode(BITS, 64), source, 0x5678, 0xf);
+        heap.call(encode(BITS, 3), source, 0b101, 0b110);
+
+        let layout = parameter(32, true, 2, 0, 0, false, false, false);
+        let field = wide_parameter(81, true);
+        let words = heap.call(encode(TO_WIDE_CONTAINER, layout), source, field, 0);
+        let result = heap.call(NEW, 0, 0, 0);
+        heap.call(encode(WIDE_CONTAINER, field), result, words, 0);
+        assert_eq!(heap.call(LEN, result, 0, 0), 162);
+        assert_eq!(heap.stream(result).read(0, 17), (0x12345, 0x4000));
+        assert_eq!(heap.stream(result).read(17, 64), (0x5678, 0xf));
+        assert_eq!(heap.stream(result).read(81, 17), (0b101 << 14, 0b110 << 14));
+        assert_eq!(heap.stream(result).read(98, 64), (0, 0));
+
+        // A bounded queue retains its first element. Converting to bit
+        // sets each X or Z to zero.
+        let bounded = parameter(32, true, 2, 1, 1, false, false, false);
+        let field = wide_parameter(81, false);
+        let words = heap.call(encode(TO_WIDE_CONTAINER, bounded), result, field, 0);
+        let stream = heap.call(NEW, 0, 0, 0);
+        heap.call(encode(WIDE_CONTAINER, field), stream, words, 0);
+        assert_eq!(heap.call(LEN, stream, 0, 0), 81);
+        assert_eq!(heap.stream(stream).read(0, 17), (0x12345, 0));
+        assert_eq!(heap.stream(stream).read(17, 64), (0x5670, 0));
+        assert!(!heap.has_fault());
+    }
+
+    #[test]
+    fn two_state_run_reuses_the_declared_logic_record() {
+        let mut heap = Heap::new();
+        let record = heap.new_object(crate::RECORD_CLASS, 22);
+        heap.store(record, 8, 3, 1);
+        let record = heap.finish_record(record);
+        let input = heap.call(NEW, 0, 0, 0);
+        heap.call(encode(BITS, 17), input, 1, 0);
+        let layout = parameter(32, true, 2, 0, 0, false, false, false);
+        let field = wide_destination(81, true, false);
+        let words = heap.call(encode(TO_WIDE_CONTAINER, layout), input, field, 0);
+        assert_eq!(
+            heap.sequence_planes(words as Handle, 0),
+            Some((record.into(), 0))
+        );
+        assert!(!heap.has_fault());
+    }
+
+    #[test]
     fn strings_and_containers_round_trip_through_a_stream() {
         let mut heap = Heap::new();
         let ab = heap.intern(b"ab") as u64;
@@ -548,6 +661,22 @@ mod tests {
             heap.call(encode(PEEK, peek_parameter(8, false)), stream, 0, 0),
             0
         );
+    }
+
+    #[test]
+    fn a_cast_requires_whole_elements_of_the_dynamic_target() {
+        let mut heap = Heap::new();
+        let stream = heap.call(NEW, 0, 0, 0);
+        let check = encode(CHECK, check_parameter(8, WHOLE_ELEMENTS));
+        heap.call(check, stream, 0, 0);
+        assert!(!heap.has_fault());
+        heap.call(encode(BITS, 17), stream, 0, 0);
+        heap.call(check, stream, 0, 0);
+        assert!(matches!(heap.take_fault(), Some(Fault::Stream(_))));
+        heap.call(SKIP, stream, 1, 0);
+        heap.call(check, stream, 0, 0);
+        assert!(!heap.has_fault());
+        assert_eq!(heap.call(LEN, stream, 0, 0), 16);
     }
 
     #[test]

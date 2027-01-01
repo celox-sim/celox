@@ -8085,6 +8085,153 @@ int check_samples(const svOpenArrayHandle a) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_string_casts_keep_the_integral_width_and_check_array_sizes() {
+        let sv = r#"module top;
+    import "DPI-C" context function int read_bytes(input string s);
+    bit bits[];
+    bit signed [8:0] n;
+    initial begin
+        n = -1;
+        if (read_bytes(string'(n)) != 511 || read_bytes(string'(-9'sd1)) != 511)
+            $fatal(1, "left zero extension");
+        if (read_bytes(string'(9'h1ff + 9'h42)) != 65)
+            $fatal(1, "operand width");
+        bits = new[8];
+        foreach (bits[i]) bits[i] = 8'h41 >> (7 - i);
+        if (read_bytes(string'(bits)) != 65)
+            $fatal(1, "whole byte");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include <string.h>
+int read_bytes(const char *s) {
+    const unsigned char *p = (const unsigned char *)s;
+    if (!p) return -1;
+    if (strlen(s) == 1) return p[0];
+    if (strlen(s) == 2) return 256 * p[0] + p[1];
+    return -1;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+            let partial = sv.replace("new[8]", "new[7]");
+            let error = run_dpi(&partial, c, four_state).unwrap_err();
+            assert!(error.contains("differ in size"), "{error}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_failed_bit_stream_cast_does_not_call_c() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = r#"#include <stdio.h>
+int observe(int value, const char *path) {
+    FILE *f = fopen(path, "w");
+    if (!f) return 0;
+    return fclose(f) == 0 && value == 0;
+}"#;
+        for width in [32, 31, 33] {
+            let marker = dir.path().join(format!("called-{width}"));
+            let sv = format!(
+                r#"module top;
+    import "DPI-C" context function int observe(input int value, input string path);
+    bit bits[];
+    initial begin
+        bits = new[{width}];
+        if (!observe(int'(bits), {marker:?})) $fatal(1, "observe");
+        $display("PASS");
+    end
+endmodule"#
+            );
+            let result = run_dpi(&sv, c, true);
+            if width == 32 {
+                result.unwrap();
+                assert!(marker.exists());
+            } else {
+                let error = result.unwrap_err();
+                assert!(error.contains("stream"), "{error}");
+                assert!(!marker.exists(), "called C with {width} bits");
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_wide_sequence_casts_preserve_the_value_and_mask() {
+        let sv = r#"module top;
+    typedef logic [80:0] word_t;
+    typedef word_t words_t[];
+    typedef word_t queue_t[$];
+    import "DPI-C" context function int inspect(input logic [] data[], input int mask);
+    logic [161:0] source;
+    initial begin
+        int mask;
+        mask = 15;
+        source = {81'h12345_00000100_0000001x, 81'h01ab4_00000020_0000000z};
+        if (!inspect(words_t'(source), mask) || !inspect(queue_t'({>>{source}}), mask))
+            $fatal(1, "wide stream cast");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int inspect(const svOpenArrayHandle data, int mask) {
+    if (svSize(data, 0) != 81 || svLeft(data, 1) != 0 || svRight(data, 1) != 1)
+        return 0;
+    svLogicVecVal a[3] = {{0}}, b[3] = {{0}};
+    svGetLogicArrElem1VecVal(a, data, 0);
+    svGetLogicArrElem1VecVal(b, data, 1);
+    return a[2].aval == 0x12345 && a[1].aval == 256 &&
+        a[0].aval == (16u | (unsigned)mask) && a[0].bval == (unsigned)mask &&
+        b[2].aval == 0x1ab4 && b[1].aval == 32 &&
+        b[0].aval == 0 && b[0].bval == (unsigned)mask;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+        run_dpi(&sv.replace("mask = 15;", "mask = 0;"), c, false).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_array_casts_require_whole_stream_elements() {
+        let sv = r#"module top;
+    typedef byte bytes_t[];
+    import "DPI-C" context function int inspect(input byte data[]);
+    bit bits[];
+    bytes_t padded;
+    initial begin
+        bits = new[16];
+        bits[0] = 1;
+        bits[15] = 1;
+        if (inspect(bytes_t'(bits)) != 2)
+            $fatal(1, "whole elements");
+        padded = {>>{17'h10001}};
+        if (inspect(padded) != 3)
+            $fatal(1, "stream assignment");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int inspect(const svOpenArrayHandle data) {
+    const unsigned char *bytes = svGetArrayPtr(data);
+    int n = svSize(data, 1);
+    if (!bytes || n < 2 || bytes[0] != 128) return -1;
+    if (n == 2 && bytes[1] == 1) return n;
+    if (n == 3 && bytes[1] == 0 && bytes[2] == 128) return n;
+    return -1;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+
+            let dynamic = sv.replace("new[16]", "new[17]");
+            let error = run_dpi(&dynamic, c, four_state).unwrap_err();
+            assert!(error.contains("differ in size"), "{error}");
+
+            let fixed = sv.replace("bytes_t'(bits)", "bytes_t'(17'h10001)");
+            let error = run_dpi(&fixed, c, four_state).unwrap_err();
+            assert!(error.contains("whole 8-bit elements"), "{error}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_cast_sequences_keep_elements_and_zero_based_bounds() {
         let sv = r#"module top;
     typedef int list_t[];

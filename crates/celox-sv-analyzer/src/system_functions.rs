@@ -2212,6 +2212,9 @@ pub enum StreamSize {
 pub enum StreamOp {
     /// A new stream of the items in the arguments, see [`StreamPack`].
     Pack(Box<StreamPack>),
+    /// Return the stream unchanged if it fills a whole number of elements
+    /// of this width. Partial elements are a cast size error (6.24.3).
+    CheckElements(u32),
     /// The stream in the argument as `width` bits, aligned to the left and
     /// filled with zeros; a stream wider than `width` bits, or one of
     /// another width where `size` requires exactly `width`, is a fault. The
@@ -2220,6 +2223,12 @@ pub enum StreamOp {
     /// The stream in the argument as a new container, in as few elements as
     /// hold it; the stream is freed.
     ToContainer(ContainerLayout),
+    /// Free the stream and store each wide packed element in a one-field record.
+    ToWideContainer {
+        layout: ContainerLayout,
+        width: u32,
+        four_state: bool,
+    },
     /// The stream in the argument as a new string; the stream is freed.
     ToString,
     /// `width` unread bits of the stream in the first argument after the

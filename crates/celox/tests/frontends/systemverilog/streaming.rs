@@ -199,6 +199,27 @@ fn streams_cast_only_to_bit_stream_types() {
     assert_eq!(sim.get(sim.signal("whole")), 769u32.into());
 }
 
+sv_backends! {
+    // 6.24.3. The size of the source is available only at run time.
+    fn dynamic_bit_stream_cast_needs_whole_queue_elements(sim) {
+        @setup {
+            let source = r#"module Top(output int count);
+                typedef byte queue_t[$];
+                bit bits[];
+                queue_t q;
+                initial begin
+                    bits = new[17];
+                    q = queue_t'(bits);
+                    count = q.size();
+                end
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("queue_cast.sv"))], "Top");
+        let error = sim.run_until(1).unwrap_err().to_string();
+        assert!(error.contains("differ in size"), "{error}");
+    }
+}
+
 #[test]
 fn bit_stream_casts_of_strings_and_containers_pack_index_zero_first() {
     // IEEE 1800-2023 6.24.3: a string is a dynamic array of bytes, and a
