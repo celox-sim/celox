@@ -236,6 +236,37 @@ Some modules also contain executable examples checked by the kernel.
 | [Local Mux expansion](SirLatePass.lean) | Split a selected Mux into blocks, route the chosen arm and resume at the suffix. Prove a decreasing measure for the pending sites and preserve the original SSA uses. |
 | [Boolean phi compression](SirOutcomeSSA.lean) | Encode incoming edges as one tag. Derive each predicate from a literal or a branch fact. Require a clear mask for data uses and distinguish two ports with the same target. The selector width, comparisons, and disjunction reconstruct the predicates while preserving SSA. |
 | [Common loads](SirHoist.lean) | Check incoming edges and matching static loads. A cached predecessor load must survive later writes. Prove transitive renaming agrees with each edit, and that each successful batch strictly decreases the instruction count. |
+| [Whole SIR schedule](SirTypedPipeline.lean) | For any finite schedule of the modeled stages, preserve every unit signature, SSA validity and the observations of any finite sequence of requests. The inputs need no execution bound. |
+
+`Optimization.Context.correct` relates the input program to the computed
+result of a finite schedule. A stage that needs typed expressions or
+predicate information must provide a layout for the **current** unit. Its
+soundness proof supplies the SSA invariant used by the following stage.
+The equalities cover the caller interface, ordered events, snapshots of the
+exposed objects, errors and divergence for arbitrary initial memory. Other
+objects are private to the model. Including every object in the view rules
+out transformations that require an unobservable object.
+
+For resumable process units, `Process.all_inputs` uses the sequence
+selected by `PipelineBuilder::process`. Its GVN switch selects removal
+of dead definitions. The projection of `ControlFlowSimplifyPass` and
+`PostGvnCfgCleanupPass` checks which analyses feed which stages, how
+the change flags control the back edge and when the final sweep runs.
+`Process.control_all_inputs` permits arbitrary observations of shared
+memory after every request, including for any finite prefix of a loop.
+`Process.optimize_stable` shows that once every unit has reported an
+unchanged round, a longer log cannot change the output.
+
+The proof quantifies over the flags returned by the individual stages.
+It does not show that Rust always reaches a fixed point. The model
+maintains SSA by taking the reachable subgraph immediately after graph
+edits. Register-type table trimming is outside its state.
+
+[SvNBAInput.lean](SvNBAInput.lean) derives the input invariant from the
+single-batch SystemVerilog lowering. `source_to_schedule` gives the
+completed request and returned bits on every exposed object for that
+batch, after the entire schedule. This result retains the restrictions
+on source expressions and scheduling described above.
 
 ### Connection to the Rust implementation
 
