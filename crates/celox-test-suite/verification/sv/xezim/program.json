@@ -24,6 +24,17 @@
     },
     {
       "category": "Sequential",
+      "detail": "xezim build exit status: 1; see <case>/build.log\nParsed 3 file(s): 2 descriptions, 0 errors, 0 warnings\nSimulation error: Module 'Check' instantiated but not found\n",
+      "expectation": "Simulation",
+      "name": "program::nested_program_ports_bind_only_declared_instances",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "",
       "expectation": "Simulation",
       "name": "program::program_exit_ends_its_initial_procedures",

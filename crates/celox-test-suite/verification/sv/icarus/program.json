@@ -26,6 +26,17 @@
     },
     {
       "category": "Sequential",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:12: error: Unknown module type: Check\n2 error(s) during elaboration.\n*** These modules were missing:\n        Check referenced 1 times.\n***\n",
+      "expectation": "Simulation",
+      "name": "program::nested_program_ports_bind_only_declared_instances",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "Icarus 13.0 does not define $exit (\"System task/function $exit() is not defined by any module\"). IEEE 1800-2023 24.7 ends every initial procedure of the calling program.",
       "expectation": "Simulation",
       "known_issue": {
