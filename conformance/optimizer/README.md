@@ -268,6 +268,11 @@ completed request and returned bits on every exposed object for that
 batch, after the entire schedule. This result retains the restrictions
 on source expressions and scheduling described above.
 
+| Pipeline | Obligation |
+| --- | --- |
+| [Block memory scans](SirBlockCache.lean) | Preserve both planes across prefetch, subsumption, local reuse, commit replay and scheduling. Check all new temporary registers. |
+| [Split stores](SirSplitStores.lean) | Check the [MSB-first inputs and LSB-first ranges](SirSplitChunks.lean), insertion of complete chunks, allocation, early exits and a final unused-definition sweep. Positions are proposals. The model checks dependencies at each crossing and validates SSA before accepting an edit. |
+
 ### Connection to the Rust implementation
 
 [check.py](check.py) runs `cargo rustc --locked --lib` on the SIR, design,
