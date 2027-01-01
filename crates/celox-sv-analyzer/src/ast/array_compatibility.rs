@@ -401,6 +401,7 @@ fn check_assignment(
             semantic_types::TyData::Real
             | semantic_types::TyData::Shortreal
             | semantic_types::TyData::String
+            | semantic_types::TyData::UnpackedStruct(_)
             | semantic_types::TyData::Null => true,
             _ => false,
         };
