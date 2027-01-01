@@ -243,7 +243,7 @@ impl Plan<'_> {
             .chain(self.incremental.iter().flat_map(|cone| &cone.units))
             .any(|unit| g.unit_finishes(unit));
         let mut guards = if self.cyclic || !self.service_processes.is_empty() {
-            ordered_service.map(|service| ordered::Guards::new(&mut g, service))
+            ordered_service.map(ordered::Guards::new)
         } else {
             None
         };

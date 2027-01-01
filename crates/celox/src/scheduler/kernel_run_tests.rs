@@ -74,11 +74,19 @@ fn many_small_runs_share_one_inline_budget() {
             )
             .unwrap();
         }
-        source.push_str("endmodule");
+        // Once the inline budget is exhausted this process is outlined too.
+        // It uses a service but never charges a loop budget (#7778).
+        source.push_str(
+            r#"integer fd; initial fd = $fopen("unused.txt", "w"); final $fclose(fd);
+endmodule"#,
+        );
         source
     };
     let runs = |n| {
         let (callees, roles) = outlined_runs(&design(n));
+        for unit in &callees {
+            unit.verify();
+        }
         callees
             .iter()
             .zip(roles)
