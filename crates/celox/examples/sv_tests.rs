@@ -6608,6 +6608,90 @@ int examine(const svBitVecVal *data) { return data[0]; }"#;
 
     #[cfg(unix)]
     #[test]
+    fn dpi_open_arrays_distinguish_rows_and_slices_of_array_results() {
+        let sv = r#"module top;
+    typedef int row_t[5:4];
+    typedef row_t table_t[1:3];
+    import "DPI-C" function int inspect(input int data[], input int left, right);
+    typedef real samples_t[-2:1];
+    function automatic samples_t samples();
+        samples[-1] = -3.75;
+    endfunction
+    typedef chandle handles_t[2];
+    function automatic handles_t handles();
+        handles[0] = null;
+    endfunction
+    int calls;
+    function automatic table_t make();
+        calls++;
+        make[2][5] = -3;
+        make[2][4] = 4;
+    endfunction
+    initial begin
+        int i;
+        i = 2;
+        if (!inspect(make()[i], 5, 4)) $fatal(1, "row");
+        if (!inspect(make()[2][5:4], 0, 1)) $fatal(1, "slice");
+        if (samples()[i - 3] != -3.75) $fatal(1, "real element");
+        if (handles()[0] != null) $fatal(1, "handle element");
+        if (calls != 2) $fatal(1, "calls=%0d", calls);
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int inspect(const svOpenArrayHandle data, int left, int right) {
+    if (svDimensions(data) != 1 || svLeft(data, 1) != left || svRight(data, 1) != right) return 0;
+    const int *a = svGetArrElemPtr1(data, left), *b = svGetArrElemPtr1(data, right);
+    return a && b && *a == -3 && *b == 4;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_array_fields_of_function_results_keep_their_bounds() {
+        let sv = r#"module top;
+    typedef struct { bit [6:0] first; int data[5:4]; byte last; } item_t;
+    import "DPI-C" function int inspect(input int data[]);
+    import "DPI-C" context function int inspect_item(input item_t v);
+    typedef struct { int rows[1:2][5:4]; real values[2]; } table_t;
+    int calls;
+    function automatic table_t lookup();
+        calls++;
+        lookup.rows[1][5] = -3;
+        lookup.rows[1][4] = 4;
+        lookup.values[1] = -3.5;
+    endfunction
+    function automatic item_t make(input int n);
+        calls++;
+        make.first = 42;
+        make.data[5] = n;
+        make.data[4] = n + 7;
+        make.last = -1;
+    endfunction
+    initial begin
+        if (!inspect(make(-3).data)) $fatal(1, "open array");
+        if (!inspect_item(make(4))) $fatal(1, "record");
+        if (!inspect(lookup().rows[1])) $fatal(1, "row");
+        if (lookup().values[1] != -3.5) $fatal(1, "real element");
+        if (calls != 4) $fatal(1, "calls=%0d", calls);
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int inspect(const svOpenArrayHandle data) {
+    if (svDimensions(data) != 1 || svLeft(data, 1) != 5 || svRight(data, 1) != 4) return 0;
+    const int *a = svGetArrElemPtr1(data, 5), *b = svGetArrElemPtr1(data, 4);
+    return a && b && *a == -3 && *b == 4;
+}
+int inspect_item(const item_t *v) {
+    return v->first[0] == 42 && v->data[1] == 4 && v->data[0] == 11 && v->last == -1;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_logic_vectors_distinguish_automatic_defaults_from_high_impedance() {
         let sv = r#"module top;
     typedef struct { int n; logic [63:0] data; } row_t;

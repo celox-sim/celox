@@ -291,6 +291,17 @@
     },
     {
       "category": "Types",
+      "detail": "unpacked_structs::fixed_array_function_results at 3669:3: assert_eq direct: expected 0x9, got 0x0",
+      "expectation": "Simulation",
+      "name": "unpacked_structs::fixed_array_function_results",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "",
       "expectation": "Simulation",
       "name": "unpacked_structs::fixed_array_local_lifetime",
