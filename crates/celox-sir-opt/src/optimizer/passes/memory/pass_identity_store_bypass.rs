@@ -629,7 +629,17 @@ fn collect_global_facts(
     four_state: bool,
     settle: Option<&Settle>,
 ) -> GlobalIdentityFacts {
-    let settle_flags = settle.map(|settle| settle.flags);
+    // An error makes the state at the point of failure observable. A copy
+    // in a later unit cannot restore it. Use the actual CFG in a fallible
+    // schedule, where an exit may cut a partitioned settle short.
+    let exits: Vec<_> = units.iter().map(early_exits).collect();
+    let first_fallible = exits
+        .iter()
+        .position(|sites| !sites.is_empty())
+        .unwrap_or(units.len());
+    let settle_flags = settle
+        .filter(|_| first_fallible == units.len())
+        .map(|settle| settle.flags);
     let mut accesses = HashMap::<AbsoluteAddr, AddressFacts>::default();
     let mut stores = Vec::new();
     let mut unknown_accesses = false;
@@ -654,7 +664,12 @@ fn collect_global_facts(
         // each candidate applies a sparse decrement map rather than cloning
         // this whole table.
         let use_counts = register_use_counts(eu);
-        let must_execute = must_execute_blocks(eu, settle_flags);
+        let exits = &exits[eu_index];
+        let must_execute = if eu_index <= first_fallible {
+            must_execute_blocks(eu, settle_flags, exits)
+        } else {
+            HashSet::default()
+        };
         let compare_only = match settle_flags {
             Some(flags) if settle_loads.is_some() => compare_only_registers(eu, flags),
             _ => HashSet::default(),
@@ -701,7 +716,10 @@ fn collect_global_facts(
                         let shape_is_aliasable = address.region == STABLE_REGION
                             && matches!(offset, SIROffset::Static(0))
                             && full_width
-                            && must_execute.contains(&block.id);
+                            && must_execute.contains(&block.id)
+                            && exits
+                                .get(&block.id)
+                                .is_none_or(|&stop| instruction_index < stop);
                         let identity_source = (address.region == STABLE_REGION
                             && matches!(offset, SIROffset::Static(0))
                             && full_width)
@@ -1685,9 +1703,28 @@ fn ff_referenced_addresses(program: &OptimizationContext) -> Option<ExternalAcce
     Some(addresses)
 }
 
-/// Return the blocks that every terminating path from the entry executes.
-/// This is the ancestor chain of the nearest common dominator of all reachable
-/// Return blocks.
+/// The first instruction that can interrupt each block, or its error
+/// terminator. A possible exit also leaves the normal successors reachable.
+fn early_exits(eu: &ExecutionUnit<RegionedAbsoluteAddr>) -> HashMap<BlockId, usize> {
+    eu.blocks
+        .values()
+        .filter_map(|block| {
+            let stop = block
+                .instructions
+                .iter()
+                .position(SIRInstruction::may_fail)
+                .or_else(|| {
+                    matches!(block.terminator, SIRTerminator::Error(_))
+                        .then_some(block.instructions.len())
+                })?;
+            Some((block.id, stop))
+        })
+        .collect()
+}
+
+/// Blocks entered on every terminating path. They dominate all reachable
+/// returns and all possible early exits. Within such a block the caller
+/// must still check the store precedes its first possible exit.
 ///
 /// A partitioned settle skips a partition only when its stores would write
 /// what memory already holds, so for an identity copy the partition counts
@@ -1696,6 +1733,7 @@ fn ff_referenced_addresses(program: &OptimizationContext) -> Option<ExternalAcce
 fn must_execute_blocks(
     eu: &ExecutionUnit<RegionedAbsoluteAddr>,
     settle_flags: Option<AbsoluteAddr>,
+    exits: &HashMap<BlockId, usize>,
 ) -> HashSet<BlockId> {
     let successors = |terminator: &SIRTerminator| guarded_successors(eu, settle_flags, terminator);
     let blocks = reverse_postorder_with(eu, &successors);
@@ -1710,13 +1748,15 @@ fn must_execute_blocks(
         .collect::<HashMap<_, _>>();
     let mut predecessors = vec![Vec::new(); blocks.len()];
     let mut terminals = Vec::new();
+    let mut has_return = false;
     for (index, block_id) in blocks.iter().copied().enumerate() {
         let Some(block) = eu.blocks.get(&block_id) else {
             return HashSet::default();
         };
         let successors = successors(&block.terminator);
-        // A runtime error ends the run: what it skips is never observed.
-        if matches!(block.terminator, SIRTerminator::Return) {
+        let returns = matches!(block.terminator, SIRTerminator::Return);
+        has_return |= returns;
+        if returns || exits.contains_key(&block_id) {
             terminals.push(index);
         }
         for successor in successors {
@@ -1726,7 +1766,9 @@ fn must_execute_blocks(
             predecessors[successor_index].push(index);
         }
     }
-    let Some((&first_terminal, remaining_terminals)) = terminals.split_first() else {
+    let Some((&first_terminal, remaining_terminals)) =
+        terminals.split_first().filter(|_| has_return)
+    else {
         return HashSet::default();
     };
 
