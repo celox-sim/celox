@@ -247,11 +247,10 @@ See [Random numbers](#random-numbers) for solver choices and `rand join` probabi
 | **Coverpoints (19.5)** | Enums with X/Z enumerators, and clockvars read through an interface instance. |
 | **Bins (19.5)** | Constant transition repetition counts above 65,535. Ignored or illegal transitions cannot coexist with wildcard transitions spanning more than 65,536 ranges. Bin arrays and filtered bins have the same wildcard range limit. A `with` filter on bin arrays, `ignore_bins`, or `illegal_bins` cannot enumerate more than 1,048,576 constant values. Set expressions are limited to constant/class/fixed-size 1D integral or real arrays, integral or real dynamic arrays and queues, assignment patterns (`'{...}`), and conditional (`? :`) expressions over them. |
 | **Crosses (19.6)** | `&&` and `\|\|` that alternate through more than 32 levels of parentheses; an `intersect` list that includes [values tested at sample time](#deviations-standard-code) |
-| **Options (19.7, 19.7.1)** | `type_option.strobe = 1` for clocked covergroups embedded in a class or declared in a package or compilation unit. Nonblocking assignments to members. Using `option` or `type_option` as a whole structure |
+| **Options (19.7, 19.7.1)** | Nonblocking assignments to members. Using `option` or `type_option` as a whole structure |
 | **Sampling (19.3, 19.8.1)** | Clocked instances cannot be constructed from package or compilation-unit initializers. Class-embedded, package and compilation-unit clocked instances cannot be constructed from `always_comb`, `always_latch`, `always_ff`, continuous assignments or `final`, including through calls. Interface clocked instances cannot be constructed by functions called through interface ports. No embedded-group events or `iff` on value members reached through handle properties, events naming group arguments, block events, clocked sampling under [`Simulator`](./systemverilog-execution#covergroups), or `sample()` in sequence match items. |
 | **Arguments (19.3, 19.8.1)** | Group `ref` arguments require a module, interface or program declaration initializer, including in generate blocks. The instance variable cannot be reassigned or sampled through an alias. A `ref` actual must be explicit and integral or a fixed integral array. Hierarchical names, nonstatic class properties, members other than those of unpacked struct variables, variable indices and dynamic-container elements are unsupported. No unpacked input arguments. Inputs read at sample time must be integral, `real`, `shortreal`, strings, or class handles. |
 | **Construction (19.4)** | Constructing an embedded covergroup through another handle in the parent class constructor (`other.cg = new;`) |
-| **Results (19.9)** | Assertion coverage, including immediate `cover`, and clause 40 code coverage |
 
 ### I/O, formatting, and system tasks {#formatted-output-to-strings}
 
@@ -299,7 +298,8 @@ Runtime I/O (`$fopen`, file `$display`/`$write`, `$system`, plusargs, `$sformatf
 | Crosses | 2^128 − 1 products and 1,048,576 distinguishable product classes per cross |
 | Work to prune empty transitions, classify cross products or merge automatic cross bins | 2^26 steps per operation |
 
-See [unsupported forms](#covergroups) and [reading reports](./systemverilog#coverage).
+[Celox reports](./systemverilog#coverage) omit assertion counts (16.3, 16.14.3)
+and code coverage (40.3). See [covergroup limitations](#covergroups).
 
 ## Intentional deviations {#intentional-deviations}
 

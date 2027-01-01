@@ -567,29 +567,8 @@ pub(in crate::ast) fn build(
     if let Some(rejection) = rejection {
         model.rejection.get_or_insert(rejection);
     }
-    let in_design_unit = classes::enclosing_unit(tree.declarations(), declaration.tokens)
-        .is_some_and(|unit| {
-            matches!(
-                unit.kind,
-                celox_sv_syntax::UnitKind::Module
-                    | celox_sv_syntax::UnitKind::Program
-                    | celox_sv_syntax::UnitKind::Interface
-            )
-        });
     match event {
         None => {}
-        // `type_option.strobe` "only applies to the scheduling of samples
-        // triggered by a clocking event" (19.3): module/program/interface
-        // samplers schedule `Stmt::Postponed`; spawned samplers (embedded or
-        // package/$unit) do not yet schedule into Postponed.
-        Some(CoverageEvent::Clocking(_))
-            if model.strobe && (model.owner.is_some() || !in_design_unit) =>
-        {
-            reject(
-                &mut model,
-                unsupported("covergroup strobe sampling (IEEE 1800-2023 19.7.1)"),
-            )
-        }
         Some(CoverageEvent::Clocking(id)) => match clocking_rejection(tree, &model, *id) {
             Some(rejection) => reject(&mut model, rejection),
             None => model.event = Some(*id),
@@ -722,11 +701,6 @@ pub(in crate::ast) fn build_extended(
     } else {
         base.strobe
     };
-    if model.event.is_some() && model.strobe {
-        model.rejection.get_or_insert(unsupported(
-            "covergroup strobe sampling (IEEE 1800-2023 19.7.1)",
-        ));
-    }
     let layout = compile::Layout::of_with_hidden(native, &merged, &hidden_points, &cross_bindings);
     model.items = layout
         .names

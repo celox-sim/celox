@@ -3091,8 +3091,7 @@ fn type_options_of_the_definition_compile_to_the_descriptor() {
 fn strobe_follows_the_sampling_event() {
     // 19.3: strobe "only applies to the scheduling of samples triggered by
     // a clocking event. It shall have no effect on sampling due to a block
-    // event expression or procedural calls to the sample() method." Module,
-    // program, and interface clocked covergroups schedule Postponed sampling.
+    // event expression or procedural calls to the sample() method."
     for declaration in [
         "covergroup cg with function sample(bit v); type_option.strobe = 1; coverpoint v; endgroup",
         "covergroup cg; type_option.strobe = 1'b1; endgroup",
@@ -3106,17 +3105,11 @@ fn strobe_follows_the_sampling_event() {
         analyze(&format!("module Top; {declaration} cg c = new; endmodule"))
             .unwrap_or_else(|error| panic!("{declaration}: {error}"));
     }
-    // Embedded class covergroups with a clocking event still reject strobe=1.
-    let error = rejected(
-        "",
-        "bit clk; class C; covergroup cg @(posedge clk); type_option.strobe = 1; endgroup \
-         function new(); cg = new; endfunction endclass C o = new;",
-    );
-    assert_eq!(
-        error,
-        AnalyzerError::Unsupported("covergroup strobe sampling (IEEE 1800-2023 19.7.1)".into())
-    );
-    assert_eq!(error.tracking_issue(), COVERGROUPS_ISSUE);
+    analyze(
+        "module Top;bit clk; class C; covergroup cg @(posedge clk); type_option.strobe=1; endgroup \
+         function new(); cg = new; endfunction endclass C o = new; endmodule",
+    )
+    .unwrap();
 }
 
 /// The sampler processes of `module`: what samples each covergroup instance
