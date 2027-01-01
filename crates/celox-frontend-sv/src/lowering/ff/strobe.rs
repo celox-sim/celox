@@ -1,6 +1,69 @@
 use super::*;
 
 impl Ff<'_, '_> {
+    /// A static sampler reads its scope in Postponed. A detached sampler
+    /// (19.3) also needs the receiver of this fork activation: the object
+    /// of an embedded group or the group itself. Capture only that handle,
+    /// evaluating coverpoints and guards at the end of the slot.
+    pub(super) fn postpone_sample(
+        &mut self,
+        body: &[sv::ir::Stmt],
+    ) -> Result<(), sv::AnalyzerError> {
+        use sv::ir::{Expr, Stmt, SystemTaskArg};
+        let boundary = self.call_stack.timing_call_boundary;
+        if self.kernel.is_none() || self.call_stack.active_calls.len() > boundary {
+            return Err(unsupported(
+                "postponed covergroup sampling requires a scheduled process",
+            ));
+        }
+        let mut args = Vec::new();
+        let call;
+        let sample = if boundary == 0 {
+            body
+        } else {
+            let [
+                Stmt::Call {
+                    name, args: inputs, ..
+                },
+            ] = body
+            else {
+                return Err(unsupported("postponed covergroup sampler without a call"));
+            };
+            let [Some(receiver)] = inputs.as_slice() else {
+                return Err(unsupported(
+                    "postponed covergroup sampler without a receiver",
+                ));
+            };
+            // The host copies the saved receiver into this slot before
+            // dispatch. No fork activation is live in that entry.
+            let captured = self.file_io_arg(&SystemTaskArg::Expr(receiver.clone()))?;
+            let slot = self.m.var(captured.id).path[0].clone();
+            args.push(captured);
+            call = Stmt::Call {
+                name: name.clone(),
+                args: vec![Some(Expr::Ident(slot))],
+                arg_order: vec![0],
+            };
+            std::slice::from_ref(&call)
+        };
+        let (continuation, resume) = self
+            .with_kernel(ProcessKernelBuilder::begin_event_probe)
+            .map_err(kernel_error)?;
+        // The entry runs synchronously. The automatic locals of the
+        // sample call need no suspension to allocate fork-shared cells.
+        let forked = std::mem::take(&mut self.activation.forked);
+        let lowered = self.exec_block(sample);
+        self.activation.forked = forked;
+        lowered?;
+        self.with_kernel(|kernel| kernel.end_event_probe(continuation));
+        self.file_io_request(
+            16,
+            args,
+            Vec::new(),
+            vec![resume.to_string(), "coalesce".to_string()],
+        )
+    }
+
     /// Count the changes of the whole static variable `id` for a monitor,
     /// once, and pass its value to the host request that registers it.
     fn watch_monitor_variable(

@@ -98,7 +98,7 @@ impl<B: SimBackend> Simulator<B> {
                 .is_some_and(|site| {
                     site.kind == HostRequestKind::FileIo
                         && site.operation == if file { 18 } else { 17 }
-                        && monitor.call.descriptor.is_some() == file
+                        && monitor.call.matches_monitor(file)
                         && self
                             .monitor_counters(&monitor.call)
                             .is_ok_and(|counters| counters.len() == monitor.counters.len())

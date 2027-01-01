@@ -113,10 +113,17 @@ pub(super) fn body(
         }
         _ => cg.clone(),
     };
-    sampler.push(Stmt::Call {
+    let sample = Stmt::Call {
         name: model.sample_subroutine(),
         args: vec![Some(receiver)],
         arg_order: vec![0],
+    };
+    // Postpone only the implicit call. Explicit sample() is immediate
+    // even when type_option.strobe is set (19.3).
+    sampler.push(if model.strobe {
+        Stmt::Postponed(vec![sample])
+    } else {
+        sample
     });
     let result = builder.declare("$spawned", handle.clone());
     Ok((

@@ -510,9 +510,41 @@ fn block(
                 reactive: *reactive,
             }),
             Stmt::Postponed(body) => {
-                if !context.active_tasks.is_empty() {
-                    return None;
-                }
+                let mut args = Vec::new();
+                let call;
+                let body = if context.active_tasks.is_empty() {
+                    body.as_slice()
+                } else {
+                    // As in Ff::postpone_sample, keep the detached sampler's
+                    // receiver when several activations share this site.
+                    let [
+                        Stmt::Call {
+                            name, args: inputs, ..
+                        },
+                    ] = body.as_slice()
+                    else {
+                        return None;
+                    };
+                    let [Some(receiver)] = inputs.as_slice() else {
+                        return None;
+                    };
+                    let value = context.expr(receiver, None)?;
+                    let (captured, read) = host::cell(
+                        plan,
+                        process,
+                        "file_arg",
+                        &value,
+                        celox_design::ValueKind::Bits,
+                    )?;
+                    process.actions.push(Action::Assign(captured.id, value));
+                    args.push(captured);
+                    call = Stmt::Call {
+                        name: name.clone(),
+                        args: vec![Some(context.temporary(plan, read, None)?)],
+                        arg_order: vec![0],
+                    };
+                    std::slice::from_ref(&call)
+                };
                 let resume = process.continuations().count();
                 let pc = process.actions.len();
                 process.actions.push(Action::Postponed(0));
@@ -543,7 +575,7 @@ fn block(
                     process,
                     celox_design::HostRequestKind::FileIo,
                     16,
-                    Vec::new(),
+                    args,
                     Vec::new(),
                     vec![resume.to_string(), "coalesce".to_string()],
                 )?;
@@ -586,7 +618,12 @@ fn block(
                 process
                     .actions
                     .push(Action::Eval(context.invoke(name, args, arg_order)?));
-                if process.kind == ProcessKind::Regular && !context.property_changes.is_empty() {
+                // A postponed sampling call only updates coverage. It has
+                // no active-region property writes to publish.
+                if !context.in_postponed
+                    && process.kind == ProcessKind::Regular
+                    && !context.property_changes.is_empty()
+                {
                     process.actions.push(Action::Yield);
                 }
             }
