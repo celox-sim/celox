@@ -167,7 +167,9 @@ impl Ff<'_, '_> {
             if counted_ident.is_none()
                 && let Some((field, handle)) = self.watched_property(&expr)
             {
-                self.check_event_purity(&handle)?;
+                // The receiver can itself be a property. Its stores are
+                // among the operands watched by level_terms below.
+                self.check_property_operand(&handle)?;
                 let changes = self.m.change_counter(&field).expect("a watched property");
                 terms.push((changes, CounterKind::Changes));
                 // A handle in the frame or in the process cannot change while
@@ -398,6 +400,7 @@ impl Ff<'_, '_> {
                     Watched::Expression { .. }
                         | Watched::Counted { gate: Some(_), .. }
                         | Watched::Property { gate: Some(_), .. }
+                        | Watched::Property { value: Some(_), .. }
                 )
             }) && terms.iter().any(|(id, _)| {
                 self.m

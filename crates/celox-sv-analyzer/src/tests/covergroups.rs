@@ -3682,26 +3682,19 @@ fn constructions_that_would_start_a_sampler_where_no_process_may_start_are_rejec
         let source = format!("module Top; {module}{items} endmodule");
         analyze(&source).unwrap_or_else(|error| panic!("{items}: {error}"));
     }
-    // 19.4's example shape with a value member, `@(m_obj.m_ev)` of an `int`
-    // `m_ev`: an event on a member of an object a handle property holds,
-    // which event expressions do not support. Through `iff` as well; a
-    // named event of such an object is supported.
-    let helper = "class Helper; int m_ev; bit on; event e; endclass ";
-    let through = "covergroup sampling event on a member of an object that a handle property holds (IEEE 1800-2023 9.4.2, 19.3)";
-    for event in ["@(m_obj.m_ev)", "@(posedge clk iff m_obj.on)"] {
-        let items = format!(
-            "bit clk; {helper}class MyClass; Helper m_obj; covergroup Cov {event}; endgroup \
-             function new(); m_obj = new; Cov = new; endfunction endclass MyClass m; initial m = new;"
+}
+
+#[test]
+fn embedded_clocking_events_can_read_members_through_a_property() {
+    for event in ["@(m_obj.m_ev)", "@(posedge clk iff m_obj.on)", "@(m_obj.e)"] {
+        let source = format!(
+            "module Top; bit clk; class Helper; int m_ev; bit on; event e; endclass
+             class MyClass; Helper m_obj; covergroup Cov {event}; endgroup
+             function new(); m_obj = new; Cov = new; endfunction endclass
+             MyClass m; initial m = new; endmodule"
         );
-        let error = rejected("", &items);
-        assert_eq!(error, AnalyzerError::Unsupported(through.into()), "{event}");
-        assert_eq!(error.tracking_issue(), COVERGROUPS_ISSUE);
+        analyze(&source).unwrap_or_else(|error| panic!("{source}: {error}"));
     }
-    analyze(&format!(
-        "module Top; {helper}class MyClass; Helper m_obj; covergroup Cov @(m_obj.e); endgroup \
-         function new(); m_obj = new; Cov = new; endfunction endclass MyClass m; initial m = new; endmodule"
-    ))
-    .unwrap();
 }
 
 /// The calls of `N::$sample` in `stmts`, each with its actuals.
