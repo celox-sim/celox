@@ -12,6 +12,7 @@ from pathlib import Path
 import algebraic_rules
 import alias_rules
 import arithmetic_rules
+import arm_memory_rules
 import array_search_rules
 import block_rules
 import branch_rules
@@ -41,6 +42,7 @@ import local_rules
 import logic_rules
 import memory_rules
 import motion_rules
+import narrow_rules
 import operand_rules
 import outcome_rules
 import partial_rules
@@ -362,8 +364,8 @@ def _parts(root, mir=None):
 
 
     yield read(cse_rules, ARM, arm)
-
-
+    yield read(arm_memory_rules, ARM, arm.with_suffix("") / "memory.rs")
+    yield read(narrow_rules, ARM, arm.with_suffix("") / "memory.rs")
     yield read(sccp_rules, SIR, sir)
     yield read(predicate_rules, SIR, sir, passes / "analysis/shared.rs")
     yield read(algebraic_rules, SIR, sir)
