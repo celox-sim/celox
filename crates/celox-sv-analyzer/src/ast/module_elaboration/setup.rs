@@ -1,9 +1,10 @@
-//! IEEE 1800-2023 31.3. Observe both terminals in one process per window
+//! IEEE 1800-2023 31.3 and 31.4. Observe each check in one process
 //! so simultaneous transitions cannot race two timestamp updates.
 use super::*;
 use crate::procedural::{LoopKind, SystemTaskArg};
 use celox_sv_syntax::{
     BodyItemKind, DimensionKind, EdgeDescriptor, ExprKind, SetupCheck, TimingCheckEvent,
+    TimingCheckOptions,
 };
 
 pub(super) fn lower(
@@ -41,6 +42,13 @@ pub(super) fn lower(
                         ))
                     }
                 })?;
+            let threshold = if let Some(TimingCheckOptions::WidthThreshold(id)) = check.options {
+                timescales::constant_delay(id, tree, session, &scope.dimensions, || {
+                    AnalyzerError::Parse("$width requires a nonnegative constant threshold".into())
+                })?
+            } else {
+                0
+            };
             let notifier = check
                 .notifier
                 .as_ref()
@@ -76,20 +84,21 @@ pub(super) fn lower(
                 .transpose()?;
             let data = Event::bind(&check.data, tree, session, &scope.dimensions)?;
             let reference = Event::bind(&check.reference, tree, session, &scope.dimensions)?;
-            // The interval is empty for a zero limit. Validate even then.
-            if limit != 0 {
+            // At zero, only $skew can report a violation. Validate all
+            // arguments even when we can omit the monitor.
+            if limit != 0 || name == "$skew" {
                 // For nonnegative limits each combined check is equivalent
                 // to two independent windows (31.3.3, 31.3.6). Their order
                 // differs: setup precedes hold, recovery precedes removal.
                 let second = index > 0 && block.setup_checks[index - 1].tokens == check.tokens;
-                let after_reference = match name {
-                    "$setuphold" => second,
-                    "$recrem" => !second,
-                    _ => matches!(name, "$hold" | "$recovery"),
-                };
-                let window = Window {
-                    limit,
-                    after_reference,
+                let window = match name {
+                    "$skew" => Window::Skew(limit),
+                    "$period" => Window::Period(limit),
+                    "$width" => Window::Width { limit, threshold },
+                    "$hold" | "$recovery" => Window::After(limit),
+                    "$setuphold" if second => Window::After(limit),
+                    "$recrem" if !second => Window::After(limit),
+                    _ => Window::Before(limit),
                 };
                 initial.push(process(
                     check, tree, signals, data, reference, window, notifier,
@@ -266,9 +275,12 @@ impl<'a> Event<'a> {
     }
 }
 
-struct Window {
-    limit: u64,
-    after_reference: bool,
+enum Window {
+    Before(u64),
+    After(u64),
+    Skew(u64),
+    Period(u64),
+    Width { limit: u64, threshold: u64 },
 }
 
 fn process(
@@ -281,11 +293,14 @@ fn process(
     notifier: Option<String>,
 ) -> InitialProcess {
     let name = check.name(tree.declarations());
-    let Window {
-        limit,
-        after_reference,
-    } = window;
-    let relation = if after_reference { "after" } else { "before" };
+    let (limit, relation, comparison) = match window {
+        Window::Before(limit) => (limit, "before reference", BinaryOp::Lt),
+        Window::After(limit) | Window::Width { limit, .. } => {
+            (limit, "after reference", BinaryOp::Lt)
+        }
+        Window::Skew(limit) => (limit, "after reference", BinaryOp::Gt),
+        Window::Period(limit) => (limit, "since previous edge", BinaryOp::Lt),
+    };
     let mut signal = |suffix, ty| {
         let prefix = name.trim_start_matches('$');
         let mut name = format!("%{prefix}_{}:{suffix}", check.tokens.start);
@@ -295,7 +310,8 @@ fn process(
         signals.push(Signal::new(name.clone(), ty));
         name
     };
-    let previous_data = signal("data", data.storage.clone());
+    let previous_data = (check.data.terminal != check.reference.terminal)
+        .then(|| signal("data", data.storage.clone()));
     let previous_reference = signal("reference", reference.storage.clone());
     let time_type = classes::unsigned_type(celox_design::PROCESS_DELAY_WIDTH);
     let valid = signal("valid", Type::new(TypeKind::Bit));
@@ -306,16 +322,31 @@ fn process(
         arg_order: Vec::new(),
     };
     let elapsed = binary(now.clone(), BinaryOp::Sub, ident(&stamp));
-    let within = binary(
+    let violated = binary(
         elapsed.clone(),
-        BinaryOp::Lt,
+        comparison,
         Expr::Literal(format!("64'd{limit}")),
     );
+    // A width at or below the glitch threshold (zero by default)
+    // or at or above the limit does not violate the check (31.4.4).
+    let violated = if let Window::Width { threshold, .. } = window {
+        binary(
+            violated,
+            BinaryOp::LogicAnd,
+            binary(
+                elapsed.clone(),
+                BinaryOp::Gt,
+                Expr::Literal(format!("64'd{threshold}")),
+            ),
+        )
+    } else {
+        violated
+    };
     let mut violation = vec![Stmt::SystemTask {
         task: SystemTask::Severity(system_functions::Severity::Warning),
         args: vec![
             SystemTaskArg::Str(format!(
-                "{name} violation: %0d ticks {relation} reference, required {limit}"
+                "{name} violation: %0d ticks {relation}, required {limit}"
             )),
             SystemTaskArg::Expr(elapsed),
         ],
@@ -338,32 +369,23 @@ fn process(
             },
         ));
     }
-    let mut cycle = vec![Stmt::Wait(binary(
-        data.changed(&previous_data),
-        BinaryOp::LogicOr,
-        reference.changed(&previous_reference),
-    ))];
+    let mut changed = reference.changed(&previous_reference);
+    if let Some(old) = &previous_data {
+        changed = binary(data.changed(old), BinaryOp::LogicOr, changed);
+    }
+    let mut cycle = vec![Stmt::Wait(changed)];
     let check_window = |event| Stmt::If {
         condition: binary(
             event,
             BinaryOp::LogicAnd,
-            binary(ident(&valid), BinaryOp::LogicAnd, within),
+            binary(ident(&valid), BinaryOp::LogicAnd, violated),
         ),
         then_body: violation,
         else_body: Vec::new(),
     };
-    let data_event = data.triggered(&previous_data);
     let reference_event = reference.triggered(&previous_reference);
-    if after_reference {
-        // Hold and recovery include the reference tick. Commit it before
-        // testing the data event, including a simultaneous transition.
-        cycle.push(Stmt::If {
-            condition: reference_event,
-            then_body: vec![assign(&stamp, now), assign(&valid, literal("1'b1"))],
-            else_body: Vec::new(),
-        });
-        cycle.push(check_window(data_event));
-    } else {
+    let data_event = data.triggered(previous_data.as_deref().unwrap_or(&previous_reference));
+    if matches!(window, Window::Before(_)) {
         // Setup and removal exclude the reference tick, even across deltas.
         // Only promote the pending timestamp on a later tick.
         let pending = signal("pending", Type::new(TypeKind::Bit));
@@ -390,29 +412,47 @@ fn process(
             ],
             else_body: Vec::new(),
         });
+    } else {
+        let record = Stmt::If {
+            condition: reference_event,
+            then_body: vec![assign(&stamp, now), assign(&valid, literal("1'b1"))],
+            else_body: Vec::new(),
+        };
+        let check = check_window(data_event);
+        if matches!(window, Window::Period(_) | Window::Width { .. }) {
+            // End the previous interval before starting another on this
+            // edge. The two events share one terminal and one snapshot.
+            cycle.extend([check, record]);
+        } else {
+            // A new stamp takes precedence for simultaneous data.
+            // $skew stays active even after a violation (31.4.1).
+            cycle.extend([record, check]);
+        }
     }
-    cycle.push(assign(&previous_data, data.terminal.clone()));
+    if let Some(old) = &previous_data {
+        cycle.push(assign(old, data.terminal.clone()));
+    }
     cycle.push(assign(&previous_reference, reference.terminal.clone()));
+    // Snapshot declaration-initialized terminals before ordinary time-0
+    // `initial` procedures. Declaration initializers must not fabricate edges
+    // but procedural transitions at time 0 count (6.8, 10.5, 31.3 and 31.4).
+    let mut body = Vec::new();
+    if let Some(old) = previous_data {
+        body.push(assign(&old, data.terminal));
+    }
+    body.push(assign(&previous_reference, reference.terminal));
+    body.push(Stmt::Loop {
+        kind: LoopKind::Forever,
+        init: Vec::new(),
+        condition: None,
+        step: Vec::new(),
+        body: cycle,
+    });
     InitialProcess {
         creation_order: check.tokens.start,
         site: None,
         condition: None,
-        body: vec![
-            // Snapshot declaration-initialized terminal values and arm the
-            // monitor before any ordinary time-0 `initial` procedure runs so
-            // declaration initialization never synthesizes spurious x->0/x->1
-            // edges while real procedural transitions at time 0 are observed
-            // (IEEE 1800-2023 6.8, 10.5, 31.3).
-            assign(&previous_data, data.terminal),
-            assign(&previous_reference, reference.terminal),
-            Stmt::Loop {
-                kind: LoopKind::Forever,
-                init: Vec::new(),
-                condition: None,
-                step: Vec::new(),
-                body: cycle,
-            },
-        ],
+        body,
         kind: celox_design::ProcessKind::Regular,
         validation_body: Vec::new(),
         synthetic: true,

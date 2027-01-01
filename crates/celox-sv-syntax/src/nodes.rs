@@ -929,13 +929,23 @@ pub struct TimingCheckEvent {
     pub condition: Option<ExprId>,
 }
 
+/// Extra arguments that depend on the kind of timing check (31.4).
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum TimingCheckOptions {
+    /// `$width` ignores pulses at or below this threshold (31.4.4).
+    WidthThreshold(ExprId),
+}
+
 /// One timing window. Both events are named by their role regardless of
-/// argument order (31.3). Combined checks retain their authored name.
+/// argument order. For `$period` both denote the same qualified edge
+/// (31.4.5). Combined checks retain their authored name.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SetupCheck {
     pub data: TimingCheckEvent,
     pub reference: TimingCheckEvent,
     pub limit: ExprId,
+    pub options: Option<TimingCheckOptions>,
     pub notifier: Option<Name>,
     pub tokens: TokenRange,
 }
