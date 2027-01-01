@@ -2801,7 +2801,8 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ),
                         (
                             "icarus",
-                            "hierarchy::interface_port_calls_reach_the_selected_instance",
+                            "hierarchy::interface_port_calls_from_a_sibling_share_the_owner"
+                            | "hierarchy::interface_port_calls_reach_the_selected_instance",
                         ) => (
                             "compile_error",
                             "compile",

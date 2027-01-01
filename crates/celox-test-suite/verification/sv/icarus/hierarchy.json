@@ -737,6 +737,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus build exit status: 5; see <case>/build.log\n<case>/source_0.sv:9: syntax error\n<case>/source_0.sv:9: Errors in port declarations.\n<case>/source_0.sv:11: syntax error\n<case>/source_0.sv:11: Errors in port declarations.\n<case>/source_0.sv:12: error: Module instantiations are not allowed in interfaces.\n",
+      "expectation": "Simulation",
+      "name": "hierarchy::interface_port_calls_from_a_sibling_share_the_owner",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

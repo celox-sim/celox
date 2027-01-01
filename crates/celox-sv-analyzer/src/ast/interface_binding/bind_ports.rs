@@ -134,7 +134,7 @@ impl ModuleBinding<'_> {
                 for name in &callable {
                     self.port_calls.insert(
                         vec![generate::scope_component(handle), name.clone()],
-                        handle.clone(),
+                        (handle.clone(), 0),
                     );
                 }
                 if !inherited.is_empty() {

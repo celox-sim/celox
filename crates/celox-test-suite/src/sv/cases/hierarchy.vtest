@@ -2711,3 +2711,35 @@ endmodule
   (top Top)
   (run_to_finish)
   (assert_eq observed 13))
+
+; A port of a bound interface can forward another interface port (23.8, 25.3).
+(case interface_port_calls_from_a_sibling_share_the_owner
+  (source "forwarded_interface_calls.sv" #"
+    interface Counter;
+        int count = 0;
+        function automatic int advance(input int n);
+            count += n;
+            return count;
+        endfunction
+    endinterface
+    interface Tap(Counter bus);
+    endinterface
+    interface Relay(Counter channel);
+        Tap link(channel);
+    endinterface
+    module Reader(output int result);
+        initial begin
+            result = Top.relay.link.bus.advance(7);
+            result += Top.owner.advance(3);
+            #1 $finish;
+        end
+    endmodule
+    module Top(output int observed);
+        Counter owner();
+        Relay relay(owner);
+        Reader r(observed);
+    endmodule
+  "#)
+  (top Top)
+  (run_to_finish)
+  (assert_eq observed 17))
