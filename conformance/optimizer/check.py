@@ -67,18 +67,20 @@ MODULES = {
     "Projected": [
         "arm64_eq", "x86_eq", "select_eq", "mux_eq", "extract_guard", "parity_guard", "compare_eq",
         "inverted_eq", "signed32_eq", "multiply_eq", "low_eq", "remove_mask", "fold_pair", "x86_pair",
-        "x86_test", "x86_scan", "cse_key", "cse_distance", "cse_move", "sccp_join", "sccp_truth",
-        "sccp_cancel", "sccp_entry", "sccp_imm", "sccp_unary", "sccp_binary", "sccp_jump", "positive_one",
-        "proves_equality", "same_width", "edge_dominates", "algebraic_id", "self_id", "neutral_id",
-        "unshift_id", "keep_and", "known_self", "self_cmp", "controls_iff", "zero_product",
-        "commutative_table", "order_independent", "gvn_binary", "gvn_mux", "skip_mask_analysis", "wide_load",
-        "two_state_load", "two_state_call", "two_state_division", "plane_seed", "divisor_seed", "plane_need",
-        "initial_unknown", "equal_edge", "wildcard_right", "case_present", "load_planes", "field_inside",
-        "field_ident", "fields_begin", "fields_end", "fields_keep", "reject_pair", "pair_op",
-        "original_planes", "can_read", "adjacent_fields", "combined_width", "beyond_width", "merged_planes",
-        "splits_element", "emit_run", "merged_slice", "use_packed", "merged_width", "local_arg",
-        "local_param", "local_dest", "local_merge", "local_store", "join_use", "join_foreign", "join_late",
-        "join_kind", "join_load_barrier", "path_id", "path_conflict", "path_kind", "path_seed", "path_entry",
+        "x86_test", "x86_scan", "cse_key", "cse_distance", "cse_move", "arm_find", "arm_clear", "arm_cover",
+        "arm_read", "arm_window", "arm_move", "arm_field", "arm_zero", "arm_unique", "arm_fits",
+        "arm_within", "arm_adjust", "sccp_join", "sccp_truth", "sccp_cancel", "sccp_entry", "sccp_imm",
+        "sccp_unary", "sccp_binary", "sccp_jump", "positive_one", "proves_equality", "same_width",
+        "edge_dominates", "algebraic_id", "self_id", "neutral_id", "unshift_id", "keep_and", "known_self",
+        "self_cmp", "controls_iff", "zero_product", "commutative_table", "order_independent", "gvn_binary",
+        "gvn_mux", "skip_mask_analysis", "wide_load", "two_state_load", "two_state_call",
+        "two_state_division", "plane_seed", "divisor_seed", "plane_need", "initial_unknown", "equal_edge",
+        "wildcard_right", "case_present", "load_planes", "field_inside", "field_ident", "fields_begin",
+        "fields_end", "fields_keep", "reject_pair", "pair_op", "original_planes", "can_read",
+        "adjacent_fields", "combined_width", "beyond_width", "merged_planes", "splits_element", "emit_run",
+        "merged_slice", "use_packed", "merged_width", "local_arg", "local_param", "local_dest",
+        "local_merge", "local_store", "join_use", "join_foreign", "join_late", "join_kind",
+        "join_load_barrier", "path_id", "path_conflict", "path_kind", "path_seed", "path_entry",
         "path_survives", "path_record", "path_predicate", "path_read", "path_query", "path_diff", "path_arg",
         "bypass_entry", "bypass_incoming", "bypass_take", "bypass_outside", "bypass_cycle", "bypass_type",
         "if_eligible", "if_plain", "if_conflict", "if_reject", "if_arguments", "if_values", "rhs_immediate",
@@ -657,6 +659,34 @@ MODULES = {
         "reduce", "negated", "shared_unchanged", "reuse", "conditions", "boundary", "snapshot",
         "strict_limit", "masked_input", "copy_boundary", "cycle",
     ],
+    "MirMemory": [
+        "at_bit", "restore", "disjoint", "from_load", "from_store", "preserve", "fields", "copy", "extract",
+        "source_eq", "block_eq", "store_step", "store_silent", "preserves", "ssa", "all_inputs", "legal",
+        "edit", "ready", "next", "same", "advance", "edits", "defined", "execute", "correct", "all_inputs",
+    ],
+    "MirNarrow": [
+        "next", "unchanged", "append", "chosen", "shift_index", "slice", "covers", "same", "cons", "pre",
+        "append_iff", "append", "append", "at_pc", "edits", "result", "preserves", "only_use", "no_write",
+        "one_pair", "set", "field", "set", "shape", "segment", "user_eq", "load_eq", "selected",
+    ],
+    "MirMemoryPipeline": [
+        "paired", "chosen", "changes", "block", "blocks", "preserves", "all_inputs", "tagged", "marked",
+        "bits", "filtered", "eliminates", "overwritten", "delayed", "invisible", "edits", "defined",
+        "execute", "correct", "all_inputs", "one", "result", "all_inputs", "pipeline", "order_matters",
+        "round_up", "phi_protects", "lifetime", "dirty_high",
+    ],
+    "MirConstantStore": [
+        "agrees", "selection", "stable", "relative", "adjusted", "displacement_ok", "power", "shifted",
+        "scale_ok", "source_eq", "block_eq", "scope", "masked", "encoded", "low", "same", "body_eq",
+        "execute", "step_inputs", "partition", "consume", "exact_count", "references", "reads_eq",
+        "sweep_eq", "cleanup_ok", "step", "all_inputs", "positive", "low", "correct",
+    ],
+    "MirDirectStore": [
+        "detected", "exact_step", "original", "rematerialize", "single", "counts", "delete", "original_eq",
+        "checked", "all_inputs", "adjusted", "scaled", "folded", "edit", "visit", "result", "edits", "ready",
+        "execute", "ssa", "legal", "all_inputs", "all_inputs", "pipeline", "crossing", "truncation", "sign",
+        "also_phi", "combined",
+    ],
 }
 ALLOWED = {"propext", "Classical.choice", "Quot.sound"}
 
@@ -684,6 +714,9 @@ GVN = "celox-sir-opt/src/optimizer/passes/dataflow/pass_gvn.rs"
 MASK_ANALYSIS = "celox-sir-opt/src/optimizer/passes/analysis/sir_analysis.rs"
 SHARED_LOAD = "celox-sir-opt/src/optimizer/passes/analysis/shared.rs"
 HOIST_NAME = "hoist_common_branch_loads"
+ARM_MEMORY = "celox-backend-arm64/src/mir_opt/memory.rs"
+ARM_FORWARD = "mir_opt::memory::run"
+ARM_DEAD = "eliminate_overwritten_stores"
 X86_INDEX = "mir_opt::fold_indexed_load_addresses"
 X86_IMMEDIATES = "celox-backend-x86/src/backend/native/mir_opt/immediates.rs"
 X86_STORE = "fold_direct_immediate_stores"
@@ -1285,6 +1318,57 @@ MUTATIONS = [
     (
         "x_disp", X86_OPT, "displacement.checked_mul(i32::from(*scale))",
         "displacement.checked_add(i32::from(*scale))", X86_INDEX, "::checked_mul", "::checked_add",
+    ),
+    (
+        "arm_unique", ARM_MEMORY, "uses.get(&source) != Some(&1)", "uses.get(&source) != Some(&2)",
+        "narrow_masked_loads::promoted[0]", "1_usize", "2_usize",
+    ),
+    (
+        "arm_fits", ARM_MEMORY, "remaining_lsb + width <=", "remaining_lsb + width >=",
+        "narrow_masked_loads::{closure#0}", r"Le\(", "Ge(",
+    ),
+    (
+        "arm_within", ARM_MEMORY, "byte_delta + new_size.bytes() >", "byte_delta + new_size.bytes() <",
+        "narrow_masked_loads", r"Gt\(move", "Lt(move",
+    ),
+    (
+        "arm_adjust", ARM_MEMORY, "*lsb = remaining_lsb;", "*lsb = byte_delta;",
+        "narrow_masked_loads",
+        r"(?s)((_\d+) = Div\(copy _\d+, const 8_u8\);.*?)(_\d+)( = Rem\(copy _\d+, const 8_u8\);"
+        r".*?as BitExtract\)\.2: u8\);\s*\(\*_\d+\) = copy )\3;",
+        r"\1\3\4\2;",
+    ),
+    (
+        "arm_find", ARM_MEMORY, "value.start <= start", "value.start >= start",
+        ARM_FORWARD + "::{closure#1}", r"Le(?=\(move _\d+, move _\d+\);\s*switchInt)", "Ge",
+    ),
+    (
+        "arm_clear", ARM_MEMORY, "value.end <= start", "value.end >= start",
+        ARM_FORWARD + "::{closure#2}", r"Le(?=\(move _\d+, move _\d+\);\s*switchInt)", "Ge",
+    ),
+    (
+        "arm_cover", ARM_MEMORY, "old_end <= end", "old_end >= end",
+        ARM_DEAD + "::{closure#1}", r"Le\(copy", "Ge(copy",
+    ),
+    (
+        "arm_read", ARM_MEMORY, "end <= old_start", "end >= old_start",
+        ARM_DEAD + "::{closure#2}", r"Le\(move", "Ge(move",
+    ),
+    (
+        "arm_window", ARM_MEMORY, "position - store <= 16", "position - store <= 15",
+        ARM_DEAD + "::{closure#0}", "16_usize", "15_usize",
+    ),
+    (
+        "arm_move", ARM_MEMORY, "size == OpSize::S64", "size == OpSize::S32",
+        ARM_FORWARD + "::promoted[0]", "OpSize::S64", "OpSize::S32",
+    ),
+    (
+        "arm_field", ARM_MEMORY, "(start - value.start) * 8", "(start - value.start) * 4",
+        ARM_FORWARD, r"(MulWithOverflow\(copy _\d+, const )8(_i64\);[^;]*const )8_i64", r"\g<1>4\g<2>4_i64",
+    ),
+    (
+        "arm_zero", ARM_MEMORY, "zero_extended: false", "zero_extended: true",
+        ARM_FORWARD, "zero_extended: const false", "zero_extended: const true",
     ),
     (
         "hoist_targets", SHARED_LOAD, "true_block.0 == false_block.0", "true_block.0 != false_block.0",
