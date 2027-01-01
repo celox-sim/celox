@@ -998,7 +998,26 @@ mod tests {
     }
 
     #[test]
-    fn queues_of_different_bounds_are_not_bound_by_reference() {
+    fn const_ref_accepts_equivalent_queues_with_different_bounds() {
+        for (actual, formal) in [("[$:1]", "[$]"), ("[$]", "[$:1]"), ("[$:1]", "[$:4]")] {
+            analyze_source(
+                &format!(
+                    "module Top; int q{actual}; function automatic int f(const ref int x{formal}); \
+                     return x.size(); endfunction initial $display(f(q)); endmodule"
+                ),
+                Path::new("const_ref_queue_bounds.sv"),
+            )
+            .unwrap_or_else(|error| panic!("{actual} -> {formal}: {error}"));
+        }
+        let error = invalid(
+            "int q[$]; function automatic void f(const ref int x[$:1]); x.push_back(1); \
+             endfunction initial f(q);",
+        );
+        assert!(error.contains("const ref"), "{error}");
+    }
+
+    #[test]
+    fn writable_refs_to_queues_with_different_bounds_are_unsupported() {
         let result = analyze_source(
             "module Top; int q[$:1]; function automatic void f(ref int x[$]); \
              x.push_back(3); endfunction initial f(q); endmodule",
