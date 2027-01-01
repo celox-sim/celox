@@ -4790,6 +4790,43 @@ void edit(payload_t *data) { data->lanes[0]++; }"#;
 
     #[cfg(unix)]
     #[test]
+    fn dpi_callback_layout_follows_defparams_through_instance_arrays() {
+        let sv = r#"module Leaf #(parameter int N = 1);
+    typedef struct { int lanes[N]; } payload_t;
+    import "DPI-C" context function void edit(inout payload_t data);
+    payload_t p;
+    initial begin
+        p.lanes[2] = 41;
+        edit(p);
+        if (p.lanes[2] != 42) $fatal(1, "defparam layout");
+    end
+endmodule
+module Mid;
+    Leaf child();
+    defparam child.N = 2;
+endmodule
+module top;
+    localparam int SIZE = 3;
+    Mid m[1:0]();
+    defparam m[0].child.N = SIZE;
+    defparam m[1].child.N = SIZE;
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+_Static_assert(sizeof(payload_t) == 3*sizeof(int), "expected three lanes");
+void edit(payload_t *data) { data->lanes[2]++; }"#;
+        run_dpi(sv, c, false).unwrap();
+        // The other element retains the local defparam. Do not collapse
+        // parents with equal parameters but different descendant overrides.
+        let mismatch = sv.replace("defparam m[1].child.N = SIZE;", "");
+        let error = run_dpi(&mismatch, c, false).unwrap_err();
+        assert!(
+            error.contains("incompatible DPI-C callback layouts"),
+            "{error}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_callback_in_a_generate_selected_by_an_imported_array() {
         let sv = r#"package sizes;
     typedef int sizes_t[2:1];
