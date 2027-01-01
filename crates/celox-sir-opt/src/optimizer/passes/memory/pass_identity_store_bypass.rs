@@ -62,11 +62,6 @@ struct GlobalIdentityFacts {
     /// address: then no access count above is complete, and nothing is
     /// proved.
     unknown_accesses: bool,
-    /// Per unit, each block's position in a reverse postorder of the unit's
-    /// blocks, and the strongly connected component of each block with
-    /// whether that component has a cycle.
-    orders: Vec<HashMap<BlockId, usize>>,
-    components: Vec<HashMap<BlockId, (usize, bool)>>,
     /// In a partitioned settle, the copies its plan treats as aliases,
     /// source by target.
     copies: Option<HashMap<AbsoluteAddr, AbsoluteAddr>>,
@@ -652,27 +647,8 @@ fn collect_global_facts(
             })
             .collect(),
     });
-    let orders = units
-        .iter()
-        .map(|eu| {
-            reverse_postorder_with(eu, &terminator_successors)
-                .into_iter()
-                .enumerate()
-                .map(|(index, block)| (block, index))
-                .collect()
-        })
-        .collect();
-    let components = units.iter().map(strongly_connected_components).collect();
-
     for (eu_index, eu) in units.iter().enumerate() {
-        let mut defs = HashMap::default();
-        for block in eu.blocks.values() {
-            for inst in &block.instructions {
-                if let Some(dst) = def_reg(inst) {
-                    defs.insert(dst, inst);
-                }
-            }
-        }
+        let defs = identity_definitions(eu);
         // Profitability must count only definitions that the existing
         // post-bypass DCE can actually remove. Build use counts once per EU;
         // each candidate applies a sparse decrement map rather than cloning
@@ -839,8 +815,6 @@ fn collect_global_facts(
         stores_by_address,
         settle_loads,
         unknown_accesses,
-        orders,
-        components,
         copies: settle.map(|settle| settle.copies.clone()),
     }
 }
@@ -867,11 +841,9 @@ fn plan_treats_as_copy(
     false
 }
 
-/// Whether `canonical` holds the value the identity copy `store` of it
-/// copies for the rest of the units' run: no unit writes it, or its one
-/// write is a store that cannot run after the copy, in an earlier unit or
-/// earlier in the topological order of the copy's loop-free unit. A skipped
-/// partition leaves the copy and its source as they were.
+/// A canonical home must be fixed from the first load of the copy onward.
+/// A sole Store in an earlier unit is safe. In the same unit every load in
+/// the identity recipe has already passed [`identity_definitions`].
 fn canonical_fixed_before(
     facts: &GlobalIdentityFacts,
     store: &StoreCandidate,
@@ -885,43 +857,59 @@ fn canonical_fixed_before(
         0 => true,
         1 => facts
             .stores_of(canonical)
-            .any(|writer| store_precedes(facts, writer, store)),
+            .any(|writer| writer.eu_index <= store.eu_index),
         _ => false,
     }
 }
 
-/// Whether `first` cannot run after `second` in one run of the units: it is
-/// in an earlier unit, earlier in the same loop-free block, or in a block of
-/// another strongly connected component that `second`'s block cannot reach
-/// (an earlier one in reverse postorder).
-fn store_precedes(
-    facts: &GlobalIdentityFacts,
-    first: &StoreCandidate,
-    second: &StoreCandidate,
-) -> bool {
-    if first.eu_index != second.eu_index {
-        return first.eu_index < second.eu_index;
+/// Only expose loads that cannot capture an earlier version of their source.
+/// Filter individual definitions so that every contributing load, including
+/// each slice of a concatenation, must pass the same check.
+fn identity_definitions(
+    eu: &ExecutionUnit<RegionedAbsoluteAddr>,
+) -> HashMap<RegisterId, &SIRInstruction<RegionedAbsoluteAddr>> {
+    let components = strongly_connected_components(eu);
+    // Multiple writes and non-Store writers are rejected by the global
+    // check. Only the site of a sole local Store is needed here.
+    let mut writers = HashMap::default();
+    for block in eu.blocks.values() {
+        for (index, inst) in block.instructions.iter().enumerate() {
+            if let SIRInstruction::Store(address, ..) = inst {
+                writers.insert(address.absolute_addr(), (block.id, index));
+            }
+        }
     }
-    let Some(components) = facts.components.get(first.eu_index) else {
-        return false;
-    };
-    let (Some(&(first_component, cyclic)), Some(&(second_component, _))) =
-        (components.get(&first.block), components.get(&second.block))
+
+    let mut defs = HashMap::default();
+    for block in eu.blocks.values() {
+        for (index, inst) in block.instructions.iter().enumerate() {
+            if let SIRInstruction::Load(_, address, ..) = inst
+                && let Some(&writer) = writers.get(&address.absolute_addr())
+                && !store_precedes_load(&components, writer, (block.id, index))
+            {
+                continue;
+            }
+            if let Some(dst) = def_reg(inst) {
+                defs.insert(dst, inst);
+            }
+        }
+    }
+    defs
+}
+
+/// Tarjan numbers components as it pops them, in reverse topological order.
+/// A load can never reach a writer with a larger component number. Within a
+/// component only instruction order in a single acyclic block suffices.
+fn store_precedes_load(
+    components: &HashMap<BlockId, (usize, bool)>,
+    writer: (BlockId, usize),
+    load: (BlockId, usize),
+) -> bool {
+    let (Some(&(w, cyclic)), Some(&(r, _))) = (components.get(&writer.0), components.get(&load.0))
     else {
         return false;
     };
-    if first.block == second.block {
-        return !cyclic && first.instruction_index < second.instruction_index;
-    }
-    if first_component == second_component {
-        return false;
-    }
-    facts.orders.get(first.eu_index).is_some_and(|order| {
-        matches!(
-            (order.get(&first.block), order.get(&second.block)),
-            (Some(first), Some(second)) if first < second
-        )
-    })
+    w > r || (writer.0 == load.0 && !cyclic && writer.1 < load.1)
 }
 
 /// The strongly connected component of each reachable block of `eu`, with
