@@ -9146,11 +9146,15 @@ endinterface
             "MEMBER module Top; I2 virtual ifc va = a, vb = b; initial #2 va.s.h = vb.s.h; endmodule",
             outside,
         ),
-        // A hierarchical call of a subroutine of an interface is not
-        // resolved, whatever its formals.
+        // Hierarchical calls resolve the interface's signature. The
+        // restriction applies to its return type as well as its formals.
         (
             "module S; initial #3 Top.a.take_s(Top.b.get_s()); endmodule module Top; I2 S s(); endmodule",
-            "unresolved hierarchical reference `Top.a.take_s`",
+            outside,
+        ),
+        (
+            "module S; initial #3 void'(Top.b.get_s()); endmodule module Top; I2 S s(); endmodule",
+            outside,
         ),
         (
             "MEMBER module S; initial #3 Top.a.s = Top.b.s; endmodule module Top; I2 S s(); endmodule",

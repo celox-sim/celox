@@ -225,6 +225,7 @@ impl ModuleBinding<'_> {
         let (definition_tree, definition_path) = &self.definitions[&interface_name];
         let interface =
             module_interface_from_scope(&tree.child(definition_tree, &HashMap::default()))?;
+        let callables = subroutine_owners::module_subroutine_names(definition_tree);
         let bindings = instances::parameter_overrides(
             native.parameters.as_deref(),
             tree,
@@ -753,6 +754,14 @@ impl ModuleBinding<'_> {
                     );
                     self.imported.interface_programs.extend(module.instances);
                 }
+                bind_calls(
+                    &mut self.imported,
+                    generated_item.as_ref(),
+                    local_handle,
+                    &callables,
+                    &module.generated_parameters,
+                    &names,
+                );
                 let mut bound = instance_symbols(symbols, &names);
                 // The body of an interface exports the subroutines of its
                 // own covergroup types, not those of the interface instances
@@ -894,6 +903,47 @@ fn ref_variable<'a>(
         ));
     }
     Ok((name, storage))
+}
+
+/// An interface's callable names are visible to a hierarchical caller
+/// even though its behavior is bound into the surrounding module (25.3).
+/// Keep the path components separate, including escaped identifiers (5.6.1).
+fn bind_calls(
+    imported: &mut scope::ScopeSymbols,
+    item: Option<&generate::Item>,
+    handle: &str,
+    declared: &[String],
+    nested: &crate::ir::GenerateScopes,
+    names: &HashMap<String, String>,
+) {
+    if declared.is_empty() && nested.subroutines.is_empty() {
+        return;
+    }
+    let mut path = item.map_or_else(Vec::new, |item| item.blocks().to_vec());
+    path.push(generate::scope_component(handle));
+    let prefix: usize = path.iter().map(|part| part.len() + 1).sum();
+    let mut publish = |suffix: &[String], name: &str, hidden: usize| {
+        if let Some(bound) = names.get(name) {
+            let mut full = path.clone();
+            full.extend_from_slice(suffix);
+            // An unnamed generate block can be entered only from within.
+            // Its prefix is relative to the host after binding (27.6).
+            let private = if hidden == 0 {
+                item.map_or(0, |item| item.unnamed_scope_len)
+            } else {
+                prefix + hidden
+            };
+            imported
+                .interface_calls
+                .insert(full, (bound.clone(), private));
+        }
+    };
+    for name in declared {
+        publish(std::slice::from_ref(name), name, 0);
+    }
+    for (suffix, (name, hidden)) in &nested.subroutines {
+        publish(suffix, name, *hidden);
+    }
 }
 
 /// Whether the processes or the other subroutines of `symbols`, those of an

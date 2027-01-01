@@ -2650,3 +2650,31 @@ endmodule
   "#)
   (top Top) (run_until 0)
   (assert_eq ok 1))
+
+; Calls from a sibling use the declaration and storage of each instance (23.8, 25.3).
+(case calls_to_interface_functions_keep_instance_state
+  (source "interface_calls.sv" #"
+    interface Counter #(parameter int STEP=1);
+        int count = 0;
+        function automatic int advance(input int n = 1);
+            count += n * STEP;
+            return count;
+        endfunction
+    endinterface
+    module Driver(output int result);
+        initial begin
+            result = Top.left.advance();
+            result += Top.right.advance(.n(3));
+            result += Top.left.advance(4);
+            #1 $finish;
+        end
+    endmodule
+    module Top(output int observed);
+        Counter #(.STEP(2)) left();
+        Counter #(.STEP(5)) right();
+        Driver driver(observed);
+    endmodule
+  "#)
+  (top Top)
+  (run_to_finish)
+  (assert_eq observed 27))

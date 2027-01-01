@@ -169,6 +169,7 @@ pub(super) fn lower_instances(
             }
             instances.push(LoweredSvInstance {
                 enclosing: instance.enclosing().cloned(),
+                unnamed_scope_len: instance.defparams().map_or(0, |d| d.unnamed_scope_len()),
                 module_name: instance.module_name().to_string(),
                 instance_name: match element {
                     Some(index) if index < 0 => {

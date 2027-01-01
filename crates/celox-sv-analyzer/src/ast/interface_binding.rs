@@ -51,7 +51,7 @@ impl CallScope {
         self.declarations.iter().chain(
             self.generated
                 .iter()
-                .flat_map(|scopes| scopes.subroutines.values().map(|(name, _)| name)),
+                .flat_map(|scopes| scopes.subroutine_targets()),
         )
     }
 

@@ -1188,6 +1188,7 @@ fn schedule_sources_collecting(
                                         None => {}
                                     }
                                 }
+                                let written_len = components.len();
                                 let components = qualified.as_deref().unwrap_or(components);
                                 let path = components.join(".");
                                 if waiting.iter().any(|(written, _)| *written == path) {
@@ -1221,6 +1222,7 @@ fn schedule_sources_collecting(
                                     &hierarchy,
                                     module_id,
                                     components,
+                                    components.len() - written_len,
                                     &mut resolved,
                                     &mut calls,
                                 ) {

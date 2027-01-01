@@ -438,6 +438,7 @@ impl AnalyzedSvModule {
 pub(crate) struct LoweredSvInstance {
     pub module_name: String,
     pub instance_name: String,
+    pub unnamed_scope_len: usize,
     pub force_signals: Vec<String>,
     pub defparams: Vec<LoweredDefparam>,
     pub parameter_overrides: Vec<LoweredSvParameterOverride>,
