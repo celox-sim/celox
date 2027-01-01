@@ -83,22 +83,26 @@ pub(super) fn resolve(
                     ExprKind::Cast { target, expression } => {
                         let cast =
                             casting_type(tree, session, *target, native, dims, &mut constants)?;
-                        // 6.24.1: a cast to a declared type has that type,
-                        // also of an operand with no type of its own that the
-                        // cast gives its context: a streaming concatenation or
-                        // its select (11.4.14), an untyped assignment pattern
-                        // (10.9) or a tagged union value (11.9). Any other
-                        // operand must still be a valid value; a size or
-                        // signing cast keeps the rest of its operand's type.
-                        let contextual = matches!(
-                            native.expression(ungroup(*expression, native)).kind,
-                            ExprKind::Streaming { .. }
+                        // A declared cast can supply the assignment
+                        // context of an operand with no type of its own
+                        // (6.24.1, 10.9, 10.10, 11.4.14). Other operands
+                        // still need a valid value and size and signing
+                        // casts use the operand's type.
+                        if let Cast::Declared(declared) = cast
+                            && match &native.expression(ungroup(*expression, native)).kind {
+                                ExprKind::Streaming { .. }
                                 | ExprKind::StreamSelect { .. }
                                 | ExprKind::Pattern { target: None, .. }
-                                | ExprKind::Tagged { .. }
-                        );
-                        if let Cast::Declared(declared) = cast
-                            && contextual
+                                | ExprKind::Tagged { .. } => true,
+                                ExprKind::Concatenation(_) => matches!(
+                                    session.types.data(declared),
+                                    TyData::Array {
+                                        kind: ArrayKind::Dynamic | ArrayKind::Queue { .. },
+                                        ..
+                                    }
+                                ),
+                                _ => false,
+                            }
                         {
                             declared
                         } else {

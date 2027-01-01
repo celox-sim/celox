@@ -698,6 +698,28 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: Internal Error: <case>/source_0.sv:17:40: ../V3Width.cpp:2924: Unimplemented: Casting non-simple data type 'struct{}Top.item_t'\n                                                : ... note: In instance 'celox_suite_tb.dut'\n   17 |             from_call = inspect(alias_t'(items[slot()]));\n      |                                        ^\n                        ... See the manual at https://verilator.org/verilator_doc.html?v=5.052 for more assistance.\n",
+      "expectation": "Simulation",
+      "name": "unpacked_structs::cast_unpacked_record_arguments",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error-UNSUPPORTED: <case>/source_0.sv:18:40: Unsupported: static cast to 'struct{}Top.item_t$[]' from 'struct{}Top.item_t$[5:4]'\n                                            : ... note: In instance 'celox_suite_tb.dut'\n   18 |             from_fixed = inspect(list_t'(a));\n      |                                        ^\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.052\n%Error-UNSUPPORTED: <case>/source_0.sv:19:40: Unsupported: static cast to 'struct{}Top.item_t$[]' from 'logic[1:0]'\n                                            : ... note: In instance 'celox_suite_tb.dut'\n   19 |             from_parts = inspect(list_t'({a[4], a[pick()]}));\n      |                                        ^\n%Error-UNSUPPORTED: <case>/source_0.sv:20:44: Unsupported/Illegal: Assignment pattern member not underneath a supported construct: CAST\n                                            : ... note: In instance 'celox_suite_tb.dut'\n   20 |             from_pattern = inspect(list_t'('{a[5], a[4]}));\n      |                                            ^~\n%Error-UNSUPPORTED: <case>/source_0.sv:20:42: Unsupported: static cast to 'struct{}Top.item_t$[]' from 'bit'\n                                            : ... note: In instance 'celox_suite_tb.dut'\n   20 |             from_pattern = inspect(list_t'('{a[5], a[4]}));\n      |                                          ^\n%Error: Exiting due to 4 error(s)\n",
+      "expectation": "Simulation",
+      "name": "unpacked_structs::cast_to_dynamic_record_array",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

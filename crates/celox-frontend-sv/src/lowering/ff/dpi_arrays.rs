@@ -1268,7 +1268,15 @@ impl<'m> Ff<'_, 'm> {
                 format |= ops::DPI_SIZED;
             }
             if let Some(layout) = formal.structure() {
-                let record = actual_type.ok_or_else(mismatch)?.sequence_record();
+                // A computed sequence has no source declaration. Its
+                // elements match the open formal's record type (7.7).
+                let record = match actual_type {
+                    Some(ty) => ty.sequence_record(),
+                    None if !formal.is_output() && matches!(formal.dimensions(), [None]) => {
+                        formal.sequence_record()
+                    }
+                    None => return Err(mismatch()),
+                };
                 // Match SV bits to the actual field that stores them. An
                 // embedded array of records can occupy a single flat field
                 // or separate fields for each handle the heap must trace.

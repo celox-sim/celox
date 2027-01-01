@@ -875,15 +875,7 @@ impl Facts {
                     }
                     _ => None,
                 });
-        let cast_exclusions = Ranges::new(
-            native
-                .subroutines
-                .iter()
-                .map(|subroutine| subroutine.tokens)
-                .chain(dpi_defaults())
-                .chain(void_casts)
-                .chain(indexed_widths),
-        );
+        let cast_exclusions = Ranges::new(void_casts.chain(indexed_widths));
         let callees: HashSet<ExprId> = native
             .expression_nodes()
             .filter_map(|(_, expression)| match expression.kind {
@@ -1727,6 +1719,9 @@ fn validate_scope(
         let at = expression.tokens.start;
         if scope.covers(at)
             && !excluded.covers(at)
+            // The statement binder checks procedural casts where the
+            // block's own typedefs and size parameters are visible.
+            && !facts.procedural.covers(at)
             && !facts.cast_exclusions.covers(at)
             && !facts
                 .declared_default_ranges
