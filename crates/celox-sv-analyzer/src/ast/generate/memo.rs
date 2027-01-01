@@ -3,8 +3,9 @@
 //! The collectors of a module each ask for the active items of the same
 //! scope. A window opened for the module keeps each elaboration, keyed by its
 //! arguments and by the parts of its context that elaboration reads: the
-//! imports, package, constant functions, active interface instances and time
-//! scopes, so a change of any of them makes earlier results unreachable.
+//! imports, package, constant functions, active interface instances, time
+//! scopes and covergroup specialization. A change of any of them makes
+//! earlier results unreachable.
 //! A repeated elaboration allocates as many call sites as the first one did,
 //! so later calls keep their sites.
 use super::*;
@@ -31,6 +32,7 @@ struct Entry {
     active_interfaces: Arc<Vec<interface_ast::ActiveInstance>>,
     timescale: Arc<timescales::QueryContext>,
     interface_instance: Option<Arc<str>>,
+    covergroup_scope: Option<Arc<str>>,
     literal_use: LiteralUse,
     overrides: HashMap<String, ConstExpr>,
     env: ConstEnv,
@@ -89,6 +91,14 @@ pub(super) fn items(
     else {
         return elaborate(session, None);
     };
+    // A generated covergroup type is named by the specialization.
+    // The same block may have been walked before parameters were bound,
+    // when that name was still provisional.
+    let covergroup_scope = if tree.declarations().covergroups.is_empty() {
+        None
+    } else {
+        session.covergroup_scope.clone()
+    };
     let mut bound = None;
     for entry in window.entries.iter().filter(|entry| {
         Arc::ptr_eq(&entry.imported, &tree.imported)
@@ -97,6 +107,7 @@ pub(super) fn items(
             && Arc::ptr_eq(&entry.active_interfaces, &tree.active_interfaces)
             && Arc::ptr_eq(&entry.timescale, &tree.timescale)
             && entry.interface_instance == tree.interface_instance
+            && entry.covergroup_scope == covergroup_scope
             && entry.overrides == *tree.parameter_overrides
             && entry.env.same_entries(env)
             && entry.aliases.same_entries(aliases)
@@ -136,6 +147,7 @@ pub(super) fn items(
             active_interfaces: tree.active_interfaces.clone(),
             timescale: tree.timescale.clone(),
             interface_instance: tree.interface_instance.clone(),
+            covergroup_scope,
             literal_use,
             overrides: tree.parameter_overrides.clone().into_owned(),
             env: env.clone(),
