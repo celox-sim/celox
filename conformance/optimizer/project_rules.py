@@ -24,6 +24,7 @@ import sccp_rules
 import segment_rules
 import store_rules
 import typed_rules
+import working_rules
 
 
 @lru_cache(maxsize=2048)
@@ -335,7 +336,7 @@ def _parts(root, mir=None):
     yield read(alias_rules, SIR, passes / "analysis/shared.rs", memory / "pass_store_load_forwarding.rs")
     yield read(logic_rules, None, crates / "celox-sir/src/interp.rs", sir,
                arm.parent / "isel/four_state.rs", x86.parent / "isel/four_state.rs")
-
+    yield read(working_rules, SIR, passes / "analysis/dead_working_stores.rs")
     yield read(memory_rules, SIR, memory)
     yield read(store_rules, None, memory / "pass_dead_store_elimination.rs", crates / "celox-sir/src/effects.rs")
     yield read(round_rules, SIR, memory / "pass_eliminate_working_round_trip.rs")
