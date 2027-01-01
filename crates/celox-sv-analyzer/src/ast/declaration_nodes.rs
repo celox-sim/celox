@@ -272,6 +272,11 @@ impl Parameter {
             .map(|range| Some((eval(&range.left)?, eval(&range.right)?)))
             .collect::<Option<Vec<_>>>()?;
         Some(crate::ir::PackedParameterLayout {
+            aggregate: self
+                .semantic_type
+                .as_ref()
+                .map(|ty| ty.declared_type())
+                .filter(|ty| ty.has_packed_members()),
             ranges,
             two_state: self.declared_is_2state,
             signed_element_depth: self.signed_element_depth,

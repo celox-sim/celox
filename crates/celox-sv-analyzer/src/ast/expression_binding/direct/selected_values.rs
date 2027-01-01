@@ -311,6 +311,37 @@ pub(super) fn selected_value(
     session: &mut Session,
     dimensions: &PackedDimensions,
 ) -> Converted<Expr> {
+    // In u.PARAM.field the hierarchical name ends at PARAM. Apply the
+    // remaining selects to its value using the child's member layout.
+    if !scope::imported(tree).hierarchical_constants.is_empty() {
+        let mut base = root;
+        loop {
+            base = match &native.expression(base).kind {
+                ExprKind::Member {
+                    expression,
+                    separator,
+                    ..
+                } if separator == "." => *expression,
+                ExprKind::Select { expression, .. } => *expression,
+                _ => break,
+            };
+            if let Some((literal, ty)) =
+                hierarchical_constant(base, native, tree, session, dimensions)
+                && ty.has_packed_members()
+            {
+                let steps = value_selects::steps(root, base, native).ok_or_else(disagreement)?;
+                return value_selects::read(
+                    Expr::Literal(literal),
+                    &ty,
+                    &steps,
+                    native,
+                    tree,
+                    session,
+                    dimensions,
+                );
+            }
+        }
+    }
     // A member of a class property of packed structure type, such as
     // `h.p.m` or `h.p.m[1:0]`, selects the property's value.
     if let Some((base, property, receiver)) =
