@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798773532055,
+  "lastUpdate": 1798774639131,
   "repoUrl": "https://github.com/celox-sim/celox",
   "entries": {
     "Rust Benchmarks": [
@@ -510297,6 +510297,37 @@ window.BENCHMARK_DATA = {
             "name": "heliodor-celox-tiered/heliodor_suite_66_smp_linux_boot_4hart_end_to_end",
             "unit": "ms",
             "value": 2077893.598151
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "mergify[bot]",
+            "email": "37929162+mergify[bot]@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "email": "noreply@github.com"
+          },
+          "id": "665e877c9f99fd105da7f7b5b5c578cc034b649d",
+          "message": "fix(sir-opt): keep mux merging for masked sparse case selectors (#7676)",
+          "timestamp": "2026-12-31T09:32:09Z",
+          "url": "https://github.com/celox-sim/celox/commit/665e877c9f99fd105da7f7b5b5c578cc034b649d"
+        },
+        "date": 1798774639131,
+        "cpu": "AMD EPYC 9V45",
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "heliodor-veryl-cc-x86_64/heliodor_suite_71v_linux_boot_compilation",
+            "unit": "ms",
+            "value": 32459.820685
+          },
+          {
+            "name": "heliodor-veryl-cc-x86_64/heliodor_suite_71v_linux_boot_execution",
+            "unit": "ms",
+            "value": 110543.528059
           }
         ]
       }
