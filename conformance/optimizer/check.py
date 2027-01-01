@@ -84,7 +84,10 @@ MODULES = {
         "segment_clip", "process_order", "cfg_order", "cfg_again", "cfg_finish", "hoist_targets",
         "hoist_shared", "hoist_pair", "hoist_barrier", "hoist_remove", "block_local_order", "cache_origin",
         "cache_load", "cache_commit", "cache_slice", "block_order", "split_target", "split_source",
-        "split_size", "split_new", "split_barrier", "split_lo", "split_hi", "split_next",
+        "split_size", "split_new", "split_barrier", "split_lo", "split_hi", "split_next", "indexed_domain",
+        "indexed_bound", "indexed_lane", "indexed_element", "indexed_exit", "region_arms", "region_targets",
+        "case_stage", "case_omit", "case_limit", "case_domain", "case_default", "count_minimum",
+        "count_width", "count_rows",
     ],
     "SirEquivalence": [
         "projected_parity", "valid_optimize", "bypass_empty_jump", "optimizer_correct", "divergence",
@@ -472,6 +475,31 @@ MODULES = {
         "built", "placed", "edited", "all_inputs", "action", "input_valid", "packed", "blocked",
         "partial_write", "overflow",
     ],
+    "SirContraction": ["aligned", "commit"],
+    "SirIndexed": [
+        "direct", "chosen", "store_hit", "kept", "compares", "unaffected", "written_twice", "independent",
+        "postpone", "result", "covers", "collapsed", "bare", "exit_bare", "arrival", "run", "run",
+        "ready_in", "ready", "resume_eq", "all_inputs", "apply", "action", "complete_domain",
+        "repeated_lane", "path", "replaced",
+    ],
+    "SirFan": [
+        "old", "side", "first", "final_block", "unit", "finish_old", "unchanged", "suffix", "enter", "send",
+        "region", "packed", "commit", "signature_eq", "all_inputs",
+    ],
+    "SirGuardedTransfer": [
+        "widths", "parallel", "routes", "apply", "action", "rejects_masked_load", "split", "keeps_values",
+    ],
+    "SirDispatch": [
+        "known", "get", "save", "send", "selectOp_value", "select", "picked", "last", "evaluate", "unique",
+        "member", "miss", "partial_domain", "ordered", "routes_to", "dispatch", "edge", "routes", "apply",
+        "action", "first_wins", "direct_switch", "values",
+    ],
+    "SirCount": [
+        "bound", "before", "hit", "forward", "backward", "scan", "pop", "zero_run", "complete", "selected",
+        "detected", "capacity", "imm", "binary", "read_keep", "slice", "taken", "plus", "eq", "band",
+        "ready", "begin_at", "step", "fit", "run", "replace", "collapse", "all_inputs", "apply", "action",
+        "fires",
+    ],
 }
 ALLOWED = {"propext", "Classical.choice", "Quot.sound"}
 
@@ -504,7 +532,78 @@ POLARITY = r"BitXor(?=\(copy _\d+, copy _\d+\);\s*_\d+ = "
 LOCAL_MUX = "celox-sir-opt/src/optimizer/passes/control_flow/pass_branchify_mux/local_mux.rs"
 CONCAT = "celox-sir-opt/src/optimizer/passes/dataflow/pass_concat_folding.rs"
 PRIVATE = CONCAT.removesuffix(".rs") + "/private.rs"
+INDEXED = "celox-sir-opt/src/optimizer/passes/dataflow/pass_indexed_store_recovery.rs"
+REGION_EDGE = "celox-sir-opt/src/optimizer/passes/control_flow/pass_guarded_region_sinking/same_predicate.rs"
+CASE_EDGE = "celox-sir-opt/src/optimizer/passes/control_flow/pass_sparse_case_dispatch.rs"
+COUNT_LOOP = "celox-sir-opt/src/optimizer/passes/dataflow/pass_loop_idiom.rs"
 MUTATIONS = [
+    (
+        "count_width", COUNT_LOOP, "maximum < (1usize << width)", "maximum <= (1usize << width)",
+        "width_can_represent", r"_0 = Lt\(copy _2,", "_0 = Le(copy _2,",
+    ),
+    (
+        "count_rows", COUNT_LOOP,
+        "bit == j)\n    {\n        UnaryOp::CountLeadingZeros",
+        "bit == j)\n    {\n        UnaryOp::CountTrailingZeros",
+        "match_priority_count", r"(?s)\A(.*? = )CountLeadingZeros;", r"\1CountTrailingZeros;",
+    ),
+    (
+        "region_arms", REGION_EDGE, "&plan, true, reg_counter", "&plan, false, reg_counter",
+        "apply_same_predicate_plan",
+        r"( = build_same_predicate_arm\([^\n]+, const )true(, copy _6\))", r"\1false\2",
+    ),
+    (
+        "region_targets", REGION_EDGE, "true_block: (true_id,", "true_block: (false_id,",
+        "apply_same_predicate_plan", r"( = \(copy )_3(, move _\d+\);)", r"\g<1>_4\2",
+    ),
+    (
+        "case_stage", CASE_EDGE,
+        "value: *true_value,\n        });\n        cursor = *false_value;",
+        "value: *false_value,\n        });\n        cursor = *false_value;",
+        "recognize_sparse_case_chain",
+        r"(debug false_value => (_\d+);[\s\S]*? = copy \(\*)_\d+(\);\s+_\d+ = CaseStage \{)",
+        r"\1\2\3",
+    ),
+    (
+        "case_omit", CASE_EDGE, "if arm != 0 {", "if arm == 0 {",
+        "recognize_sparse_case_chain", r"Ne(\(copy _\d+, const 0_usize\))", r"Eq\1",
+    ),
+    (
+        "case_limit", CASE_EDGE, "selector_width <= 8;", "selector_width <= 7;",
+        "recognize_sparse_case_chain", r"(Le\(copy _\d+, const )8_usize", r"\g<1>7_usize",
+    ),
+    (
+        "case_domain", CASE_EDGE, "let domain_size = 1usize.checked_shl(selector_width",
+        "let domain_size = 2usize.checked_shl(selector_width",
+        "recognize_sparse_case_chain", r"checked_shl\(const 1_usize", "checked_shl(const 2_usize",
+    ),
+    (
+        "case_default", CASE_EDGE, "if cases.len() < domain_size", "if cases.len() <= domain_size",
+        "recognize_sparse_case_chain", r"Lt(\(move _\d+, copy _\d+\))", r"Le\1",
+    ),
+    (
+        "indexed_domain", INDEXED, "1usize.checked_shl(selector_width", "2usize.checked_shl(selector_width",
+        "recognize_stage", r"checked_shl\(const 1_usize", "checked_shl(const 2_usize",
+    ),
+    (
+        "indexed_bound", INDEXED, "key >= shape.element_count", "key > shape.element_count",
+        "recognize_stage", r"Ge(\(copy _\d+, move _\d+\);\s+switchInt\([^\n]+\n\s+\}\s+bb\d+: \{\s+"
+        r"_\d+ = <Option<RawStage> as FromResidual<Option<!>>)", r"Gt\1",
+    ),
+    (
+        "indexed_lane", INDEXED, "key.checked_mul(shape.element_width)", "key.checked_add(shape.element_width)",
+        "recognize_stage", r"checked_mul\(copy ", "checked_add(copy ",
+    ),
+    (
+        "indexed_element", INDEXED, "bit_offset: 0,\n            dynamic_bit_offset: None,",
+        "bit_offset: 1,\n            dynamic_bit_offset: None,",
+        "prepare_plan", "bit_offset: const 0_usize", "bit_offset: const 1_usize",
+    ),
+    (
+        "indexed_exit", INDEXED, "continuation: last.next", "continuation: last.decision",
+        "plan_complete_chain", r"(\(_\d+\.)3(: celox_sir::BlockId\);\s+_\d+ = copy \(_\d+\.4: celox_sir::RegisterId)",
+        r"\g<1>0\2",
+    ),
     (
         "seedParams_eq",
         "celox-sir-opt/src/optimizer/passes/dataflow/pass_vectorize_concat.rs",
