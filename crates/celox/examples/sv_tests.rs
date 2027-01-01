@@ -8046,6 +8046,102 @@ void fill(const svOpenArrayHandle row) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_dynamic_record_casts_use_the_result_bounds() {
+        let sv = r#"module top;
+    typedef struct { int n; real scale; } item_t;
+    typedef item_t list_t[];
+    import "DPI-C" context function int inspect(input item_t data[]);
+    import "DPI-C" function int direct(input item_t data[]);
+    item_t a[5:4], tail[];
+    int calls;
+    function automatic int pick();
+        ++calls;
+        return 5;
+    endfunction
+    initial begin
+        a[5] = '{2, 1.5};
+        a[4] = '{3, 2.5};
+        tail = new[1];
+        tail[0] = a[4];
+        if (inspect(a) != 5 || direct(a) != 5)
+            $fatal(1, "fixed bounds");
+        if (inspect(list_t'(a)) != 0 || direct(list_t'(a)) != 0)
+            $fatal(1, "cast bounds");
+        if (inspect(list_t'({a[pick()], tail})) != 0 || calls != 1)
+            $fatal(1, "cast elements");
+        if (direct(list_t'('{a[5], a[4]})) != 0)
+            $fatal(1, "cast pattern");
+        if (direct(calls == 1 ? list_t'(a) : list_t'({a[pick()], tail})) != 0 || calls != 1)
+            $fatal(1, "conditional cast");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int inspect(const svOpenArrayHandle data) {
+    int l = svLeft(data, 1), r = svRight(data, 1);
+    if (svDimensions(data) != 1 || svSize(data, 1) != 2 ||
+        !((l == 5 && r == 4) || (l == 0 && r == 1))) return -1;
+    const item_t *a = svGetArrElemPtr1(data, l);
+    const item_t *b = svGetArrElemPtr1(data, r);
+    return a && b && a->n == 2 && a->scale == 1.5 &&
+        b->n == 3 && b->scale == 2.5 ? l : -2;
+}
+int direct(const svOpenArrayHandle data) { return inspect(data); }"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+
+        let bad = sv
+            .replace(
+                "item_t a[5:4], tail[];",
+                "item_t a[5:4]; typedef struct { int n; real scale; } other_t; other_t tail[];",
+            )
+            .replace("tail[0] = a[4];", "tail[0] = '{3, 2.5};");
+        let error = run_dpi(&bad, c, false).unwrap_err();
+        assert!(error.contains("not assignment compatible"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_cast_record_arguments_keep_nominal_types_and_evaluate_once() {
+        let sv = r#"module top;
+    typedef struct { int n; real scale; } item_t;
+    import "DPI-C" context function int read_pair(input item_t a[7:8]);
+    item_t items[2];
+    int calls;
+    function automatic int pick();
+        ++calls;
+        return 1;
+    endfunction
+    initial begin
+        typedef item_t alias_t;
+        items[1] = '{2, 1.5};
+        if (read_pair({alias_t'(items[pick()]), item_t'('{3, 2.5})}) != 23 || calls != 1)
+            $fatal(1, "record cast");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int read_pair(const item_t *a) {
+    return a[0].scale == 1.5 && a[1].scale == 2.5 ? 10 * a[0].n + a[1].n : -1;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+        // A separate declaration with the same fields is not an alias.
+        let other = sv.replace(
+            "item_t items[2];",
+            "typedef struct { int n; real scale; } other_t; other_t items[2];",
+        );
+        let error = run_dpi(&other, c, false).unwrap_err();
+        assert!(
+            error.contains("cast applied to an unpacked structure"),
+            "{error}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_concatenated_records_keep_order_and_dynamic_lengths() {
         let sv = r#"module top;
     typedef struct { int n; real scale; } item_t;
