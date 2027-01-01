@@ -1,7 +1,8 @@
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from check import HERE, ROOT, MODULES, MUTATIONS, check_axioms, check_negative, negative_source, imports, mutations, proofs
+from check import HERE, ROOT, MODULES, MUTATIONS, check_axioms, check_negative, negative_source, imports, mutants, mutations, proofs
 from project_rules import PROJECTED_IMPORTS
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -119,10 +120,49 @@ class MutationTests(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, "Unregistered"):
                     proofs(None, root, root / "Projected.lean", 2)
 
+    @patch("check.ProcessPoolExecutor", ThreadPoolExecutor)
     def test_failed_worker_rejects_the_run(self):
-        edits = [(Path(f"Mutant{i}.lean"), f"guard{i}", "input.rs") for i in range(3)]
-        with patch("check.mutants", return_value=edits), patch("check.check", side_effect=SystemExit("bad guard")):
+        def edits(out, mir, start, step):
+            if start == 1:
+                yield Path("Mutant1.lean"), "guard1", "input.rs"
+
+        with patch("check.mutants", edits), patch("check.check", side_effect=SystemExit("bad guard")):
             with self.assertRaisesRegex(SystemExit, "bad guard"):
+                mutations(None, None, None, 2)
+
+    def test_workers_cover_every_mutation_once(self):
+        path = "celox-sir/src/lib.rs"
+        record = ("thm", path, "old", "new", "rule", "old", "new")
+        with (
+            TemporaryDirectory() as directory,
+            patch("check.MUTATIONS", [record] * 5),
+            patch("check.ROOT", Path(directory)),
+            patch("check.body", return_value="old"),
+            patch("check.project", side_effect=lambda mir: mir["celox-sir"]),
+            patch("check.from_source", side_effect=lambda p: (p / "crates" / path).read_text()),
+            patch("check.negative_source", side_effect=lambda original, mutated: mutated),
+        ):
+            out = Path(directory)
+            (out / "Projected.lean").write_text("old")
+            for file in (path, "celox-backend-arm64/src/mir.rs", "celox-backend-x86/src/backend/native/mir.rs"):
+                source = out / "crates" / file
+                source.parent.mkdir(parents=True, exist_ok=True)
+                source.write_text("old")
+            workers = [mutants(out, {"celox-sir": "old"}, i, 2) for i in range(2)]
+            first = next(workers[0])
+            second = next(workers[1])
+            names = []
+            for source, _, _ in [first, second, *workers[0], *workers[1]]:
+                self.assertEqual(source.read_text(), "new")
+                names.append(source.name)
+            self.assertCountEqual(names, [f"Mutant{i}.lean" for i in range(5)])
+            for worker in ("worker0", "worker1"):
+                self.assertEqual((out / worker / "crates" / path).read_text(), "old")
+
+    @patch("check.ProcessPoolExecutor", ThreadPoolExecutor)
+    def test_incomplete_worker_rejects_the_run(self):
+        with patch("check.check_shard", return_value=0):
+            with self.assertRaisesRegex(SystemExit, "Checked 0 of"):
                 mutations(None, None, None, 2)
 
     def test_source_mutations_have_one_site(self):

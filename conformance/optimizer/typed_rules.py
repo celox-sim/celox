@@ -74,7 +74,9 @@ def body(text, name, *, const=False):
     return _checked_body(text[start : end + 2], name)
 
 
-@lru_cache(maxsize=1024)
+# Cache complete function text, including the discriminants and constants
+# a mutation could change. Leave room for the full native pass inventory.
+@lru_cache(maxsize=4096)
 def _checked_body(fn, name):
     if re.search(r"^(?:fn |const )", fn[1:], re.MULTILINE):
         raise ValueError(f"unterminated MIR body for {name}")
@@ -85,7 +87,7 @@ def blocks(text, name, *, const=False):
     return _blocks(body(text, name, const=const), name).copy()
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=4096)
 def _blocks(fn, name):
     labels = re.findall(r"^    (bb\d+):", fn, re.MULTILINE)
     pairs = re.findall(r"^    (bb\d+): \{\n(.*?)^    \}", fn, re.MULTILINE | re.DOTALL)

@@ -6,7 +6,7 @@ import re
 import subprocess
 import tempfile
 from collections import deque
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, ThreadPoolExecutor, wait
 from graphlib import TopologicalSorter
 from pathlib import Path
 
@@ -1524,16 +1524,20 @@ def negative_source(generated, mutant):
     return original[0] + "".join(reversed(parts))
 
 
-def mutants(out, mir):
+def mutants(out, mir, start=0, step=1):
+    # Each worker edits its own Rust sources. Mutant numbers remain global
+    # so the generated Lean modules and compiler outputs never collide.
+    scratch = out / f"worker{start}"
     generated = (out / "Projected.lean").read_text()
     support = {"celox-sir/src/lib.rs", "celox-backend-arm64/src/mir.rs", "celox-backend-x86/src/backend/native/mir.rs"}
     for file in support | {file for _, file, *_ in MUTATIONS}:
-        path = out / "crates" / file
+        path = scratch / "crates" / file
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text((ROOT / "crates" / file).read_text())
 
-    for index, (theorem, file, old, new, function, pattern, replacement) in enumerate(MUTATIONS):
-        path = out / "crates" / file
+    for index in range(start, len(MUTATIONS), step):
+        theorem, file, old, new, function, pattern, replacement = MUTATIONS[index]
+        path = scratch / "crates" / file
         text = path.read_text()
         if text.count(old) != 1:
             raise SystemExit(f"Expected one mutation site in {file}")
@@ -1548,7 +1552,7 @@ def mutants(out, mir):
         if count != 1:
             raise SystemExit(f"Expected one MIR mutation site in {function}, got {count}")
         mutant = project({**mir, crate: mir[crate].replace(original, changed)})
-        if mutant != from_source(out):
+        if mutant != from_source(scratch):
             raise SystemExit(f"Rust source and rustc MIR mutations disagree in {file}")
         source = out / f"Mutant{index}.lean"
         source.write_text(negative_source(generated, mutant))
@@ -1556,24 +1560,26 @@ def mutants(out, mir):
         yield source, theorem, file
 
 
-def mutations(lean, out, mir, jobs):
-    # Only the producer edits the scratch Rust tree. A Lean process reads
-    # its own immutable file and the previously checked positive modules.
-    def rejected(item):
-        source, theorem, file = item
+def check_shard(lean, out, mir, start, step):
+    checked = 0
+    for source, theorem, file in mutants(out, mir, start, step):
         check(lean, out, source, negative=theorem)
         print(f"{theorem} rejected mutation in {file}", flush=True)
+        checked += 1
+    return checked
 
-    with ThreadPoolExecutor(max_workers=jobs) as pool:
-        pending = set()
-        for mutant in mutants(out, mir):
-            pending.add(pool.submit(rejected, mutant))
-            if len(pending) == jobs:
-                completed, pending = wait(pending, return_when=FIRST_COMPLETED)
-                for task in completed:
-                    task.result()
-        for task in pending:
-            task.result()
+
+def mutations(lean, out, mir, jobs):
+    # Regenerating both projections for every edit is CPU-bound. Pass the
+    # frozen compiler dumps once per worker, never once per mutation.
+    if jobs == 1:
+        checked = check_shard(lean, out, mir, 0, 1)
+    else:
+        with ProcessPoolExecutor(max_workers=jobs) as pool:
+            tasks = [pool.submit(check_shard, lean, out, mir, i, jobs) for i in range(jobs)]
+            checked = sum(task.result() for task in tasks)
+    if checked != len(MUTATIONS):
+        raise SystemExit(f"Checked {checked} of {len(MUTATIONS)} mutations")
 
 
 def imports(text):
