@@ -14,6 +14,7 @@ from project_rules import from_source, project
 from store_rules import overlap_predicate, state_reads_name
 from typed_rules import body, compile_mir
 import forwarding_rules
+import segment_rules
 import partial_rules
 
 HERE = Path(__file__).resolve().parent
@@ -56,7 +57,8 @@ MODULES = {
         "piece_whole", "piece_order", "forward_planes", "previous_store", "covers_load", "or_alias",
         "copy_ident", "copy_mux", "stop_alias", "interp_and", "reduce_logic", "arm_and_mask", "x86_and_mask",
         "next_id", "retry_id", "concat_source", "alias_eq", "seal_eq", "coalescible_eq", "barrier_eq",
-        "access_overlaps", "store_reads", "store_keep",
+        "access_overlaps", "store_reads", "store_keep", "can_redirect", "copy_removed", "segment_write",
+        "segment_read", "segment_clip",
     ],
     "SirEquivalence": [
         "projected_parity", "valid_optimize", "bypass_empty_jump", "optimizer_correct", "divergence",
@@ -152,6 +154,20 @@ MODULES = {
     "SirAllocation": [
         "restrict", "total", "disjoint", "retype", "assembled", "split_last", "unpack_ids", "widths_eq",
         "assembled", "allocate", "generated", "fields_available", "allocate", "generated",
+    ],
+    "SirSlots": [
+        "transfer_eq", "unit_sound", "observes", "checked_sound", "preserves", "ready_eq", "source_decode",
+        "edit", "source_script", "anchor_ok", "fragments", "start", "edge", "checked", "start", "finish",
+        "seed", "publish", "store",
+    ],
+    "SirDeadStores": [
+        "one", "block", "valid", "unit_sound", "sound", "pipeline", "readable", "discarded", "valid",
+        "sound", "pipeline",
+    ],
+    "SirSegments": [
+        "recorded", "test", "update", "marked", "bounded", "union", "le", "full", "at_slot", "safe", "track",
+        "ready_of_check", "published", "initial", "joined", "included", "accepts_of_check", "sound",
+        "untouched", "capture_before", "early_trigger", "keeps_observers",
     ],
     "SvLowerNBA": [
         "normalize_sound", "view_memory", "source_to_optimized", "shared_z_observable", "capture_sound",
@@ -451,6 +467,69 @@ MUTATIONS = [
         "inst.is_host_interaction() || !inst.may_fail()",
         "coalesce_block",
         *FAILURE_EDGE,
+    ),
+    (
+        "can_redirect",
+        "celox-sir-opt/src/optimizer/passes/memory/pass_eliminate_working_round_trip.rs",
+        "!undefined.contains_addr(*addr)",
+        "undefined.contains_addr(*addr)",
+        "eliminate_working_round_trip_impl::{closure#8}",
+        r"_0 = Not\(move (_\d+)\);",
+        r"_0 = move \1;",
+    ),
+    (
+        "copy_removed",
+        "celox-sir-opt/src/optimizer/passes/memory/pass_eliminate_working_round_trip.rs",
+        "return false;\n                        } // remove apply",
+        "return true;\n                        } // remove apply",
+        "eliminate_working_round_trip_impl::{closure#9}",
+        r"((?:_0 = const false;[\s\S]*?)_0 = const )false;",
+        r"\g<1>true;",
+    ),
+    (
+        "segment_write",
+        "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "bits[bit / 64] |= mask;",
+        "bits[bit / 64] ^= mask;",
+        "update_segments",
+        "BitOr",
+        "BitXor",
+    ),
+    (
+        "segment_write",
+        "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "bits[bit / 64] &= !mask;",
+        "bits[bit / 64] |= !mask;",
+        "update_segments",
+        "BitAnd",
+        "BitOr",
+    ),
+    (
+        "segment_read",
+        "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "!= 0 {\n                hazards.insert(address, start.max",
+        "== 0 {\n                hazards.insert(address, start.max",
+        lambda mir: segment_rules.method(mir, "record_observation"),
+        r"Ne\(move (_\d+), const 0_u64\)",
+        r"Eq(move \1, const 0_u64)",
+    ),
+    (
+        "segment_read",
+        "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "!= 0 {\n                    hazards.insert(address, endpoints[index]",
+        "== 0 {\n                    hazards.insert(address, endpoints[index]",
+        lambda mir: segment_rules.method(mir, "record_pending"),
+        r"Ne\(move (_\d+), const 0_u64\)",
+        r"Eq(move \1, const 0_u64)",
+    ),
+    (
+        "segment_clip",
+        "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "start >= segment_end",
+        "start > segment_end",
+        lambda mir: segment_rules.method(mir, "record_observation"),
+        r"Ge\(copy _5,",
+        r"Gt(copy _5,",
     ),
     (
         "access_overlaps",
