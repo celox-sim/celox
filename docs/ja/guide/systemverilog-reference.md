@@ -72,18 +72,6 @@ Celox は未使用のコード内でも未実装の呼び出しを名前で報�
 
 ### interface {#interface-restrictions}
 
-interface の `ref` ポートは、接続元と同じ変数を参照します（23.3.3.2）。
-たとえば `interface Bus(ref int data);` に対して `int value;` と `Bus b(value);`
-を宣言すると、`b.data` と `value` は同じ変数を指します。
-Celox は型が等価な変数全体の接続に対応しており、非パック構造体も渡せます。
-
-`interface Channel(ref mailbox messages)` のように mailbox の変数も接続できます。
-modport でも変数を参照渡しできます（25.5）。
-例えば `modport reader(clocking cb, ref messages)` を宣言すると、
-モニターは `Bus.reader p` ポートを通じて `@(p.cb)` でイベントを待ち、
-`p.messages = new()` で mailbox を置き換えられます。
-interface 側のハンドルも更新されます。先にコピーしておいたハンドルは元の mailbox を指したままです。
-
 | 観点 | 未対応 |
 | --- | --- |
 | **宣言** | interface 内の暗黙ネット・マクロ・コンパイラ指令。再帰的特殊化や64段を超える入れ子。interface 配列のメンバに対する変数宣言初期化子。使用先モジュールと異なる既定寿命（`interface automatic`） |
@@ -112,7 +100,6 @@ program の region と `$exit` に関する差異は[標準準拠コードに影
 | **bind 指令（23.11）** | ターゲットのインスタンスリスト（`bind m: u1, u2 ...`）とターゲットインスタンス（`bind top.u ...`）。generate ブロック内の bind 指令。ターゲットまたは bind 指令を書いたスコープのインターフェースポートやインターフェースインスタンスを実引数に書いたインスタンス化 |
 
 Celox は `bind` を含むモジュールが複数回インスタンス化されても、各指令を 1 回だけ適用します。
-バインドしたインスタンスからは、ターゲットのスコープから見える `$unit` 宣言も参照できます。
 
 ### unpacked 構造体 {#unpacked-structures}
 
@@ -163,15 +150,10 @@ Celox は `bind` を含むモジュールが複数回インスタンス化され
 | **宣言（14.3、14.4）** | `$global_clock`（14.14）。clocking ブロック内の property、sequence、`let` 宣言。generate ブロック内のローカルな名前付き clocking ブロック |
 | **clockvar（14.5）** | 変数を直接 input にする場合を除く非パック構造体。コンテナ（構造体のメンバとして使う場合も含む）。構造体、実数、文字列、イベント、クラスハンドル、非パック共用体を要素とする非パック配列。 |
 
-### named event と mailbox {#named-events}
+### named event {#named-events}
 
 名前付きイベント（15.5）では、イベントの配列、ポート、非パック構造体の `event` メンバ、
 `event` を返す関数、パターンの事前評価が必要な `wait` での `triggered` に未対応です。
-
-#### mailbox {#mailboxes}
-
-Celox は拡張として、メンバに初期値の宣言がない一部の非パック構造体を
-`mailbox` のメッセージとして丸ごと送受信できます。
 
 ### クラス {#classes}
 
@@ -337,7 +319,9 @@ Celox は拡張として、メンバに初期値の宣言がない一部の非�
 
 ### 標準外コードの許容 {#deviations-nonstandard-code}
 
-各拡張の診断は既定で警告、strict モードでエラーになります。
+Celox では `bind` の接続にターゲットの `$unit` スコープの宣言を使えます（23.11）。
+
+次の表の拡張は既定で警告、strict モードでエラーになります。
 [`[diagnostics]`](./celox-toml.md#diagnostics) での個別指定が優先されます。
 
 | 診断コード | Celox が許容する形式・動作 |
@@ -358,6 +342,11 @@ Celox は拡張として、メンバに初期値の宣言がない一部の非�
 | `isunbounded_literal` | 整数リテラルに対する `$isunbounded` は 0 を返す。 |
 | `standalone_generate_block` | `generate` 内の単独ブロックをスコープを保ったまま `if (1)` として展開。 |
 | `vector_strength_format` | 書式リテラルの `%v`、`%V` にベクタを渡すと、上位から順に各ビットの強度を `_` 区切りで表示。 |
+
+#### mailbox {#mailboxes}
+
+Celox は拡張として、メンバに初期値の宣言がない一部の非パック構造体を
+`mailbox` のメッセージとして丸ごと送受信できます。
 
 ## 処理系定義・順序未規定の挙動 {#semantics-worth-knowing}
 
