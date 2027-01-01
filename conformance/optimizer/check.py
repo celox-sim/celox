@@ -27,6 +27,7 @@ import segment_rules
 import partial_rules
 import working_rules
 import operand_rules
+import compact_rules
 import path_rules
 import motion_rules
 import local_rules
@@ -85,7 +86,8 @@ MODULES = {
         "bypass_entry", "bypass_incoming", "bypass_take", "bypass_outside", "bypass_cycle", "bypass_type",
         "if_eligible", "if_plain", "if_conflict", "if_reject", "if_arguments", "if_values", "rhs_immediate",
         "lhs_immediate", "below_eq", "normalize_eq", "invert_use", "record_shift", "x_scale", "x_can_scale",
-        "x_disp", "sink_window", "sink_base", "sink_move", "sink_changed", "sink_swap", "flag_condition",
+        "x_disp", "sink_window", "sink_base", "sink_move", "sink_changed", "sink_swap", "compact_mark",
+        "compact_zero", "compact_next", "compact_skip", "compact_drop", "compact_keep", "flag_condition",
         "operand_layout", "cfg_eligible", "cfg_break", "cfg_insert", "cfg_retain", "cfg_pair", "cfg_table",
         "x_sign32", "x_store_mask", "x_update_mask", "x_decrement", "x_prune", "x_unique", "x_flags",
         "x_store_or", "x_reject", "x_and_fits", "x_shift_fits", "x_adjusted", "armKeep_eq",
@@ -111,9 +113,9 @@ MODULES = {
         "count_minimum", "count_width", "count_rows", "array_size", "array_lane", "array_scan", "array_next",
         "array_decrement", "array_answer", "circular_allowed", "circular_mask", "circular_shift",
         "circular_extract", "circular_first", "circular_narrow", "circular_found", "circular_empty",
-        "bound_flag", "bound_mask", "bound_and", "bound_select", "bound_boolean", "bound_shift",
-        "bound_reads", "selected_arm", "selected_value", "selected_input", "clone_binding", "shared_zero",
-        "frame_relative", "frame_uses", "frame_base", "frame_operand",
+        "dedup_pair", "dedup_operand", "dedup_keep", "bound_flag", "bound_mask", "bound_and", "bound_select",
+        "bound_boolean", "bound_shift", "bound_reads", "selected_arm", "selected_value", "selected_input",
+        "clone_binding", "shared_zero", "frame_relative", "frame_uses", "frame_base", "frame_operand",
     ],
     "SirEquivalence": [
         "projected_parity", "valid_optimize", "bypass_empty_jump", "optimizer_correct", "divergence",
@@ -715,6 +717,34 @@ MODULES = {
         "arithmetic_ok", "scalar_ok", "cfg_preserves", "valid", "pipeline", "preserved_cycle", "folded",
         "pruned", "kept_phi", "selects", "moved_both", "near_limit", "stale_position",
     ],
+    "MirRenumber": [
+        "marked", "bounds", "strict", "inject", "dense", "at_id", "skip_id", "order_spec", "distinct_step",
+        "sweep", "spec", "apply_spec", "simultaneous", "field", "projected_fields", "value", "contracting",
+        "one_to_one", "in_bounds", "onto", "table_on", "not_missing", "absent_iff", "same_name", "initial",
+    ],
+    "MirCompaction": [
+        "run_block", "all_traces", "all_inputs", "descriptor_ok", "skipped_desc", "at_rank", "spills_size",
+        "spill_location", "rename_on", "packed_refs", "run_eq", "full", "safe", "preserved", "fixed",
+        "packed_pipeline", "pack_zero", "sample_uses", "overlap",
+    ],
+    "MirNativeAddress": [
+        "refl", "scalar", "written", "defined", "execute", "same", "ssa", "step", "trace_eq", "edge",
+        "valid", "cfg_eq", "all_inputs", "shape", "legal", "sound", "ordinary_iff", "mapped", "around",
+        "refl", "rows", "scalar", "edit_rewrite", "phase_ok", "trans", "phases", "unpacked", "adjusted",
+        "picked", "fewer", "equal",
+    ],
+    "MirNativePass": [
+        "kind_eq", "ordinary", "exec", "local_ok", "operands", "emits", "changed", "all_inputs",
+        "constant_edge", "upper_limit", "product_first", "negative_step", "shared_register", "shift_limit",
+        "next_operand", "edges", "end_eq", "phi_eq", "record_eq", "code", "program_eq", "source", "shape",
+        "body", "legal", "scalar_eq", "map_eq", "source_eq", "graph_eq", "row", "stays", "visit", "before",
+        "exit", "defined", "ssa", "eliminate_eq", "remove_ok", "dce_ok", "dce_marks",
+    ],
+    "MirNativeDedup": [
+        "recognized", "edits", "advance", "local_ok", "change", "legal", "same", "earlier", "terminal",
+        "via", "proof", "drop_moves", "original", "program_eq", "routes", "all_inputs", "local_only",
+        "later_source",
+    ],
 }
 ALLOWED = {"propext", "Classical.choice", "Quot.sound"}
 
@@ -780,6 +810,7 @@ COUNT_LOOP = "celox-sir-opt/src/optimizer/passes/dataflow/pass_loop_idiom.rs"
 ARRAY_SEARCH = "celox-sir-opt/src/optimizer/passes/dataflow/pass_masked_array_any.rs"
 CIRCULAR_LOOP = "celox-sir-opt/src/optimizer/passes/dataflow/pass_circular_priority/recognize_loops.rs"
 CIRCULAR_APPLY = "celox-sir-opt/src/optimizer/passes/dataflow/pass_circular_priority/apply.rs"
+X86_DEDUP = "constants::constant_dedup"
 REGION_ROOT = "celox-sir-opt/src/optimizer/passes/control_flow/pass_guarded_region_sinking.rs"
 MUTATIONS = [
     (
@@ -863,6 +894,18 @@ MUTATIONS = [
         "unsigned_upper_bound",
         r"(?s)((_\d+) = copy \(\(_\d+ as And\).0: native::mir::VReg\);\s+(_\d+) = copy"
         r" \(\(_\d+ as And\).1: native::mir::VReg\);.*?Visit::Finish\(.*? = copy )\3;", r"\1\2;",
+    ),
+    (
+        "dedup_pair", X86_CONSTANTS, "aliases.insert(*dst, canonical);", "aliases.insert(*dst, *dst);",
+        X86_DEDUP, r"(::insert\(move _\d+, move )(_\d+)(, copy )_\d+\)", r"\1\2\3\2)",
+    ),
+    (
+        "dedup_operand", X86_CONSTANTS, "inst.rewrite_use(u, target);", "inst.rewrite_use(u, u);",
+        X86_DEDUP, r"(::rewrite_use\(copy _\d+, copy )(_\d+)(, copy )_\d+\)", r"\1\2\3\2)",
+    ),
+    (
+        "dedup_keep", X86_CONSTANTS, "!aliases.contains_key(dst)", "aliases.contains_key(dst)",
+        X86_DEDUP + "::{closure#0}", r"_0 = Not\(move (_\d+)\);", r"_0 = move \1;",
     ),
     (
         "circular_allowed", CIRCULAR_LOOP, "!(4..=32).contains(&lanes)", "!(4..=64).contains(&lanes)",
@@ -1234,6 +1277,31 @@ MUTATIONS = [
     (
         "bypass_type", BYPASS, "get(&args[index]) == eu.register_map", "get(&args[index]) != eu.register_map",
         "branch_type_preserved::{closure#1}", r"PartialEq>::eq", "PartialEq>::ne",
+    ),
+    (
+        "compact_mark", X86_OPT, "*slot = true;", "*slot = false;",
+        "compact_vregs::{closure#0}", "const true", "const false",
+    ),
+    (
+        "compact_zero", X86_OPT, "let mut after = 0u32;", "let mut after = 1u32;",
+        "compact_vregs", "= const 0_u32;", "= const 1_u32;",
+    ),
+    (
+        "compact_next", X86_OPT, "after.checked_add(1)", "after.checked_add(2)",
+        "compact_vregs", "const 1_u32", "const 2_u32",
+    ),
+    (
+        "compact_skip", X86_OPT, "after == before", "after != before",
+        "compact_vregs", r"Eq\(move (_\d+), copy _2\)", r"Ne(move \1, copy _2)",
+    ),
+    (
+        "compact_drop", X86_OPT, "mapped == u32::MAX", "mapped != u32::MAX",
+        "compact_vregs", r"Eq\(copy (_\d+), const core::num::<impl u32>::MAX", r"Ne(copy \1, const core::num::<impl u32>::MAX",
+    ),
+    (
+        "compact_keep", X86_MIR, "self.buf[index] != self.buf[len - 1]", "self.buf[index] == self.buf[len - 1]",
+        compact_rules.sorted_name,
+        "PartialEq>::ne", "PartialEq>::eq",
     ),
     (
         "flag_condition",

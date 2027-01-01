@@ -22,6 +22,7 @@ import case_rules
 import circular_rules
 import cofactor_rules
 import commit_rules
+import compact_rules
 import compare_rules
 import concat_merge_rules
 import concat_rules
@@ -61,6 +62,7 @@ import working_rules
 import x86_bound_rules
 import x86_cfg_rules
 import x86_constant_rules
+import x86_dedup_rules
 import x86_frame_rules
 import x86_immediate_rules
 import x86_index_rules
@@ -414,7 +416,7 @@ def _parts(root, mir=None, originals=None):
     yield read(x86_range_rules, X86, x86)
     yield read(x86_index_rules, X86, x86)
     yield read(sink_rules, X86, x86)
-
+    yield read(compact_rules, X86, x86, x86.with_name("mir.rs"))
     yield operand_rules.emit(x86.with_name("mir.rs"), None if mir is None else mir[X86])
     yield read(x86_cfg_rules, X86, x86, x86.with_name("mir.rs"))
     yield read(x86_store_rules, X86, x86, x86.with_suffix("") / "immediates.rs")
@@ -447,6 +449,7 @@ def _parts(root, mir=None, originals=None):
     yield read(array_search_rules, SIR, passes / "dataflow/pass_masked_array_any.rs")
     yield read(circular_rules, SIR, passes / "dataflow/pass_circular_priority/recognize_loops.rs",
                passes / "dataflow/pass_circular_priority/apply.rs")
+    yield read(x86_dedup_rules, X86, x86.with_suffix("") / "constants.rs")
 
 
     yield read(x86_bound_rules, X86, x86)
