@@ -611,6 +611,8 @@ pub enum ContainerMethod {
     Keyed {
         default: bool,
     },
+    /// Convert a sequence handle, or capture a flat array once while
+    /// the optional second operand builds a sequence from its elements.
     Convert,
     Element {
         /// A fixed-array row keeps its position when the array is replaced.

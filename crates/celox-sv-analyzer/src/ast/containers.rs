@@ -606,7 +606,7 @@ impl ContainerType {
 
     /// A slice of a stored structure array must keep its record handles,
     /// including when it selects whole rows of a multidimensional array.
-    fn stores_structs(&self) -> bool {
+    pub(super) fn stores_structs(&self) -> bool {
         let mut element = &self.element;
         while let Some((Some(_), inner)) = element.sequence_dimension() {
             element = inner;
@@ -1527,6 +1527,30 @@ pub(super) fn fixed_assignment(
                     target,
                     "fixed-size array class property",
                 )?;
+                if target.stores_structs() && array_variable_name(root, tree).is_none() {
+                    // Structure members and expressions such as casts can
+                    // carry a fixed array as a flat value. Build the same
+                    // rows as for a variable without repeating the source.
+                    let array = target.record_array();
+                    let width = array
+                        .checked_width()
+                        .filter(|width| {
+                            (1..=constant_folding::MAX_CONSTANT_VALUE_BITS).contains(width)
+                        })
+                        .ok_or_else(|| unsupported("fixed record array storage width"))?;
+                    let value = expression_binding::array_value(root, native, tree, session, dims)?;
+                    let value = Expr::Resize {
+                        expr: Box::new(value),
+                        width,
+                        signed: false,
+                    };
+                    let elements = array.store(&value.clone().into(), 0).into();
+                    return Ok(call(
+                        ContainerOp::Convert,
+                        target.layout.clone(),
+                        vec![value, elements],
+                    ));
+                }
                 return fixed_array_literal(root, tree, &session.types, dims, target);
             }
             Some(_) => {
@@ -2336,6 +2360,27 @@ pub(super) fn element_records(target: &ContainerType, op: ContainerOp) -> Conver
     ])))
 }
 
+/// Read fixed storage in declaration order without evaluating the source
+/// once per element. The result can carry its own bounds, as for a slice
+/// or a conditional passed to an open array.
+pub(super) fn fixed_bits(source: Expr, target: &ContainerType) -> Converted<Expr> {
+    let array = target.record_array();
+    if !matches!(
+        array.checked_width(),
+        Some(1..=constant_folding::MAX_CONSTANT_VALUE_BITS)
+    ) {
+        return Err(unsupported("fixed array storage width"));
+    }
+    let bits = array.read(&source.clone().into()).into();
+    Ok(call(
+        ContainerOp::Fixed {
+            count: array.count as u32,
+        },
+        target.layout.clone(),
+        vec![source, bits],
+    ))
+}
+
 /// A fixed property lives in heap storage, but a slice has the same
 /// layout as a slice of a fixed variable (7.4.5). Bind every index in
 /// that layout and evaluate the receiver once, even across several rows.
@@ -2365,22 +2410,8 @@ fn fixed_slice(
     let ty = target
         .fixed_type()
         .ok_or_else(|| unsupported("slice of a nested container"))?;
-    let array = target.record_array();
-    if !matches!(
-        array.checked_width(),
-        Some(1..=constant_folding::MAX_CONSTANT_VALUE_BITS)
-    ) {
-        return Err(unsupported("fixed array slice storage width"));
-    }
     let source = expression_binding::array_value(base, native, tree, session, dims)?;
-    let bits = array.read(&source.clone().into()).into();
-    let value = call(
-        ContainerOp::Fixed {
-            count: array.count as u32,
-        },
-        target.layout.clone(),
-        vec![source, bits],
-    );
+    let value = fixed_bits(source, &target)?;
     let steps = value_selects::steps(id, base, native)
         .ok_or_else(|| unsupported("fixed array slice selection"))?;
     value_selects::read(value, &ty, &steps, native, tree, session, dims)

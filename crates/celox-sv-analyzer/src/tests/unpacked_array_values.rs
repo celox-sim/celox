@@ -15,6 +15,9 @@ fn rejects_continuous_assignments_of_scalars_to_unpacked_arrays() {
         "wire [1:0] x[1:0]; real r; assign x = r;",
         "function automatic [7:0] f(); return 1; endfunction wire [7:0] w[2]; assign w = f();",
         "int a[2]; initial a = null;",
+        "typedef struct { int n; real scale; } item_t; item_t a[2]; bit pick; \
+         import \"DPI-C\" function int read_pair(input item_t items[2]); \
+         int n; initial n = read_pair(pick ? a[0] : a[1]);",
         "wire [1:0] x[1:0]; reg [1:0] y; assign x = y;",
         "wire a[1:0]; wire x; assign a = x;",
         "wire a[1:0]; wire x[1:0]; assign a = x[0];",

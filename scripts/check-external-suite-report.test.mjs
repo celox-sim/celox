@@ -830,6 +830,7 @@ test("every retained baseline accepts only its existing failures", () => {
                 "unpacked_structs::conditional_record_array_comparisons",
                 "unpacked_structs::conditional_record_member_defaults",
                 "unpacked_structs::constant_structure_results",
+                "unpacked_structs::copy_fixed_record_member_into_class_array",
                 "unpacked_structs::defaults_of_records_in_fixed_array_members",
                 "unpacked_structs::dynamic_string_records_to_fixed_arrays",
                 "unpacked_structs::fixed_record_array_ports",

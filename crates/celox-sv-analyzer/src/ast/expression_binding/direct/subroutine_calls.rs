@@ -680,6 +680,28 @@ fn enter_subroutine_call(
                     sequences.push(position);
                     continue;
                 }
+                // A fixed array of records in a structure member can be
+                // stored as bits even when the generated wrapper's formal
+                // uses a container. Keep its writable SV location and the
+                // array shape. Patterns still take the formal's context.
+                if shape.dpi.sized
+                    && let Some(storage) = shape.container().filter(|ty| ty.fixed.is_some())
+                    && matches!(
+                        native.expression(ungroup(*id, native)).kind,
+                        ExprKind::Name(_) | ExprKind::Member { .. } | ExprKind::Select { .. }
+                    )
+                    && containers::native_type(*id, native, tree, session, dimensions)?.is_none()
+                {
+                    containers::check_fixed_compatible(
+                        *id,
+                        tree,
+                        session,
+                        dimensions,
+                        storage,
+                        "DPI-C sized array argument",
+                    )?;
+                    sequences.push(position);
+                }
             }
             references::check_actual(&name, position, *id, native, tree, session, dimensions)?;
             check_argument(
@@ -692,7 +714,9 @@ fn enter_subroutine_call(
                 dimensions,
                 session,
             )?;
-            check_written_container(&name, position, *id, tree, session, dimensions)?;
+            if !sequences.contains(&position) {
+                check_written_container(&name, position, *id, tree, session, dimensions)?;
+            }
         }
         if let Some(id) = id
             && let Some(shape) = dimensions
@@ -1335,11 +1359,16 @@ fn preserve_dpi_array_type(
     dimensions: &PackedDimensions,
 ) -> Converted<Expr> {
     use semantic_types::{ArrayKind, TyData};
-    // A conditional with a fixed array property can still be a heap
-    // handle. Its sequence layout supplies the dimensions.
-    if containers::native_type(id, tree.declarations(), tree, session, dimensions)?.is_some() {
-        return Ok(value);
-    }
+    // A fixed record array can mix a flat member with a stored sequence.
+    // The sequence may come from the second arm, whose bounds can differ.
+    // Capture the elements once and apply the expression's own bounds.
+    let value = match containers::native_type(id, tree.declarations(), tree, session, dimensions)? {
+        Some(storage) if storage.fixed.is_some() && storage.stores_structs() => {
+            containers::fixed_bits(value, &storage)?
+        }
+        Some(_) => return Ok(value),
+        None => value,
+    };
     let mut ty = expression_types::type_of(tree, session, id, tree.declarations(), dimensions)?;
     let mut bounds = Vec::with_capacity(rank);
     for _ in 0..rank {
