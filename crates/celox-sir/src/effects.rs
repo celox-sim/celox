@@ -528,12 +528,17 @@ impl<A> SIRInstruction<A> {
         }
     }
 
-    /// Whether executing the instruction may end its unit with an error
-    /// instead of going on: a call whose callee may fail
-    /// ([`crate::CallEffects::may_fail`]). Error exits are otherwise the
-    /// unit's own terminators.
+    /// A call can propagate its callee's error. An enabled capture with a
+    /// fatal code can also stop the unit before its next instruction.
     pub fn may_fail(&self) -> bool {
-        self.call_effects()
+        matches!(
+            self,
+            SIRInstruction::CombCaptureEvent {
+                fatal_error_code: Some(_),
+                ..
+            }
+        ) || self
+            .call_effects()
             .is_some_and(|effects| effects.may_fail || effects.kernel)
     }
 

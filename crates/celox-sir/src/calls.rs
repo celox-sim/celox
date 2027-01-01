@@ -72,6 +72,9 @@ fn own_effects<A: Ord + Clone + Hash>(
                 callees.push(function.0 as usize);
                 continue;
             }
+            // Calls get their callee's status from reachable_effects. Include
+            // early exits in the body even when the terminator is Return.
+            collected.may_fail |= instruction.may_fail();
             if let Some(reads) = instruction.state_reads().objects() {
                 for addr in reads {
                     if !frame.contains(addr) {
@@ -588,6 +591,33 @@ mod tests {
         let instruction = &program.updates.observe[0].blocks[&BlockId(0)].instructions[0];
         assert!(instruction.may_fail());
         assert!(!store(1, Vec::new()).may_fail());
+    }
+
+    #[test]
+    fn fatal_capture_exits_propagate_to_callers() {
+        let capture = |fatal_error_code| SIRInstruction::CombCaptureEvent {
+            site_id: 7,
+            args: vec![],
+            fatal_error_code,
+            consume_enabled: true,
+        };
+        let mut program = SirProgram::<u32, u32> {
+            updates: crate::StateUpdates::from_groups(vec![unit(vec![call(1)])], None, []),
+            parallel: None,
+            processes: Vec::new(),
+            functions: vec![
+                function(vec![capture(Some(17))], 100),
+                function(vec![call(0)], 101),
+                function(vec![capture(None)], 102),
+            ],
+        };
+        program.summarize_calls();
+        assert!(capture(Some(17)).may_fail());
+        assert!(!capture(None).may_fail());
+        assert!(program.functions[0].effects.may_fail);
+        assert!(program.functions[1].effects.may_fail);
+        assert!(!program.functions[2].effects.may_fail);
+        assert!(program.updates.observe[0].blocks[&BlockId(0)].instructions[0].may_fail());
     }
 
     #[test]
