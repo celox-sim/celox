@@ -1566,6 +1566,7 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             | "unpacked_structs::copy_fixed_record_member_into_class_array"
                             | "unpacked_structs::conditional_record_member_defaults"
                             | "unpacked_structs::constant_structure_results"
+                            | "unpacked_structs::fixed_array_function_results"
                             | "unpacked_structs::fixed_record_array_ports"
                             | "unpacked_structs::fixed_record_rows_across_instance_arrays"
                             | "unpacked_structs::function_result_members"
@@ -1635,6 +1636,11 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "mismatch",
                             "execute",
                             "assert_eq delta: expected 0xfffffff9, got 0xf9",
+                        ),
+                        ("xezim", "unpacked_structs::fixed_array_function_results") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq direct: expected 0x9, got 0x0",
                         ),
                         (
                             "verilator",
@@ -3777,6 +3783,14 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("icarus", "procedural::randcase_in_always_comb") => {
                             ("compile_error", "compile", "source_0.sv:5: syntax error")
                         }
+                        ("icarus", "procedural::select_fixed_array_results") => {
+                            ("compile_error", "compile", "source_0.sv:15: syntax error")
+                        }
+                        ("xezim", "procedural::select_fixed_array_results") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq first: expected 0x17, got 0x0",
+                        ),
                         ("icarus", "system_functions::coverage_selectors_and_database_names") => {
                             ("compile_error", "compile", "macro SV_COV_TOGGLE undefined")
                         }

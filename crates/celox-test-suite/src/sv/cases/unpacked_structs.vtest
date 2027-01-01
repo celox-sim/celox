@@ -3636,3 +3636,35 @@ endmodule
   (assert_eq width 3)
   (assert_eq ascending 10)
   (assert_eq missing 0))
+
+; The implicit return variable holds every element of a structure
+; member, including a fixed unpacked array (IEEE 1800-2023 13.4.1).
+(case fixed_array_function_results
+  (source "array_result.sv" #"
+    module Top(output int direct, indirect, sum, calls);
+      typedef struct { byte head; int data[5:4]; bit [3:0] tail; } item_t;
+      function automatic item_t make(input int n);
+        calls++;
+        make.head = -3;
+        make.data[5] = n;
+        make.data[4] = n + 7;
+        make.tail = 15;
+      endfunction
+      function automatic item_t copy_item(input int n);
+        item_t v;
+        v = make(n);
+        return v;
+      endfunction
+      initial begin
+        item_t v;
+        calls = 0;
+        direct = make(2).data[4];
+        indirect = copy_item(-4).data[5];
+        v = make(11);
+        sum = int'(v.head) + v.data[5] + v.data[4] + int'(v.tail);
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0)
+  (assert_eq direct 9) (assert_eq indirect 0xfffffffc)
+  (assert_eq sum 41) (assert_eq calls 3))

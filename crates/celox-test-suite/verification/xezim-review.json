@@ -2058,6 +2058,10 @@
     "sv_function_result_members": {
       "title": "A select from a function result loses the declared member layout",
       "standard": "IEEE 1800-2023 7.2.1, 11.5.1, 13.4.1"
+    },
+    "sv_select_fixed_array_results": {
+      "title": "Selecting a row of a fixed-array result loses its values and evaluates the call again",
+      "standard": "IEEE 1800-2023 7.4.5 and 13.4.1"
     }
   },
   "cases": [
@@ -9323,6 +9327,22 @@
       "classification": "xezim_bug",
       "bug": "veryl-X4",
       "note": "The second call of sample leaves its automatic output value unassigned. Its initial X must be copied to a at task exit, just as the local tmp supplies X for b (IEEE 1800-2023 6.8 Table 6-7, 6.21, 13.3). Icarus 13.0 and Celox read X from both outputs. In standalone and wrapped runs xezim 0.11.7 keeps 8'ha5 in a and returns X for b. The same task with no earlier call preserves the caller's 8'h78 in a."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::fixed_array_function_results",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_function_result_members",
+      "note": "The three calls return 9 from make(2).data[4], -4 from copy_item(-4).data[5] and a sum of -3 + 11 + 18 + 15 = 41 from the saved value (IEEE 1800-2023 13.4.1). Celox and Verilator 5.052 and 5.054 agree. xezim 0.11.7 reports 9, -4, 297 standalone and 0, 0, 268 under a wrapper, each with three calls. Both sums use the unsigned byte 253 for -3, and the wrapped result also loses both array elements."
+    },
+    {
+      "suite": "sv",
+      "name": "procedural::select_fixed_array_results",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_select_fixed_array_results",
+      "note": "The first call sets row 5 at indices -1 and -2 to 23 and 32. The second call returns -5 + 9 = 4 at [5][-2]. A selection reads one returned value, so calls must be 2. Celox and Verilator 5.052 and 5.054 agree. xezim 0.11.7 reports 0, 0, X and three calls standalone, and 0, 0, 0 and three calls under a wrapper. In isolation, xezim calls make(23) twice for the row but make(-5) once for a single element. Saving the arrays in a variable restores two calls but still returns zeros."
     }
   ]
 }
