@@ -7064,6 +7064,55 @@ endprogram
 }
 
 sv_backends! {
+    /// A new receiver can change the value of an event expression (9.4.2).
+    /// The old receiver's writes no longer affect the embedded group.
+    fn embedded_events_follow_the_current_handle_property(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+module Top;
+    bit clk, x;
+    class Source;
+        bit active;
+    endclass
+    class Monitor;
+        Source src;
+        covergroup changes @(src.active);
+            cp: coverpoint x { bins b[] = {0,1}; }
+        endgroup
+        covergroup gated @(posedge clk iff src.active);
+            cp: coverpoint x { bins b[] = {0,1}; }
+        endgroup
+        function new(Source s);
+            src = s;
+            changes = new;
+            gated = new;
+        endfunction
+    endclass
+    Source a = new, b = new;
+    Monitor m;
+    initial begin
+        m = new(a);
+        #1 a.active = 1;
+        #1 clk = 1;
+        #1 clk = 0; x = 1; m.src = b;
+        #1 clk = 1; a.active = 0;
+        #1 clk = 0; a.active = 1;
+        #1 b.active = 1; clk = 1;
+    end
+endmodule
+"#;
+        }
+        @build simulation(source).four_state(true);
+        sim.run_until(7).unwrap();
+        let report = sim.coverage();
+        assert_eq!(samples(&report, "Monitor::changes"), [3]);
+        assert_eq!(samples(&report, "Monitor::gated"), [2]);
+        assert_eq!(hit(bins(&report, "Monitor::changes", 0, "cp")), once(&[0, 1, 1]));
+        assert_eq!(hit(bins(&report, "Monitor::gated", 0, "cp")), once(&[0, 1]));
+    }
+}
+
+sv_backends! {
     /// The clocking event uses the value passed at construction, even
     /// after a change to the actual or to a same-named module signal.
     fn clocking_events_capture_each_instances_inputs(sim) {
