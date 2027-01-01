@@ -774,6 +774,15 @@ impl<B: SimBackend> SimulationState<B> {
         }
         if arm {
             self.process_state.nba_observers.extend(&children);
+            if self.model.processes[process].kind == celox_design::ProcessKind::Initializer {
+                // Static initializers run to completion before time zero.
+                // Start their observers with the other generated processes
+                // when the declaration finishes, before ordinary initials.
+                self.process_state.activations[process]
+                    .pending
+                    .extend(children);
+                return Ok(true);
+            }
             // The observer must establish its first baseline before the
             // issuer's next statement can trigger the event (9.4.5).
             // This scheduling boundary does not release join_none children.

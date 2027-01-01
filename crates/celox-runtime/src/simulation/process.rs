@@ -476,7 +476,12 @@ impl<B: SimBackend> SimulationState<B> {
                 Some(ProcessStatus::Done) => {
                     self.end_activation(process);
                     executor.finish_deferred_assertion_process(process);
-                    if let Some(program) = self.model.processes[process].program {
+                    // A declaration may start a program sampler. Completing
+                    // the initializer does not end an initial procedure.
+                    if let Some(program) = self.model.processes[process].program
+                        && self.model.processes[process].kind
+                            != celox_design::ProcessKind::Initializer
+                    {
                         self.finish_program_if_ended(executor, current_time, program)?;
                     }
                 }

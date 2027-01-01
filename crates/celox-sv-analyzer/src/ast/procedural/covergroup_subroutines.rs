@@ -403,9 +403,9 @@ enum Stored {
     /// An integral value, in the record of the instance: reading it is a
     /// coverage operation.
     Slot { slot: u32, width: u32, signed: bool },
-    /// A string or a class handle, in a handle property of the object of
-    /// the instance, where the collector finds it.
-    Handle(ObjectField),
+    /// A field of the instance, also visible to the sampler that waits
+    /// for its event. The collector follows strings and object handles.
+    Field(ObjectField),
 }
 
 /// The predicate bits of a bin declaration among those of its coverpoint,

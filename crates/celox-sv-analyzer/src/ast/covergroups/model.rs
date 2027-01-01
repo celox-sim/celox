@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::procedural::ParamDirection;
+use crate::system_functions::ObjectField;
 use celox_sv_syntax::{CoverageEvent, CovergroupKind, SubroutinePort, TimingControlId};
 
 /// A formal of `new` or of `sample` of a covergroup (IEEE 1800-2023 19.3,
@@ -64,6 +65,9 @@ pub(in crate::ast) struct Covergroup {
     /// [`Self::declaration`], bound in the scope that declares the type, or
     /// in the class of an embedded one.
     pub event: Option<TimingControlId>,
+    /// Constructor inputs read by the clocking event, indexed by formal.
+    /// Each instance keeps their values, including any default arguments.
+    pub event_inputs: Vec<(usize, ObjectField)>,
     /// The definition-only bit option of this specialization (19.7.1).
     pub strobe: bool,
     /// Whether an interface declares the type (19.3, 25.3). Each instance of
@@ -462,6 +466,7 @@ pub(in crate::ast) fn build(
         sample_formals: Vec::new(),
         items: Vec::new(),
         event: None,
+        event_inputs: Vec::new(),
         strobe: strobes(tree, session, declaration, context),
         interface: classes::enclosing_unit(tree.declarations(), declaration.tokens)
             .is_some_and(|unit| unit.kind == celox_sv_syntax::UnitKind::Interface),
@@ -572,10 +577,13 @@ pub(in crate::ast) fn build(
     }
     match event {
         None => {}
-        Some(CoverageEvent::Clocking(id)) => match clocking_rejection(tree, &model, *id) {
-            Some(rejection) => reject(&mut model, rejection),
-            None => model.event = Some(*id),
-        },
+        Some(CoverageEvent::Clocking(id)) => {
+            model.event = Some(*id);
+            match event_inputs(tree, &model, *id, context) {
+                Ok(inputs) => model.event_inputs = inputs,
+                Err(error) => reject(&mut model, error),
+            }
+        }
         Some(CoverageEvent::Block(_)) => reject(
             &mut model,
             unsupported("covergroup block event (IEEE 1800-2023 19.3)"),
@@ -657,6 +665,7 @@ pub(in crate::ast) fn build_extended(
         sample_formals: base.sample_formals.clone(),
         items: Vec::new(),
         event: base.event,
+        event_inputs: base.event_inputs.clone(),
         strobe: base.strobe,
         interface,
         merged: None,
@@ -749,39 +758,68 @@ pub(in crate::ast) fn build_extended(
     Ok(model)
 }
 
-/// Why the instances of covergroup `model` cannot be sampled at its
-/// clocking event `event` (IEEE 1800-2023 19.3): the event
-/// may not name an argument of the covergroup.
-fn clocking_rejection(
+/// A clocking event may refer to arguments of the group (19.3).
+/// Each declaration site binds its own references. For an input the
+/// sampler needs the value passed at construction, even when no
+/// coverpoint reads it.
+fn event_inputs(
     tree: &AnalysisContext<'_>,
     model: &Covergroup,
     event: TimingControlId,
-) -> Option<AnalyzerError> {
+    context: &PackedDimensions,
+) -> Converted<Vec<(usize, ObjectField)>> {
+    if model.new_formals.is_empty() {
+        return Ok(Vec::new());
+    }
     let native = tree.declarations();
-    // "A clocking event may refer to arguments of the covergroup" (19.3).
-    // The names are compared as written: an argument hides a signal of
-    // the scope with its name, which binding the event in the scope would
-    // read instead.
-    let formals = model
-        .new_formals
-        .iter()
-        // Each declaration site binds its own reference arguments.
-        .filter(|formal| !formal.direction.is_reference())
-        .map(|formal| formal.name.as_str())
-        .collect::<Vec<_>>();
     let tokens = native.timing_control(event).tokens;
-    let names_formal = !formals.is_empty()
-        && native.expression_nodes().any(|(_, expression)| {
-            tokens.start <= expression.tokens.start
+    let names = native
+        .expression_nodes()
+        .filter_map(|(_, expression)| {
+            if tokens.start <= expression.tokens.start
                 && expression.tokens.end <= tokens.end
-                && matches!(&expression.kind, celox_sv_syntax::ExprKind::Name(name)
-                    if formals.contains(&instances::normalize_identifier(&name.spelling).as_str()))
-        });
-    names_formal.then(|| {
-        unsupported(
-            "covergroup sampling event that names an argument of the covergroup (IEEE 1800-2023 19.3)",
-        )
-    })
+                && let celox_sv_syntax::ExprKind::Name(name) = &expression.kind
+            {
+                return Some(instances::normalize_identifier(&name.spelling));
+            }
+            None
+        })
+        .collect::<fxhash::FxHashSet<_>>();
+    let mut inputs = Vec::new();
+    let mut offset = if model.owner.is_some() { 8 } else { 0 };
+    for (index, formal) in model.new_formals.iter().enumerate() {
+        if formal.direction.is_reference() || !names.contains(&formal.name) {
+            continue;
+        }
+        let ty = &formal.r#type;
+        let mut element = ty.clone();
+        element.unpacked_ranges_mut().clear();
+        let mut field = classes::field(&tree.functions, &element, &context.const_env, offset)?;
+        if !ty.unpacked_ranges.is_empty() {
+            // A fixed numeric array occupies one field in declaration
+            // order. Its event expression selects elements as usual.
+            field.signed = false;
+            field.real = false;
+            field.width = unpacked_dimension_widths(&ty.unpacked_ranges)
+                .into_iter()
+                .try_fold(field.width, |width, dimension| {
+                    let size =
+                        eval_ast_const_expr(&tree.functions, &dimension.width, &context.const_env)?;
+                    width.checked_mul(u32::try_from(size).ok()?)
+                })
+                .ok_or_else(|| unsupported("covergroup clocking event array input width"))?;
+        }
+        field.key = crate::system_functions::ChangeKey::Property(classes::property_key(
+            &model.name,
+            &formal.name,
+        ));
+        offset = field
+            .offset
+            .checked_add(field.storage().next_multiple_of(8))
+            .ok_or_else(|| unsupported("covergroup clocking event input size"))?;
+        inputs.push((index, field));
+    }
+    Ok(inputs)
 }
 
 /// Whether covergroup `declaration` assigns `type_option.strobe` a value

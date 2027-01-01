@@ -3314,37 +3314,31 @@ fn clocked_covergroups_sample_the_instances_of_their_declarations() {
 }
 
 #[test]
-fn clocking_events_the_analysis_does_not_support_are_rejected_where_used() {
-    // What stays unsupported of clocking events is rejected where the type
-    // is constructed or used, with a text that maps to the tracking issue.
-    for (before, items, construct) in [
-        // 19.3: "A clocking event may refer to arguments of the covergroup."
-        (
-            "",
-            "bit clk; covergroup cg(bit x) @(posedge x); endgroup cg c = new(clk);",
-            "covergroup sampling event that names an argument of the covergroup (IEEE 1800-2023 19.3)",
-        ),
-        (
-            "",
-            "bit clk, clk_en; covergroup cg(bit clk_en) @(posedge clk iff clk_en); endgroup \
-             cg c = new(1);",
-            "covergroup sampling event that names an argument of the covergroup (IEEE 1800-2023 19.3)",
-        ),
-        // An event the analysis does not support in any event control.
-        (
-            "",
-            "bit clk; event e; covergroup cg @(posedge clk or posedge e); endgroup cg c = new;",
-            "covergroup sampling event (edge qualifier on a named event)",
-        ),
+fn clocking_events_bind_the_groups_input_arguments() {
+    for declaration in [
+        "covergroup cg(bit x) @(posedge x); endgroup cg c = new(clk);",
+        "covergroup cg(bit en) @(posedge clk iff en); endgroup cg c = new(1);",
+        "covergroup cg(bit en = 0) @(posedge clk iff en); endgroup cg c; initial c = new;",
     ] {
-        let error = rejected(before, items);
-        assert_eq!(
-            error,
-            AnalyzerError::Unsupported(construct.to_string()),
-            "{before} {items}"
-        );
-        assert_eq!(error.tracking_issue(), COVERGROUPS_ISSUE, "{items}");
+        let source = format!("module Top; bit clk, en; {declaration} endmodule");
+        analyze(&source).unwrap_or_else(|error| panic!("{source}: {error}"));
     }
+}
+
+#[test]
+fn clocking_events_the_analysis_does_not_support_are_rejected_where_used() {
+    // An event the analysis does not support in any event control.
+    let error = rejected(
+        "",
+        "bit clk; event e; covergroup cg @(posedge clk or posedge e); endgroup cg c = new;",
+    );
+    assert_eq!(
+        error,
+        AnalyzerError::Unsupported(
+            "covergroup sampling event (edge qualifier on a named event)".to_owned()
+        ),
+    );
+    assert_eq!(error.tracking_issue(), COVERGROUPS_ISSUE);
     // A declaration of a package or the compilation unit whose initializer
     // constructs a clocked instance, itself or through the constructor of a
     // class that embeds one, or through a function: its sampler would be a
