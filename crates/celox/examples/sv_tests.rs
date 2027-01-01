@@ -1977,6 +1977,42 @@ int query(int n, int *answer) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_port_calls_follow_the_connection_of_each_caller() {
+        let sv = r#"interface Data;
+    import "DPI-C" context function int check_scope(input string path);
+    int private_state;
+    modport Access(import check_scope);
+endinterface
+module Sink(Data view);
+endmodule
+module Relay(Data.Access channel, input bit second);
+    Sink link(channel);
+    initial begin
+        #1;
+        if (!link.view.check_scope(second ? "top.b" : "top.a"))
+            $fatal(1, "wrong relay target");
+    end
+endmodule
+module top;
+    Data a();
+    Data b();
+    Relay first(a, 1'b0);
+    Relay second(b, 1'b1);
+    initial begin
+        #2;
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int check_scope(const char *path) {
+    svScope s = svGetScope();
+    return s && s == svGetScopeFromName(path);
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_interface_calls_use_enclosing_function_types() {
         let sv = r#"interface Reader;
     int n = 41;

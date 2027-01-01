@@ -260,6 +260,8 @@ struct ModuleBinding<'a> {
     imported: scope::ScopeSymbols,
     /// The paths to value parameters of the module's interface instances.
     parameter_paths: HashMap<String, String>,
+    /// Paths to subroutines that run in the instance connected to a port.
+    port_calls: HashMap<Vec<String>, String>,
     /// The declaring instance of each handle with local enumeration types.
     /// Two ports can denote the same instance, even after forwarding (6.22).
     enum_instances: HashMap<String, Arc<str>>,
@@ -344,6 +346,7 @@ pub(super) fn analyze_module(
         instantiations,
         imported,
         parameter_paths: HashMap::default(),
+        port_calls: HashMap::default(),
         enum_instances: HashMap::default(),
         caller_ports: Vec::new(),
         caller_symbols: scope::ScopeSymbols::default(),

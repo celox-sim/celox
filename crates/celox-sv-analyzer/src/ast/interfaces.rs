@@ -4445,6 +4445,9 @@ impl ModuleDecl {
 /// Declaration bindings and port directions, independent of rewritten source.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NativeInterfacePlan {
+    /// A hierarchical caller may reach a port that its module never uses.
+    /// A modport exposes only the names it imports, excluding helpers.
+    pub(super) modport_imports: HashMap<String, HashMap<String, HashSet<String>>>,
     /// The embedding hierarchy cannot represent references across its
     /// language boundary. Keep ordinary input connections in that case.
     pub external_hierarchy: bool,
@@ -4925,6 +4928,15 @@ pub(crate) fn plan_interfaces_from_trees(
                     arrayed: !declared.dimensions.is_empty(),
                 },
             );
+            let modport = declared.selected_modport(&port.name, &bindings);
+            if let (Some(view), Some(imports)) = (modport, &expansion.callable) {
+                result
+                    .modport_imports
+                    .entry(interface.clone())
+                    .or_default()
+                    .entry(view.clone())
+                    .or_insert_with(|| imports.clone());
+            }
             ports.push(NativePortPlan {
                 array_rank: declared.dimensions.len(),
                 functions: expansion.functions.clone(),
@@ -4935,7 +4947,7 @@ pub(crate) fn plan_interfaces_from_trees(
                     .collect(),
                 name: port.name.clone(),
                 interface: interface.clone(),
-                modport: declared.selected_modport(&port.name, &bindings).cloned(),
+                modport: modport.cloned(),
                 members: expansion
                     .members
                     .iter()
@@ -5096,12 +5108,16 @@ pub(crate) fn plan_interfaces_from_trees(
                     if let Some(binding) = port.binding(&formal, &handle.interface, &actual) {
                         child_bindings.push(binding);
                     }
-                    connected.push((formal, actual, handle));
+                    connected.push((formal, actual, handle, port));
                 }
                 // Compute every expansion with the same complete set of
                 // bindings, including those of later sibling ports.
                 child_bindings.sort();
-                for (formal, actual, handle) in connected {
+                // Check the child's own accesses before restricting an
+                // unqualified connection to the forwarding port's view.
+                // Keep the diagnostic at the boundary that denies access.
+                let mut forwarded = Vec::new();
+                for (formal, actual, handle, port) in connected {
                     let child_expansion = design.expansion(
                         expansions,
                         &child_name,
@@ -5110,7 +5126,20 @@ pub(crate) fn plan_interfaces_from_trees(
                         &child_bindings,
                     )?;
                     if let Some(parent) = &handle.port {
+                        let inherited = module
+                            .port(&actual.handle)
+                            .and_then(|port| port.interface.as_ref())
+                            .and_then(|port| port.selected_modport(&actual.handle, &bindings));
                         for (member, direction) in &child_expansion.members {
+                            // A plain port has every member, even private storage
+                            // of DPI wrappers the child never uses. Only direct
+                            // reads and drives require access through the view.
+                            if inherited.is_some()
+                                && *direction == Direction::Input
+                                && !child_expansion.direct.contains_key(member)
+                            {
+                                continue;
+                            }
                             match parent.connection_direction(&child_expansion, member) {
                                 None => {
                                     return Err(unsupported(format!(
@@ -5127,7 +5156,34 @@ pub(crate) fn plan_interfaces_from_trees(
                                 _ => {}
                             }
                         }
+                        // A port already denotes its selected view. Reject a
+                        // second selection or a different declared modport
+                        // after reporting any specific direction error.
+                        if let Some(view) = inherited {
+                            if actual.modport.is_some()
+                                || port.modport.as_ref().is_some_and(|name| name != view)
+                            {
+                                return Err(unsupported(format!(
+                                    "modport mismatch at `{child_name}.{formal}`"
+                                )));
+                            }
+                            if port.modport.is_some() {
+                                continue;
+                            }
+                            forwarded.push(PortBinding {
+                                formal,
+                                interface: handle.interface.clone(),
+                                modport: Some(view.clone()),
+                            });
+                        }
                     }
+                }
+                // Preserve the selected modport on the specialized child,
+                // replacing the type-only binding of a generic port (25.5).
+                if !forwarded.is_empty() {
+                    child_bindings.retain(|b| !forwarded.iter().any(|f| f.formal == b.formal));
+                    child_bindings.extend(forwarded);
+                    child_bindings.sort();
                 }
                 let child_alias = clone_module_name(&child_name, &child_bindings);
                 children.insert((*id, index), child_alias);

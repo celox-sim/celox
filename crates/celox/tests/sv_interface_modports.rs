@@ -147,3 +147,40 @@ fn rejects_a_modport_other_than_that_of_the_port() {
             .to_string();
     assert!(error.contains("modport mismatch"), "{error}");
 }
+
+/// Forwarding a selected modport does not grant access to other imports.
+#[test]
+fn a_forwarded_modport_cannot_be_replaced_by_a_child() {
+    for (formal, actual) in [("Bus.Reader", "bus"), ("Bus", "bus.Reader")] {
+        let source = format!(
+            r#"
+        interface Bus;
+            function automatic int read();
+                return 1;
+            endfunction
+            function automatic int peek();
+                return 2;
+            endfunction
+            modport Reader(import read);
+            modport Probe(import peek);
+        endinterface
+        module Sink({formal} channel);
+            initial $display("%d", channel.read());
+        endmodule
+        module Relay(Bus.Probe bus);
+            Sink link({actual});
+        endmodule
+        module Top;
+            Bus instance_bus();
+            Relay relay(instance_bus);
+        endmodule
+        "#
+        );
+        let error =
+            Simulation::from_sv_sources(vec![(source.as_str(), Path::new("modports.sv"))], "Top")
+                .build()
+                .expect_err("the forwarded view cannot change")
+                .to_string();
+        assert!(error.contains("modport mismatch"), "{error}");
+    }
+}

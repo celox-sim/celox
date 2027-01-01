@@ -349,7 +349,7 @@ impl Instances {
 /// The parent and child can number the same connection differently.
 /// Pair interface array elements by position, including a connection
 /// with no signal members to follow (23.3.3.5, 25.9).
-fn connected_handle<'a>(
+pub(super) fn connected_handle<'a>(
     child: &ElaboratedModule,
     instance: &'a LoweredSvInstance,
     handle: &str,
