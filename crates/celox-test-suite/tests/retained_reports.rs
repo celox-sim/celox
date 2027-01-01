@@ -1559,6 +1559,8 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             | "unpacked_structs::conditional_integral_struct_elements"
                             | "unpacked_structs::conditional_record_array_comparisons"
                             | "unpacked_structs::defaults_of_records_in_fixed_array_members"
+                            | "unpacked_structs::cast_to_dynamic_record_array"
+                            | "unpacked_structs::cast_unpacked_record_arguments"
                             | "unpacked_structs::concatenate_record_array_arguments"
                             | "unpacked_structs::copy_fixed_record_member_into_class_array"
                             | "unpacked_structs::conditional_record_member_defaults"
@@ -1577,6 +1579,26 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             | "unpacked_structs::real_members_copy_and_patterns"
                             | "wide_container_elements::bits_of_popped_record_and_vector",
                         ) => ("compile_error", "compile", "Unpacked structs not supported"),
+                        ("verilator", "unpacked_structs::cast_to_dynamic_record_array") => (
+                            "compile_error",
+                            "compile",
+                            "Unsupported: static cast to 'struct",
+                        ),
+                        ("xezim", "unpacked_structs::cast_to_dynamic_record_array") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq from_fixed: expected 0xe7, got 0xffffffff",
+                        ),
+                        ("verilator", "unpacked_structs::cast_unpacked_record_arguments") => (
+                            "compile_error",
+                            "compile",
+                            "Unimplemented: Casting non-simple data type",
+                        ),
+                        ("xezim", "unpacked_structs::cast_unpacked_record_arguments") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq from_call: expected 0x19f, got 0x0",
+                        ),
                         ("verilator", "unpacked_structs::concatenate_record_array_arguments") => (
                             "compile_error",
                             "compile",

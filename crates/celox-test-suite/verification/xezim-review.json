@@ -2026,6 +2026,14 @@
     "sv_record_array_member_concatenation": {
       "title": "An unpacked concatenation loses the records contributed by a fixed array member or its slice",
       "standard": "IEEE 1800-2023 7.4.5, 10.10, 13.5.1"
+    },
+    "sv_cast_unpacked_structure_argument": {
+      "title": "An assignment-compatible cast of an unpacked structure drops its fields and may repeat an index expression",
+      "standard": "IEEE 1800-2023 6.24.1, 7.2, 10.9, 13.5.1"
+    },
+    "sv_dynamic_record_array_arguments": {
+      "title": "A dynamic unpacked structure array passed to a subroutine loses its size and elements",
+      "standard": "IEEE 1800-2023 6.24.1, 7.6, 7.7, 10.9, 10.10, 13.5.1"
     }
   },
   "cases": [
@@ -9219,6 +9227,22 @@
       "classification": "xezim_bug",
       "bug": "sv_record_array_member_concatenation",
       "note": "xezim 0.11.7 returns 29 for the one-element member slice followed by a scalar and 0 for the complete member. Both selectors execute once. Constant selectors give the same values. Moving the same records into a stand-alone array produces the expected 329 and 322. A single record selected from the member followed by a stand-alone array yields 729 in both versions of the case."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::cast_unpacked_record_arguments",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_cast_unpacked_structure_argument",
+      "note": "xezim 0.11.7 reads the original record as 415 but returns 0 for both casts and calls slot four times. A constant index and spelling the type without its alias still give 0. A typed pattern without the cast returns 325. Assigning the cast to a temporary still returns 0, with one call to slot. A packed integral control returns 415 and 325 with one call."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::cast_to_dynamic_record_array",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_dynamic_record_array_arguments",
+      "note": "xezim 0.11.7 takes the size error path for all three calls. The dynamic formal reports zero elements and reads zero fields even with the casts removed. A separate control constructs a dynamic array of size 2 with n fields 2 and 3, then passes that variable directly. The same formal again reports size 0. The mismatch persists with integral fields in place of real."
     }
   ]
 }

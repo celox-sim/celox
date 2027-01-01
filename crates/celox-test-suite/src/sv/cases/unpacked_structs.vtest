@@ -3501,3 +3501,62 @@ endmodule
   (assert_eq split 329)
   (assert_eq whole 322)
   (assert_eq calls 2))
+
+(case cast_unpacked_record_arguments
+  (source "cast_unpacked_record_arguments.sv" #"
+    module Top(output int from_call, from_pattern, calls);
+        typedef struct { int n; real scale; } item_t;
+        typedef item_t alias_t;
+        item_t items[2];
+        function automatic int slot();
+            ++calls;
+            return 1;
+        endfunction
+        function automatic int inspect(input item_t v);
+            return 100 * v.n + $rtoi(v.scale * 10.0);
+        endfunction
+        initial begin
+            calls = 0;
+            items[1].n = 4;
+            items[1].scale = 1.5;
+            from_call = inspect(alias_t'(items[slot()]));
+            from_pattern = inspect(item_t'('{3, 2.5}));
+        end
+    endmodule
+  "#)
+  (top Top)
+  (run_until 1)
+  (assert_eq from_call 415)
+  (assert_eq from_pattern 325)
+  (assert_eq calls 1))
+
+(case cast_to_dynamic_record_array
+  (source "cast_to_dynamic_record_array.sv" #"
+    module Top(output int from_fixed, from_parts, from_pattern, calls);
+        typedef struct { int n; real scale; } item_t;
+        typedef item_t list_t[];
+        item_t a[5:4];
+        function automatic int pick();
+            ++calls;
+            return 5;
+        endfunction
+        function automatic int inspect(input list_t data);
+            if (data.size() != 2) return -1;
+            return 100*data[0].n + 10*data[1].n + $rtoi(data[0].scale);
+        endfunction
+        initial begin
+            calls = 0;
+            a[5] = '{2, 1.5};
+            a[4] = '{3, 2.5};
+            from_fixed = inspect(list_t'(a));
+            from_parts = inspect(list_t'({a[4], a[pick()]}));
+            from_pattern = inspect(list_t'('{a[5], a[4]}));
+        end
+    endmodule
+  "#)
+  (top Top)
+  (run_until 1)
+  (assert_eq from_fixed 231)
+  (assert_eq from_parts 322)
+  (assert_eq from_pattern 231)
+  (assert_eq calls 1))

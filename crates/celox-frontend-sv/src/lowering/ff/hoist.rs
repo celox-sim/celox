@@ -422,6 +422,42 @@ impl Ff<'_, '_> {
         if !self.m.calls(expr) {
             return Ok(expr.clone());
         }
+        // A single array argument can nest many record and container
+        // operations. Keep the stack frame for the other expression
+        // forms out of the recursive path through their operands.
+        match expr {
+            Expr::Call {
+                callee: sv::ir::Callee::Object(op),
+                args,
+                ..
+            } => match &**op {
+                sv::ir::ObjectOp::ArrayDimension => self.array_dimension(args),
+                sv::ir::ObjectOp::Container { op, layout } => {
+                    self.container_call(*op, layout.clone(), args)
+                }
+                sv::ir::ObjectOp::RecordArrayBits(size) => {
+                    let [Some(array)] = args.as_slice() else {
+                        return Err(unsupported("record array bit-stream size operand"));
+                    };
+                    self.record_array_bits(size, array)
+                }
+                sv::ir::ObjectOp::ProjectedReduction {
+                    source, op, width, ..
+                } => self.projected_reduction(source.clone(), *op, *width, args),
+                sv::ir::ObjectOp::Locator(locator) => self.locator(locator.clone(), args),
+                sv::ir::ObjectOp::Pattern(pattern) => self.aggregate_pattern(pattern.clone(), args),
+                sv::ir::ObjectOp::Concat(concat) => self.container_concat(concat, args),
+                sv::ir::ObjectOp::Stream(op) => self.stream_call(op, args),
+                sv::ir::ObjectOp::ScopeRandomize(program) => self.scope_randomize(program, args),
+                sv::ir::ObjectOp::Coverage(op) => self.coverage_call(op, args),
+                _ => self.object_call(op, args),
+            },
+            _ => self.hoist_non_object(expr),
+        }
+    }
+
+    fn hoist_non_object(&mut self, expr: &sv::ir::Expr) -> Result<sv::ir::Expr, sv::AnalyzerError> {
+        use sv::ir::Expr;
         Ok(match expr {
             Expr::Call {
                 callee:
@@ -572,32 +608,6 @@ impl Ff<'_, '_> {
                 args,
                 ..
             } => self.string_call(op.clone(), args)?,
-            Expr::Call {
-                callee: sv::ir::Callee::Object(op),
-                args,
-                ..
-            } => match &**op {
-                sv::ir::ObjectOp::ArrayDimension => self.array_dimension(args)?,
-                sv::ir::ObjectOp::Container { op, layout } => {
-                    self.container_call(*op, layout.clone(), args)?
-                }
-                sv::ir::ObjectOp::RecordArrayBits(size) => {
-                    let [Some(array)] = args.as_slice() else {
-                        return Err(unsupported("record array bit-stream size operand"));
-                    };
-                    self.record_array_bits(size, array)?
-                }
-                sv::ir::ObjectOp::ProjectedReduction { source, op, width, .. } => self.projected_reduction(source.clone(), *op, *width, args)?,
-                sv::ir::ObjectOp::Locator(locator) => self.locator(locator.clone(), args)?,
-                sv::ir::ObjectOp::Pattern(pattern) => {
-                    self.aggregate_pattern(pattern.clone(), args)?
-                }
-                sv::ir::ObjectOp::Concat(concat) => self.container_concat(concat, args)?,
-                sv::ir::ObjectOp::Stream(op) => self.stream_call(op, args)?,
-                sv::ir::ObjectOp::ScopeRandomize(program) => self.scope_randomize(program, args)?,
-                sv::ir::ObjectOp::Coverage(op) => self.coverage_call(op, args)?,
-                _ => self.object_call(op, args)?,
-            },
             Expr::Call {
                 callee: sv::ir::Callee::System(sv::ir::SystemFunction::System),
                 args,

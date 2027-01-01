@@ -24,6 +24,28 @@
     },
     {
       "category": "Types",
+      "detail": "unpacked_structs::cast_to_dynamic_record_array at 3559:3: assert_eq from_fixed: expected 0xe7, got 0xffffffff",
+      "expectation": "Simulation",
+      "name": "unpacked_structs::cast_to_dynamic_record_array",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "unpacked_structs::cast_unpacked_record_arguments at 3529:3: assert_eq from_call: expected 0x19f, got 0x0",
+      "expectation": "Simulation",
+      "name": "unpacked_structs::cast_unpacked_record_arguments",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "unpacked_structs::class_array_record_member_inout at 2893:3: assert_eq good: expected 0x7, got 0x3",
       "expectation": "Simulation",
       "name": "unpacked_structs::class_array_record_member_inout",

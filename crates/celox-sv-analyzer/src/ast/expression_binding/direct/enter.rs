@@ -609,11 +609,13 @@ fn enter_kind(
         ExprKind::Cast { target, expression } => {
             let shape = cast_shape(*target, native, tree, session, dimensions)?;
             if shape.as_ref().is_some_and(|shape| {
-                virtual_interfaces::holds_virtual_interface(shape, tree, session, dimensions)
+                (shape.unpacked.is_empty() && shape.structure_declaration().is_some())
+                    || virtual_interfaces::holds_virtual_interface(shape, tree, session, dimensions)
                     || (shape.chandle && !shape.unpacked.is_empty())
-                    || shape
-                        .container()
-                        .is_some_and(|container| container.element.is_chandle())
+                    || shape.container().is_some_and(|container| {
+                        container.element.is_chandle()
+                            || container.is_record_sequence(&session.types)
+                    })
             }) {
                 // A cast to an assignment-compatible type gives its
                 // operand the target as an assignment context (6.24.1).

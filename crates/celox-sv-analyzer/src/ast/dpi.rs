@@ -938,6 +938,17 @@ pub(super) fn import(
             .with_dimensions(dimensions, previous.open_packed);
         if let Some(ty) = previous.element.as_deref() {
             argument.packed_bounds = packed_bounds(ty, tree, context)?;
+            if !argument.is_output()
+                && matches!(argument.dimensions(), [None])
+                && let Some(record) = ty.unpacked_struct()
+            {
+                argument.sequence_record = unpacked_structs::container_record(
+                    &tree.functions,
+                    record,
+                    &context.const_env,
+                )?
+                .map(Arc::new);
+            }
         }
         argument.element = previous.element.clone();
         argument.structure = previous.structure.clone();
