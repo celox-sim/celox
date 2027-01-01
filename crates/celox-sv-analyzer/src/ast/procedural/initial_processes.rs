@@ -314,7 +314,9 @@ pub(in crate::ast) fn initial_processes_of_classes(
             // The `ref` actuals of the sites, as their initializers read them
             // (19.3).
             for site in &mut sites[first_site..] {
-                parts.references.extend(site.bind(&body));
+                parts
+                    .references
+                    .extend(site.bind(&mut body, root, session, &active, &mut views)?);
             }
             if !body.is_empty() {
                 initializers.push(InitialProcess {

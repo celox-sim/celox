@@ -3680,6 +3680,22 @@ fn embedded_clocking_events_can_read_members_through_a_property() {
     }
 }
 
+#[test]
+fn defaulted_references_in_covergroups_require_compatible_variables() {
+    for default in ["1", "x + 1", "n", "b"] {
+        let source = format!(
+            "module Top; int x; wire int n; bit b;
+             covergroup cg(ref int v = {default}); coverpoint v; endgroup
+             cg c = new; endmodule"
+        );
+        let error = analyze(&source).unwrap_err();
+        assert!(
+            matches!(error, AnalyzerError::InvalidCovergroup { .. }),
+            "{default}: {error}"
+        );
+    }
+}
+
 /// The calls of `N::$sample` in `stmts`, each with its actuals.
 fn sample_calls(stmts: &[crate::ir::Stmt]) -> Vec<Vec<Option<crate::ir::Expr>>> {
     let mut found = Vec::new();
@@ -3965,12 +3981,6 @@ fn reference_formals_outside_declarations_are_rejected() {
             "for (genvar i = 0; i < 1; i++) begin : g cg c = new(x); end initial g[0].c.sample();"
                 .to_owned(),
             elsewhere.to_owned(),
-        ),
-        (
-            "",
-            "covergroup cd(ref int v = x); coverpoint v; endgroup cd c = new;".to_owned(),
-            "covergroup ref argument `v` that takes its default (IEEE 1800-2023 13.5.3, 19.3)"
-                .to_owned(),
         ),
         (
             "",
