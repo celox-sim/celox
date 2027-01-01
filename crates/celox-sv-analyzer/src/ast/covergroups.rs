@@ -20,7 +20,7 @@
 //! [`Covergroup::rejection`]).
 
 use super::*;
-use celox_sv_syntax::{BodyItemKind, CovergroupId, Declarations, TokenRange};
+use celox_sv_syntax::{BodyItemKind, CovergroupId, Declarations};
 
 mod compile;
 mod methods;
@@ -139,9 +139,6 @@ pub(super) enum Place {
     Scope,
     /// In a class: an embedded covergroup (19.4).
     Class,
-    /// In a generate loop, where each iteration would declare a type of its
-    /// own (27.4).
-    LoopGenerate,
     /// In a checker, which is not elaborated.
     Checker,
 }
@@ -164,30 +161,26 @@ impl CovergroupIndex {
             .iter()
             .flat_map(|class| class.covergroups.iter().map(|id| (*id, Place::Class)))
             .collect();
-        let mut loops = Vec::new();
-        let mut checkers = Vec::new();
-        for item in &native.body_items {
-            match &item.kind {
-                BodyItemKind::Loop { .. } => loops.push(item.tokens),
+        let checkers: Vec<_> = native
+            .body_items
+            .iter()
+            .filter_map(|item| match &item.kind {
                 BodyItemKind::Unconverted { category, .. } if category == "checker" => {
-                    checkers.push(item.tokens);
+                    Some(item.tokens)
                 }
-                _ => {}
-            }
-        }
-        let within = |ranges: &[TokenRange], tokens: TokenRange| {
-            ranges
-                .iter()
-                .any(|range| range.start <= tokens.start && tokens.end <= range.end)
-        };
+                _ => None,
+            })
+            .collect();
         for item in &native.body_items {
             if let BodyItemKind::Covergroup(id) = item.kind {
                 places.entry(id).or_insert_with(|| {
-                    if within(&checkers, item.tokens) {
+                    if checkers.iter().any(|range| {
+                        range.start <= item.tokens.start && item.tokens.end <= range.end
+                    }) {
                         Place::Checker
-                    } else if within(&loops, item.tokens) {
-                        Place::LoopGenerate
                     } else {
+                        // scope_names includes the elaborated block index, so each
+                        // iteration of a generate loop has its own type (27.4).
                         Place::Scope
                     }
                 });
@@ -392,9 +385,6 @@ pub(super) fn unmodelled(tree: &AnalysisContext<'_>, name: &str) -> Option<Analy
             return None;
         }
         match place(tree, id) {
-            Place::LoopGenerate => Some(unsupported(format!(
-                "covergroup `{name}` declared in a loop generate block (IEEE 1800-2023 19.3, 27.4)"
-            ))),
             Place::Checker => Some(unsupported(
                 "covergroup declared in a checker (IEEE 1800-2023 19.3)",
             )),

@@ -173,6 +173,25 @@ fn covergroups_nothing_constructs_have_no_subroutines() {
 }
 
 #[test]
+fn generate_iterations_declare_separate_covergroup_types() {
+    // A previous walk of this loop may precede parameter binding. Both
+    // the initializer and the method call need the final handle type.
+    let ir = analyze(
+        "module Top; for (genvar i = 0; i < 2; i++) begin : g \
+         covergroup cg; endgroup cg c = new; initial c.sample(); end endmodule",
+    )
+    .unwrap();
+    let names = constructors(module(&ir, "Top"));
+    assert_eq!(names.len(), 2);
+    assert_ne!(names[0], names[1]);
+    analyze(
+        "module Top; for (genvar i = 0; i < 2; i++) begin : g \
+         covergroup cg; endgroup end endmodule",
+    )
+    .unwrap();
+}
+
+#[test]
 fn covergroup_handles_are_assigned_and_compared_as_class_handles() {
     // 19.3: a variable of a covergroup type holds a handle or `null`. A
     // handle of another covergroup type, or of a class, is no value of it.
@@ -187,6 +206,11 @@ fn covergroup_handles_are_assigned_and_compared_as_class_handles() {
             "covergroup cg; endgroup covergroup other; endgroup \
              cg a; other b; initial begin b = new; a = b; end",
             "another covergroup type",
+        ),
+        (
+            "for (genvar i = 0; i < 2; i++) begin : g covergroup cg; endgroup cg c = new; end \
+             initial g[0].c = g[1].c;",
+            "a covergroup of a different generate iteration",
         ),
         (
             "class C; endclass covergroup cg; endgroup cg a; C c; initial begin c = new; a = c; end",
@@ -483,22 +507,6 @@ fn unsupported_covergroup_constructs_are_rejected_where_used() {
     );
     assert_eq!(error.tracking_issue(), COVERGROUPS_ISSUE);
     analyze("module Top; checker ck; covergroup cg; endgroup endchecker endmodule").unwrap();
-    // A covergroup of a loop generate block would be a type of each
-    // iteration: it is not modelled, and a use of its name says so.
-    let error = rejected(
-        "",
-        "for (genvar i = 0; i < 2; i++) begin : g covergroup cg; endgroup cg c; end",
-    );
-    assert_eq!(
-        error,
-        AnalyzerError::Unsupported(
-            "covergroup `cg` declared in a loop generate block (IEEE 1800-2023 19.3, 27.4)".into()
-        )
-    );
-    assert_eq!(error.tracking_issue(), COVERGROUPS_ISSUE);
-    // Unused, the declaration analyzes.
-    analyze("module Top; for (genvar i = 0; i < 2; i++) begin : g covergroup cg; endgroup end endmodule")
-        .unwrap();
 }
 
 #[test]
