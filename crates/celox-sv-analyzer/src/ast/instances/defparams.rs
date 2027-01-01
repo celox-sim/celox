@@ -70,6 +70,22 @@ impl DefparamTarget {
         })
     }
 
+    /// Layout discovery follows only paths to one DPI declaration. A path
+    /// into an omitted subtree is validated by ordinary elaboration.
+    pub(in crate::ast) fn descend_in_scope(
+        &self,
+        instances: &[Instance],
+    ) -> Converted<Option<(usize, Self)>> {
+        Self::find(
+            "",
+            &self.path,
+            self.position,
+            instances
+                .iter()
+                .map(|i| (i.name(), i.array_range(), i.defparams.as_deref())),
+        )
+    }
+
     pub(super) fn find<'a>(
         scope: &str,
         path: &[Component],
