@@ -32,9 +32,9 @@ pub(super) use compile::{
     option_member, point_name, select_tree, variable_names,
 };
 pub(super) use methods::{
-    OptionAssignment, SampleCall, check_place, construct, construct_at_site, option_assignment,
-    overall, result_shape, result_type, sample_statement, sampled_elsewhere, value,
-    writable_option,
+    OptionAssignment, SampleCall, check_place, construct, construct_at_site, default_reference,
+    option_assignment, overall, result_shape, result_type, sample_statement, sampled_elsewhere,
+    value, writable_option,
 };
 pub(crate) use model::is_constructor;
 pub(super) use model::{

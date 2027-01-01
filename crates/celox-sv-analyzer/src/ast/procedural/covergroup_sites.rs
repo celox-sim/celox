@@ -91,32 +91,82 @@ pub(in crate::ast) struct ReferenceSite {
     display: String,
 }
 
+fn declaring_item<'a>(
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    active: &'a [generate::Item],
+    model: &Covergroup,
+) -> Converted<&'a generate::Item> {
+    let Some(declaring) = active.iter().find(|item| {
+        matches!(tree.declarations().body_item(item.id).kind,
+            celox_sv_syntax::BodyItemKind::Covergroup(id) if id == model.declaration
+                && covergroups::scope_names(tree, session, id, Some(item.scope_name())).class
+                    == model.name)
+    }) else {
+        return Err(unsupported(
+            "covergroup sampling event of an instance declared outside the scope of its covergroup (IEEE 1800-2023 19.3)",
+        ));
+    };
+    Ok(declaring)
+}
+
 impl Site {
     /// The actuals of the `ref` formals and the declared variable, from
     /// `body`, the statements of the initializers of the item of the site
     /// as they are bound and qualified: the initializer of the site starts
     /// at [`Self::at`]. `None` for a type without `ref` formals.
-    pub(super) fn bind(&mut self, body: &[Stmt]) -> Option<ReferenceSite> {
+    pub(super) fn bind<'a>(
+        &mut self,
+        body: &mut [Stmt],
+        tree: &AnalysisContext<'_>,
+        session: &mut Session,
+        active: &'a [generate::Item],
+        views: &mut generate::ScopeViews<'a>,
+    ) -> Converted<Option<ReferenceSite>> {
         if !self.model.has_references() {
-            return None;
+            return Ok(None);
         }
         let Some(Stmt::Assign {
-            rhs: Expr::Call { args, .. },
+            rhs: Expr::Call {
+                args, arg_order, ..
+            },
             ..
-        }) = body.get(self.at)
+        }) = body.get_mut(self.at)
         else {
             unreachable!("a site constructs its instance first");
         };
-        self.references = self
-            .model
-            .references()
-            .map(|(index, _)| args[index].clone().expect("a site passes every ref actual"))
-            .collect();
+        for (index, _) in self.model.references() {
+            // Explicit arguments are already qualified in the caller.
+            // Resolve a missing reference where the type was declared
+            // (13.5.3), before recording what every sample reads (19.3).
+            if args[index].is_none() {
+                let item = declaring_item(tree, session, active, &self.model)?;
+                let scoped = &item.scoped(tree);
+                let scoped = &item.enter(scoped);
+                let (dimensions, literals) = views.get(item);
+                let mut actual = covergroups::default_reference(
+                    scoped,
+                    session,
+                    dimensions,
+                    &self.model,
+                    index,
+                )?;
+                item.expr(&mut actual);
+                args[index] = Some(substitute_expr_constants_with_parameter_literals(
+                    scoped, session, actual, &item.env, literals,
+                ));
+                if !arg_order.contains(&index) {
+                    arg_order.push(index);
+                }
+            }
+            self.references
+                .push(args[index].clone().expect("bound reference"));
+        }
         let Some(Stmt::Assign { lhs, .. }) = body.get(self.at + usize::from(self.handle.is_some()))
         else {
             unreachable!("a site assigns its variable");
         };
-        Some(ReferenceSite {
+        Ok(Some(ReferenceSite {
             variable: lhs.name().to_owned(),
             sample: self.model.sample_subroutine(),
             construct: self.model.new_subroutine(),
@@ -128,7 +178,7 @@ impl Site {
                 .map(|(_, formal)| formal.name.clone())
                 .collect(),
             display: self.model.display.clone(),
-        })
+        }))
     }
 
     /// Whether the type samples the instance at a clocking event.
@@ -512,16 +562,7 @@ fn sampler_of<'a>(
     sample: impl FnOnce(&mut BodyBuilder<'_, '_, '_>) -> Vec<Stmt>,
 ) -> Converted<Sampler> {
     let event = model.event.expect("a sampler samples at an event");
-    let Some(declaring) = active.iter().find(|item| {
-        matches!(tree.declarations().body_item(item.id).kind,
-            celox_sv_syntax::BodyItemKind::Covergroup(id) if id == model.declaration
-                && covergroups::scope_names(tree, session, id, Some(item.scope_name())).class
-                    == model.name)
-    }) else {
-        return Err(unsupported(
-            "covergroup sampling event of an instance declared outside the scope of its covergroup (IEEE 1800-2023 19.3)",
-        ));
-    };
+    let declaring = declaring_item(tree, session, active, model)?;
     let scoped = &declaring.scoped(tree);
     let scoped = &declaring.enter(scoped);
     let (dimensions, literals) = views.get(declaring);
