@@ -55,7 +55,8 @@ MODULES = {
         "neutral_id", "unshift_id", "keep_and", "known_self", "self_cmp", "controls_iff", "zero_product",
         "commutative_table", "order_independent", "gvn_binary", "gvn_mux", "skip_mask_analysis", "wide_load",
         "two_state_load", "two_state_call", "two_state_division", "plane_seed", "divisor_seed", "plane_need",
-        "initial_unknown", "equal_edge", "wildcard_right", "case_present", "armKeep_eq", "x86Candidate_eq",
+        "initial_unknown", "equal_edge", "wildcard_right", "case_present", "bypass_entry", "bypass_incoming",
+        "bypass_take", "bypass_outside", "bypass_cycle", "bypass_type", "armKeep_eq", "x86Candidate_eq",
         "x86Keep_eq", "phi_policy", "mark_policy", "sirKeep_eq", "seedParams_eq", "dropBlock_eq",
         "publication_guard", "covers_nil", "covers_step", "commit_part", "exclusive_step", "piece_read",
         "piece_eq", "piece_contains", "piece_left", "piece_right", "piece_whole", "piece_order",
@@ -263,6 +264,31 @@ MODULES = {
         "masked", "clear", "needed", "duplicate", "dynamic", "arms", "reaches_consumer", "edges",
         "mask_only", "active", "reversed",
     ],
+    "SirSpeculation": [
+        "postpone", "assign", "filter_written", "compute_defined", "run", "speculate", "fit", "delivers",
+        "deliver", "arguments", "publish_sound", "stored_input", "sound", "transfer", "transfer_self",
+        "widths_equal",
+    ],
+    "SirSelection": [
+        "params_block", "finish_eq", "runs_change", "append", "run", "trans", "aligned", "packed",
+        "terminal", "ordinary", "sound", "owned_perm", "owner", "distinct_sites", "prior_iff", "target",
+        "prior_at_join", "uses", "order", "travel", "recompute", "defined", "nonzero", "same_values",
+    ],
+    "SirIfConversion": [
+        "fits", "edit", "arm_scope", "explicit", "enter", "at_head", "sound", "all_inputs", "single_entry",
+        "live", "expand", "dominance", "old", "prior_at", "distinct", "valid", "region", "via", "route",
+    ],
+    "SirJumps": [
+        "append", "inputs", "selected", "published", "found", "actual", "mapped", "mapped_values",
+        "mapped_widths", "view", "path", "unit", "finish_eq", "expand", "preserved", "ready", "declarations",
+        "valid", "local_read", "local_term", "transfer_world", "follows", "through",
+    ],
+    "SirBypass": [
+        "last", "batch", "sound", "incoming_mem", "filter_spec", "privacy", "only_jump", "branch_type",
+        "one", "scan", "selected", "empty_iff", "plan", "kept", "forward", "reachable_old", "survivors",
+        "typed", "explicit", "smaller", "loop_spec", "preserves", "sound", "all_inputs", "valid",
+        "choose_one", "cross_type", "copied",
+    ],
     "SvLowerNBA": [
         "source_to_pipeline", "source_to_optimizer", "normalize_sound", "view_memory", "source_to_optimized",
         "shared_z_observable", "capture_sound", "publish_sound", "slot_sound", "valid_program",
@@ -281,6 +307,8 @@ SCCP = "celox-sir-opt/src/optimizer/passes/control_flow/pass_control_flow_simpli
 CASE_PRED = "pass_control_flow_simplify::exact_equality_predicate"
 GVN = "celox-sir-opt/src/optimizer/passes/dataflow/pass_gvn.rs"
 MASK_ANALYSIS = "celox-sir-opt/src/optimizer/passes/analysis/sir_analysis.rs"
+BYPASS = "celox-sir-opt/src/optimizer/passes/control_flow/pass_branchify_mux/cleanup.rs"
+INLINE = "inline_param_only_jump_blocks"
 MUTATIONS = [
     (
         "seedParams_eq",
@@ -290,6 +318,31 @@ MUTATIONS = [
         "remove_dead_definitions",
         "<celox_sir::BlockId as PartialEq>::eq",
         "<celox_sir::BlockId as PartialEq>::ne",
+    ),
+    (
+        "bypass_entry", BYPASS, "block_id != eu.entry_block_id", "block_id == eu.entry_block_id",
+        INLINE + "::{closure#0}", r"PartialEq>::ne", "PartialEq>::eq",
+    ),
+    (
+        "bypass_incoming", BYPASS, "pred_counts.get(block_id) == Some", "pred_counts.get(block_id) != Some",
+        INLINE + "::{closure#2}::{closure#0}", r"PartialEq>::eq", "PartialEq>::ne",
+    ),
+    (
+        "bypass_take", BYPASS, "selected.insert(*block_id);\n                    true",
+        "selected.insert(*block_id);\n                    false",
+        INLINE + "::{closure#3}", r"_0 = const true;", "_0 = const false;",
+    ),
+    (
+        "bypass_outside", BYPASS, "*use_block != block_id", "*use_block == block_id",
+        "param_only_replacement" + "::{closure#0}" * 3, r"PartialEq>::ne", "PartialEq>::eq",
+    ),
+    (
+        "bypass_cycle", BYPASS, "if *target == block_id => None", "if *target != block_id => None",
+        "param_only_replacement", r"PartialEq>::eq", "PartialEq>::ne",
+    ),
+    (
+        "bypass_type", BYPASS, "get(&args[index]) == eu.register_map", "get(&args[index]) != eu.register_map",
+        "branch_type_preserved::{closure#1}", r"PartialEq>::eq", "PartialEq>::ne",
     ),
     (
         "wide_load", MASK_ANALYSIS, "65..) | SIRInstruction::Call", "66..) | SIRInstruction::Call",
