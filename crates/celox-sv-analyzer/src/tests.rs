@@ -6303,6 +6303,39 @@ fn interface_signatures_skip_unrequested_unsupported_syntax() {
 }
 
 #[test]
+fn interface_port_specialization_only_distinguishes_local_enums() {
+    // An imported enumeration is the same type at both actuals. A declaration
+    // in the interface creates a distinct type in each instance (6.22, 26.3).
+    for (declarations, shared) in [
+        ("typedef State Alias;", true),
+        ("typedef enum { A, B } Local;", false),
+        ("enum logic { X = 1'bx } state;", false),
+    ] {
+        let source = format!(
+            "package P; typedef enum {{ Idle, Busy }} State; endpackage
+             interface I;
+                import P::*;
+                {declarations}
+             endinterface
+             module Consumer(I bus); endmodule
+             module Top;
+                I a(), b();
+                Consumer first(a), second(b);
+             endmodule"
+        );
+        let top = native_interface_module(&source, "Top");
+        let [first, second] = top.instances() else {
+            panic!("expected two consumers");
+        };
+        assert_eq!(
+            first.parameter_overrides() == second.parameter_overrides(),
+            shared,
+            "{declarations}"
+        );
+    }
+}
+
+#[test]
 fn enum_types_belong_to_their_interface_instance() {
     for second in ["", "#(1)", "#(2)"] {
         let source = format!(
