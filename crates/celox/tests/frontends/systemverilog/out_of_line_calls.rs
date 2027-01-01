@@ -756,6 +756,44 @@ endmodule
 }
 
 #[test]
+fn resampling_function_calls_keeps_each_event_item_live() {
+    let source = r#"`timescale 1ns/1ns
+module Top(output int result);
+    function automatic int reached(int x, int threshold);
+        int count = 0;
+        for (int i = 0; i < x; i++) count++;
+        return count >= threshold;
+    endfunction
+    task automatic start(input int n);
+        int x = 0;
+        fork
+            begin
+                @(reached(x, 2) or reached(x, 3));
+                result += n * x;
+            end
+            begin #(n+1); x = 1; #1; x = 2; #1; x = 3; end
+        join_none
+    endtask
+    initial begin
+        result = 0;
+        for (int i = 1; i <= 2; i++) start(i);
+    end
+endmodule
+"#;
+    // A nonmatching sample at x=1 rearms the wait. Only the first
+    // term changes at x=2, so its result must survive the second call.
+    for four_state in [false, true] {
+        for backend in backends() {
+            assert_eq!(
+                simulate(source, four_state, true, backend, 10, &["result"]),
+                Ok(vec![value(6)]),
+                "{backend}, four-state {four_state}"
+            );
+        }
+    }
+}
+
+#[test]
 fn stores_a_wait_observes_are_counted_in_units() {
     // A level wait reads the static `count`, so its stores are instrumented:
     // `counter`, which stores it, goes out of line with its stores counted
