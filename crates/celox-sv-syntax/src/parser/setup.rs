@@ -4,18 +4,43 @@ use super::*;
 impl Parser<'_> {
     pub(super) fn timing_check(&mut self, checks: &mut Vec<SetupCheck>) -> Result<()> {
         let start = self.at;
+        let period = self.peek() == "$period";
+        let width = self.peek() == "$width";
         let combined = matches!(self.peek(), "$setuphold" | "$recrem");
         // Only $setup takes the data event first (31.3).
         let data_first = self.peek() == "$setup";
         self.at += 1;
         self.expect("(")?;
         let first = self.timing_check_event()?;
-        self.expect(",")?;
-        let second = self.timing_check_event()?;
-        let (data, reference) = if data_first {
-            (first, second)
+        let (data, reference) = if period || width {
+            // The derived data event has the same edge for $period and
+            // the opposite edge for $width (31.4.4, 31.4.5).
+            if first.edges.is_empty() {
+                return Err(self.error("expected an edge on the reference event"));
+            }
+            let mut data = first.clone();
+            if width {
+                for edge in &mut data.edges {
+                    use EdgeDescriptor::*;
+                    *edge = match *edge {
+                        ZeroOne => OneZero,
+                        OneZero => ZeroOne,
+                        XOne => OneX,
+                        OneX => XOne,
+                        ZeroX => XZero,
+                        XZero => ZeroX,
+                    };
+                }
+            }
+            (data, first)
         } else {
-            (second, first)
+            self.expect(",")?;
+            let second = self.timing_check_event()?;
+            if data_first {
+                (first, second)
+            } else {
+                (second, first)
+            }
         };
         self.expect(",")?;
         let limit = self.constant_parameter_expression()?;
@@ -25,11 +50,20 @@ impl Parser<'_> {
         } else {
             None
         };
+        // For $width the notifier requires a nonempty threshold.
+        let threshold = if width && self.eat(",") && !matches!(self.peek(), "," | ")") {
+            Some(self.constant_parameter_expression()?)
+        } else {
+            None
+        };
         let notifier = if self.eat(",") && !matches!(self.peek(), ")" | ",") {
             Some(self.name()?)
         } else {
             None
         };
+        if width && notifier.is_some() && threshold.is_none() {
+            return Err(self.error("$width requires a threshold before the notifier"));
+        }
         if combined {
             // Empty optional arguments have no effect (31.3.3, 31.3.6).
             // Keep the entire item unsupported if an argument supplies a
@@ -49,6 +83,7 @@ impl Parser<'_> {
             data,
             reference,
             limit,
+            options: threshold.map(TimingCheckOptions::WidthThreshold),
             notifier,
             tokens: self.range(start),
         };
@@ -159,6 +194,7 @@ mod tests {
                         $removal(posedge clk, d, 2);
                         $setuphold(posedge clk, d, 3, 4,,,,,);
                         $recrem(posedge clk, d, 5, 6);
+                        $skew(posedge clk, d, 7);
                     endspecify endmodule";
         let syntax = Declarations::parse(code, Path::new("checks.sv")).unwrap();
         let BodyItemKind::Specify(block) = &syntax.body_item(syntax.units[0].items[0]).kind else {
@@ -173,6 +209,7 @@ mod tests {
             "$setuphold",
             "$recrem",
             "$recrem",
+            "$skew",
         ];
         assert_eq!(block.setup_checks.len(), names.len());
         assert_eq!(block.setup_checks[4].tokens, block.setup_checks[5].tokens);
@@ -181,7 +218,7 @@ mod tests {
             .setup_checks
             .iter()
             .zip(names)
-            .zip(["2", "2", "2", "2", "3", "4", "5", "6"])
+            .zip(["2", "2", "2", "2", "3", "4", "5", "6", "7"])
         {
             assert_eq!(
                 syntax.token_text(syntax.expression(check.limit).tokens),
@@ -198,6 +235,53 @@ mod tests {
             );
             assert!(check.notifier.is_none());
         }
+    }
+
+    #[test]
+    fn width_reverses_edges_and_requires_a_threshold_before_the_notifier() {
+        use EdgeDescriptor::*;
+        let path = Path::new("width.sv");
+        let code = "module M(input clk, output reg n); specify
+                       $width(posedge clk, 4);
+                       $width(edge[10,x0,1z] clk, 5, 2, n);
+                    endspecify endmodule";
+        let syntax = Declarations::parse(code, path).unwrap();
+        let BodyItemKind::Specify(block) = &syntax.body_item(syntax.units[0].items[0]).kind else {
+            panic!("expected a specify block");
+        };
+        let first = &block.setup_checks[0];
+        assert_eq!(first.data.edges, [OneZero, XZero, OneX]);
+        assert!(first.options.is_none() && first.notifier.is_none());
+        let next = &block.setup_checks[1];
+        assert_eq!(next.data.edges, [ZeroOne, ZeroX, XOne]);
+        assert!(
+            matches!(next.options, Some(TimingCheckOptions::WidthThreshold(_)))
+                && next.notifier.is_some()
+        );
+        for invalid in [
+            code.replace("posedge ", ""),
+            code.replace("5, 2, n", "5, , n"),
+        ] {
+            Declarations::parse(&invalid, path).unwrap_err();
+        }
+    }
+
+    #[test]
+    fn period_requires_and_reuses_the_controlled_reference_event() {
+        let path = Path::new("period.sv");
+        let code = "module M(input clk, gate, output reg n); specify
+                       $period(edge[01,x1] clk &&& gate, 4, n);
+                   endspecify endmodule";
+        let syntax = Declarations::parse(code, path).unwrap();
+        let BodyItemKind::Specify(block) = &syntax.body_item(syntax.units[0].items[0]).kind else {
+            panic!("expected a specify block");
+        };
+        let check = &block.setup_checks[0];
+        assert_eq!(check.name(&syntax), "$period");
+        assert_eq!(check.data, check.reference);
+        assert!(check.data.condition.is_some());
+        assert!(check.notifier.is_some());
+        Declarations::parse(&code.replace("edge[01,x1] ", ""), path).unwrap_err();
     }
 
     #[test]
