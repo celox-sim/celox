@@ -1110,6 +1110,34 @@ pub(super) fn dynamic_array_new(
     }
 }
 
+/// Preserve the element type whether the receiving formal uses heap
+/// storage for the records or expects their flat value.
+pub(super) fn record_concatenation(
+    id: ExprId,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dims: &PackedDimensions,
+    shape: &VariableDimensions,
+) -> Converted<Option<Expr>> {
+    if let Some(target) = shape.container()
+        && shape.unpacked.is_empty()
+        && target.element_is_unpacked_struct(&session.types)
+    {
+        return assignment(id, tree, session, dims, target).map(Some);
+    }
+    if shape.unpacked.len() != 1 || shape.structure_declaration().is_none() {
+        return Ok(None);
+    }
+    let Some(ty) = type_names::declared_type(shape) else {
+        return Err(unsupported(
+            "type of an unpacked record array concatenation",
+        ));
+    };
+    let target = fixed_storage(ty, &session.types, tree, dims, "record array concatenation")?;
+    let value = fixed_assignment(id, tree, session, dims, &target)?;
+    fixed_bits(value, &target).map(Some)
+}
+
 /// A fixed-size input formal receives a sequence by value. Check its
 /// current length before converting the captured handle (7.6, 13.5.1).
 pub(super) fn argument(
@@ -1286,6 +1314,11 @@ pub(super) fn assignment_value(
         let mut parts = Vec::with_capacity(items.len());
         let mut values = Vec::with_capacity(items.len());
         for id in items {
+            if concatenation && target.element_is_unpacked_struct(&session.types) {
+                // A pattern without an explicit type cannot take its type
+                // from the surrounding concatenation (10.10).
+                expression_types::type_of(tree, session, id, native, dims)?;
+            }
             match native_type(id, native, tree, session, dims)? {
                 // An item that is itself an array of the target's elements
                 // contributes them; of a target whose elements are
@@ -1373,6 +1406,21 @@ fn fixed_sequence_operand(
     dims: &PackedDimensions,
     target: &ContainerType,
 ) -> Converted<Option<Expr>> {
+    // An array member can be a flat value even when its destination
+    // holds record handles. Use the source's own bounds for this part.
+    if target.element_is_unpacked_struct(&session.types)
+        && let Ok(source) = expression_types::type_of(tree, session, id, tree.declarations(), dims)
+        && let semantic_types::TyData::Array {
+            kind: semantic_types::ArrayKind::Fixed(range),
+            ..
+        } = session.types.data(source)
+    {
+        let mut part = target.clone();
+        part.fixed = Some((range.left, range.right));
+        part.layout.kind = ContainerKind::Dynamic;
+        part.binding = Default::default();
+        return fixed_assignment(id, tree, session, dims, &part).map(Some);
+    }
     let Some(shape) = array_variable_name(id, tree).and_then(|name| dims.get(&name)) else {
         return Ok(None);
     };
@@ -1463,6 +1511,49 @@ pub(super) fn fixed_assignment(
                     items.len()
                 )));
             }
+        }
+        // A record array contributes each of its elements, including
+        // when its own length differs from the destination's (10.10).
+        ExprKind::Concatenation(items) if target.element_is_unpacked_struct(&session.types) => {
+            let mut length = Some(0u128);
+            for &item in items {
+                let ty = expression_types::type_of(tree, session, item, native, dims)?;
+                let count = match session.types.data(ty) {
+                    semantic_types::TyData::Array {
+                        kind: semantic_types::ArrayKind::Fixed(range),
+                        ..
+                    } => range.size(),
+                    semantic_types::TyData::Array { .. } => {
+                        length = None;
+                        break;
+                    }
+                    _ => 1,
+                };
+                length = length.map(|n| n.saturating_add(count));
+            }
+            if let Some(n) = length
+                && n != u128::from(size)
+            {
+                return Err(AnalyzerError::IncompatibleAssignment {
+                    context: "fixed-size record array".into(),
+                    actual: format!(
+                        "an unpacked array concatenation of {n} element{}",
+                        if n == 1 { "" } else { "s" }
+                    ),
+                    target: format!("an array of {size} elements"),
+                });
+            }
+            // Check the element type of every part, and the length of
+            // the whole result only after capturing dynamically sized parts.
+            let mut sequence = target.clone();
+            sequence.fixed = None;
+            sequence.binding = Default::default();
+            let value = assignment_value(id, tree, session, dims, &sequence)?;
+            return Ok(if length.is_none() {
+                checked_fixed_value(value, &target.layout, size)
+            } else {
+                value
+            });
         }
         // An unpacked array concatenation of one value for each element
         // (10.10); one with an array among its items, of whatever kind,
