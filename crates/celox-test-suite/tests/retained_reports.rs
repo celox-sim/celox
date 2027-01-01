@@ -594,6 +594,24 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "execute",
                             "System task/function $typename() is not defined by any module.",
                         ),
+                        (
+                            "xezim",
+                            "system_functions::pla_async_array"
+                            | "system_functions::pla_sync_array",
+                        ) => (
+                            "mismatch",
+                            "execute",
+                            "reads y with unknown bits in a two-state run",
+                        ),
+                        (
+                            "xezim",
+                            "system_functions::pla_async_plane"
+                            | "system_functions::pla_sync_plane",
+                        ) => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq y: expected 0x9c, got 0xxx",
+                        ),
                         ("xezim", "system_functions::typename_function_result") => {
                             ("mismatch", "execute", "assert_eq ok: expected 0x1, got 0x0")
                         }

@@ -793,6 +793,14 @@ impl BodyBuilder<'_, '_, '_> {
                 self.rename_expr(&mut value);
                 return Ok(vec![Stmt::Eval(value)]);
             }
+            system_functions::SystemCall::Task(SystemTask::Pla(task)) => {
+                if self.dims.constant_function_bodies {
+                    return Ok(Vec::new());
+                }
+                let ids =
+                    std::array::from_fn(|i| arguments[i].value.expect("checked PLA argument"));
+                return self.pla(task, ids);
+            }
             system_functions::SystemCall::Task(SystemTask::Printtimescale) => {
                 return Ok(vec![Stmt::SystemTask {
                     task: SystemTask::Display(system_functions::Radix::Decimal),

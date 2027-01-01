@@ -684,6 +684,50 @@
     },
     {
       "category": "Functions",
+      "detail": "system_functions::pla_async_array reads y with unknown bits in a two-state run",
+      "expectation": "Simulation",
+      "name": "system_functions::pla_async_array",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "system_functions::pla_async_plane at 4318:17: assert_eq y: expected 0x9c, got 0xxx",
+      "expectation": "Simulation",
+      "name": "system_functions::pla_async_plane",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "system_functions::pla_sync_array reads y with unknown bits in a two-state run",
+      "expectation": "Simulation",
+      "name": "system_functions::pla_sync_array",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "system_functions::pla_sync_plane at 4248:17: assert_eq y: expected 0x9c, got 0xxx",
+      "expectation": "Simulation",
+      "name": "system_functions::pla_sync_plane",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
       "detail": "system_functions::printtimescale_displays_unit_and_global_precision at 2316:3: expect_output: expected [84, 105, 109, 101, 32, 115, 99, 97, 108, 101, 32, 111, 102, 32, 40, 36, 117, 110, 105, 116, 41, 32, 105, 115, 32, 49, 48, 48, 112, 115, 32, 47, 32, 49, 48, 102, 115, 10, 84, 105, 109, 101, 32, 115, 99, 97, 108, 101, 32, 111, 102, 32, 40, 36, 114, 111, 111, 116, 41, 32, 105, 115, 32, 49, 48, 102, 115, 32, 47, 32, 49, 48, 102, 115, 10], got [84, 105, 109, 101, 32, 115, 99, 97, 108, 101, 32, 111, 102, 32, 40, 99, 101, 108, 111, 120, 95, 115, 117, 105, 116, 101, 95, 116, 98, 41, 32, 105, 115, 32, 49, 110, 115, 32, 47, 32, 49, 112, 115, 10, 84, 105, 109, 101, 32, 115, 99, 97, 108, 101, 32, 111, 102, 32, 40, 99, 101, 108, 111, 120, 95, 115, 117, 105, 116, 101, 95, 116, 98, 41, 32, 105, 115, 32, 49, 110, 115, 32, 47, 32, 49, 112, 115, 10]",
       "expectation": "Simulation",
       "name": "system_functions::printtimescale_displays_unit_and_global_precision",

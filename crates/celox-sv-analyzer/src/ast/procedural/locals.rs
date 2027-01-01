@@ -487,6 +487,7 @@ impl BodyBuilder<'_, '_, '_> {
                     .push((name.clone(), signal.name().to_owned()));
                 let mut shape = self.dims.get(signal.name()).unwrap().clone();
                 shape.randomizable = false;
+                shape.read_only_variable = true;
                 self.dims.insert(signal.name().to_string(), shape);
             }
             if !automatic && published.is_none() {

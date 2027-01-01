@@ -174,7 +174,8 @@ pub(super) fn packed_dimensions_from_ports_and_signals(
                 },
                 // The shape has the type the port was declared with.
                 port.r#type(),
-            ),
+            )
+            .with_read_only_variable(!port.is_net() && !port.randomizable),
         );
     }
     for port in ports {
@@ -224,7 +225,8 @@ pub(super) fn packed_dimensions_from_ports_and_signals(
                 },
                 // The shape has the type the signal was declared with.
                 signal.r#type(),
-            ),
+            )
+            .with_read_only_variable(signal.is_const),
         );
     }
     PackedDimensions::new(dimensions, const_env, type_aliases)

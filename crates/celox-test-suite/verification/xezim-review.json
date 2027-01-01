@@ -1495,6 +1495,10 @@
       "title": "A continuous assignment from a dynamic string array to a fixed array loses an element",
       "standard": "IEEE 1800-2023 7.6, 10.3"
     },
+    "sv_pla_output": {
+      "title": "PLA tasks leave the output terms unknown after evaluation",
+      "standard": "IEEE 1800-2023 20.16.1, 20.16.3, 20.16.4"
+    },
     "sv_enum_unknown_member_values": {
       "title": "Enumeration members whose values have x or z bits lose them (read as 0) for a typedef enumeration declared in a package and for every enumeration of a module that another module instantiates: DESELECT = 4'b1xxx reads 4'b1000 and HIGHZ = 4'bzzzz reads 4'b0000",
       "standard": "IEEE 1800-2023 6.19"
@@ -2056,6 +2060,38 @@
       "classification": "xezim_bug",
       "bug": "sv_let_free_names_bound_at_caller",
       "note": "With instance P values 3 and 9, the body and omitted actual bind P and Q=P+1 in each declaring instance. xezim 0.11.3 returns 45, 1, 45, 1, using the function formal P=5, local Q=30 and generate index P=0. The expected values are 15, 4, 33, 10."
+    },
+    {
+      "suite": "sv",
+      "name": "system_functions::pla_async_array",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_pla_output",
+      "note": "The 110 and 011 array masks applied to 110 select 10 for AND. The four gates together produce 0x9c. A standalone asynchronous array test also leaves the AND output at xx one time unit after the task runs."
+    },
+    {
+      "suite": "sv",
+      "name": "system_functions::pla_async_plane",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_pla_output",
+      "note": "The 10? and z01 plane terms applied to 100 select 10 for AND. The four gates together produce 0x9c. A standalone asynchronous plane test also leaves the AND output at xx one time unit after the task runs."
+    },
+    {
+      "suite": "sv",
+      "name": "system_functions::pla_sync_array",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_pla_output",
+      "note": "The 110 and 011 array masks applied to 110 select 10 for AND. The four gates together produce 0x9c. A standalone synchronous array test also leaves the AND output at xx one time unit after the task runs."
+    },
+    {
+      "suite": "sv",
+      "name": "system_functions::pla_sync_plane",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_pla_output",
+      "note": "The 10? and z01 plane terms applied to 100 select 10 for AND. The four gates together produce 0x9c. A standalone synchronous plane test also leaves the AND output at xx one time unit after the task runs."
     },
     {
       "suite": "sv",

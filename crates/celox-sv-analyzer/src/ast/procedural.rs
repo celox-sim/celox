@@ -32,6 +32,7 @@ mod ordering;
 mod pattern_match;
 use foreach::ForeachLoop;
 pub(super) mod dpi_reports;
+mod pla;
 mod places;
 pub(super) mod randomization;
 mod randsequence;

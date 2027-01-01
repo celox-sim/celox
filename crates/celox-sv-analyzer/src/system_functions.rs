@@ -702,9 +702,60 @@ impl fmt::Display for SystemFunction {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum PlaTiming {
+    Sync,
+    Async,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum PlaLogic {
+    And,
+    Nand,
+    Or,
+    Nor,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum PlaFormat {
+    Array,
+    Plane,
+}
+
+/// Timing, logic and personality format of a PLA modeling task (20.16).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PlaTask {
+    pub(crate) timing: PlaTiming,
+    pub(crate) logic: PlaLogic,
+    pub(crate) format: PlaFormat,
+}
+
+impl PlaTask {
+    pub(crate) const fn name(self) -> &'static str {
+        match (self.timing, self.logic, self.format) {
+            (Async, And, Array) => "$async$and$array",
+            (Async, Nand, Array) => "$async$nand$array",
+            (Async, Or, Array) => "$async$or$array",
+            (Async, Nor, Array) => "$async$nor$array",
+            (Async, And, Plane) => "$async$and$plane",
+            (Async, Nand, Plane) => "$async$nand$plane",
+            (Async, Or, Plane) => "$async$or$plane",
+            (Async, Nor, Plane) => "$async$nor$plane",
+            (Sync, And, Array) => "$sync$and$array",
+            (Sync, Nand, Array) => "$sync$nand$array",
+            (Sync, Or, Array) => "$sync$or$array",
+            (Sync, Nor, Array) => "$sync$nor$array",
+            (Sync, And, Plane) => "$sync$and$plane",
+            (Sync, Nand, Plane) => "$sync$nand$plane",
+            (Sync, Or, Plane) => "$sync$or$plane",
+            (Sync, Nor, Plane) => "$sync$nor$plane",
+        }
+    }
+}
+
 /// A system task the frontend supports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SystemTask {
+    /// A programmable logic array, expanded into statements by the analyzer.
+    Pla(PlaTask),
     Queue(celox_design::StochasticQueueOp),
     /// `$finish` (20.2).
     Finish,
@@ -852,6 +903,7 @@ impl SystemTask {
     pub fn writes_argument(self, position: usize) -> bool {
         self.memory_destination() == Some(position)
             || matches!(self, Self::Queue(op) if op.writes(position))
+            || matches!(self, Self::Pla(_)) && position == 2
     }
 
     /// Position of the memory written by a memory load, in source order.
@@ -894,6 +946,7 @@ impl SystemTask {
             Self::Stop => "$stop",
             Self::Exit => "$exit",
             Self::Printtimescale => "$printtimescale",
+            Self::Pla(task) => task.name(),
             Self::Queue(op) => op.name(),
             Self::Timeformat => "$timeformat",
             Self::SetCoverageDbName => "$set_coverage_db_name",
@@ -2837,6 +2890,23 @@ const fn task(
     }
 }
 
+use PlaFormat::{Array, Plane};
+use PlaLogic::{And, Nand, Nor, Or};
+use PlaTiming::{Async, Sync};
+
+const fn pla(timing: PlaTiming, logic: PlaLogic, format: PlaFormat) -> SystemTf {
+    task(
+        SystemTask::Pla(PlaTask {
+            timing,
+            logic,
+            format,
+        }),
+        ProceduralAndInitial,
+        3,
+        Some(3),
+    )
+}
+
 /// A supported function.
 const fn function(function: SystemFunction, min_args: usize, max_args: Option<usize>) -> SystemTf {
     SystemTf {
@@ -3047,22 +3117,22 @@ pub const SYSTEM_TFS: &[SystemTf] = &[
         Some(4),
     ),
     // 20.16 Programmable logic array modeling system tasks
-    unsupported("$async$and$array", Task),
-    unsupported("$async$nand$array", Task),
-    unsupported("$async$or$array", Task),
-    unsupported("$async$nor$array", Task),
-    unsupported("$async$and$plane", Task),
-    unsupported("$async$nand$plane", Task),
-    unsupported("$async$or$plane", Task),
-    unsupported("$async$nor$plane", Task),
-    unsupported("$sync$and$array", Task),
-    unsupported("$sync$nand$array", Task),
-    unsupported("$sync$or$array", Task),
-    unsupported("$sync$nor$array", Task),
-    unsupported("$sync$and$plane", Task),
-    unsupported("$sync$nand$plane", Task),
-    unsupported("$sync$or$plane", Task),
-    unsupported("$sync$nor$plane", Task),
+    pla(Async, And, Array),
+    pla(Async, Nand, Array),
+    pla(Async, Or, Array),
+    pla(Async, Nor, Array),
+    pla(Async, And, Plane),
+    pla(Async, Nand, Plane),
+    pla(Async, Or, Plane),
+    pla(Async, Nor, Plane),
+    pla(Sync, And, Array),
+    pla(Sync, Nand, Array),
+    pla(Sync, Or, Array),
+    pla(Sync, Nor, Array),
+    pla(Sync, And, Plane),
+    pla(Sync, Nand, Plane),
+    pla(Sync, Or, Plane),
+    pla(Sync, Nor, Plane),
     // 20.17 Miscellaneous tasks and functions
     function(SystemFunction::System, 0, Some(1)),
     unsupported("$stacktrace", TaskOrFunction),
@@ -3576,7 +3646,7 @@ fn check_clocked_call(
         SystemCall::Task(
             SystemTask::SdfAnnotate | SystemTask::SetCoverageDbName | SystemTask::LoadCoverageDb,
         ) => position == 0,
-        SystemCall::Task(SystemTask::Sreadmem(_)) => true,
+        SystemCall::Task(SystemTask::Sreadmem(_) | SystemTask::Pla(_)) => true,
         SystemCall::Task(_) => false,
         SystemCall::Function(SystemFunction::Fread) => position < 2,
         SystemCall::Function(

@@ -4214,3 +4214,149 @@ endmodule
   (top Top) (run_until 0)
   (assert_eq success 0)
   (assert_eq after_call 12))
+
+(case pla_sync_array
+  (source "pla_sync_array.sv" #"
+module Top(output wire [7:0] y);
+    logic [1:3] memory [1:2];
+    logic [1:3] a;
+    logic [1:2] conjunction, complement, either, neither;
+    assign y = {conjunction, complement, either, neither};
+
+    initial begin
+        memory[1] = 3'b110;
+        memory[2] = 3'b011;
+        a = 3'b110;
+        #2 a = 3'b001;
+        #4 memory[1] = 3'b001;
+        memory[2] = 3'b110;
+    end
+
+    initial begin
+        repeat (3) begin
+            #1;
+            $sync$and$array(memory, a, conjunction);
+            $sync$nand$array(memory, {a[1], a[2:3]}, {complement[1], complement[2]});
+            $sync$or$array(memory, a, either);
+            $sync$nor$array(memory, a, neither);
+            #3;
+        end
+    end
+endmodule
+  "#)
+  (top Top)
+  (run_until 1) (assert_eq y 156)
+  (run_until 3) (assert_eq y 156)
+  (run_until 5) (assert_eq y 54)
+  (run_until 7) (assert_eq y 54)
+  (run_until 9) (assert_eq y 153))
+
+(case pla_sync_plane
+  (source "pla_sync_plane.sv" #"
+module Top(output wire [7:0] y, output wire known);
+    logic [1:3] memory [1:2];
+    logic [1:3] a;
+    logic [1:2] conjunction, complement, either, neither;
+    assign y = {conjunction, complement, either, neither};
+    assign known = y === 8'b10_01_0x_1x;
+
+    initial begin
+        memory[1] = 3'b10?;
+        memory[2] = 3'bz01;
+        a = 3'b100;
+        #2 a = 3'b001;
+        #4 memory[1] = 3'b???;
+        #4 memory[2] = 3'bzx0;
+    end
+
+    initial begin
+        repeat (4) begin
+            #1;
+            $sync$and$plane(memory, a, conjunction);
+            $sync$nand$plane(memory, {a[1], a[2:3]}, {complement[1], complement[2]});
+            $sync$or$plane(memory, a, either);
+            $sync$nor$plane(memory, a, neither);
+            #3;
+        end
+    end
+endmodule
+  "#)
+  (four_state)
+  (top Top)
+  (run_until 1) (assert_eq y 156)
+  (run_until 3) (assert_eq y 156)
+  (run_until 5) (assert_eq y 108)
+  (run_until 7) (assert_eq y 108)
+  (run_until 9) (assert_eq y 198)
+  (run_until 11) (assert_eq known 0)
+  (run_until 13) (assert_eq known 1))
+
+(case pla_async_array
+  (source "pla_async_array.sv" #"
+module Top(output wire [7:0] y);
+    logic [1:3] memory [1:2];
+    logic [1:3] a;
+    logic [1:2] conjunction, complement, either, neither;
+    assign y = {conjunction, complement, either, neither};
+
+    initial begin
+        memory[1] = 3'b110;
+        memory[2] = 3'b011;
+        a = 3'b110;
+        #2 a = 3'b001;
+        #4 memory[1] = 3'b001;
+        memory[2] = 3'b110;
+    end
+
+    initial begin
+        #1;
+        $async$and$array(memory, a, conjunction);
+        $async$nand$array(memory, {a[1], a[2:3]}, {complement[1], complement[2]});
+        $async$or$array(memory, a, either);
+        $async$nor$array(memory, a, neither);
+    end
+endmodule
+  "#)
+  (top Top)
+  (run_until 1) (assert_eq y 156)
+  (run_until 3) (assert_eq y 54)
+  (run_until 5) (assert_eq y 54)
+  (run_until 7) (assert_eq y 153)
+  (run_until 9) (assert_eq y 153))
+
+(case pla_async_plane
+  (source "pla_async_plane.sv" #"
+module Top(output wire [7:0] y, output wire known);
+    logic [1:3] memory [1:2];
+    logic [1:3] a;
+    logic [1:2] conjunction, complement, either, neither;
+    assign y = {conjunction, complement, either, neither};
+    assign known = y === 8'b10_01_0x_1x;
+
+    initial begin
+        memory[1] = 3'b10?;
+        memory[2] = 3'bz01;
+        a = 3'b100;
+        #2 a = 3'b001;
+        #4 memory[1] = 3'b???;
+        #4 memory[2] = 3'bzx0;
+    end
+
+    initial begin
+        #1;
+        $async$and$plane(memory, a, conjunction);
+        $async$nand$plane(memory, {a[1], a[2:3]}, {complement[1], complement[2]});
+        $async$or$plane(memory, a, either);
+        $async$nor$plane(memory, a, neither);
+    end
+endmodule
+  "#)
+  (four_state)
+  (top Top)
+  (run_until 1) (assert_eq y 156)
+  (run_until 3) (assert_eq y 108)
+  (run_until 5) (assert_eq y 108)
+  (run_until 7) (assert_eq y 198)
+  (run_until 9) (assert_eq y 198)
+  (run_until 11) (assert_eq known 1)
+  (run_until 13) (assert_eq known 1))
