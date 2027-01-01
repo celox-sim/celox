@@ -7064,6 +7064,44 @@ endprogram
 }
 
 sv_backends! {
+    /// A default ref reads a variable at the declaration of the type
+    /// (13.5.3), even when the new site shadows the name (19.3).
+    fn defaulted_covergroup_refs_stay_bound_to_the_declaring_scope(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+module Top;
+    bit clk, x;
+    covergroup manual(ref bit v = x);
+        cp: coverpoint v { bins b[] = {0,1}; }
+    endgroup
+    covergroup sampled(const ref bit c = clk, ref bit v = x) @(posedge c);
+        cp: coverpoint v { bins b[] = {0,1}; }
+    endgroup
+    manual m = new;
+    if (1) begin : g
+        bit x, clk;
+        sampled d = new;
+        sampled e = new(.v(x));
+    end
+    initial begin
+        #1 m.sample(); clk = 1;
+        #1 clk = 0; x = 1;
+        #1 m.sample(); clk = 1;
+    end
+endmodule
+"#;
+        }
+        @build simulation(source).four_state(false);
+        sim.run_until(4).unwrap();
+        let report = sim.coverage();
+        assert_eq!(hit(bins(&report, "Top.manual", 0, "cp")), once(&[0, 1]));
+        assert_eq!(samples(&report, "Top.sampled"), [2,2]);
+        assert_eq!(hit(bins(&report, "Top.sampled", 0, "cp")), once(&[0, 1]));
+        assert_eq!(hit(bins(&report, "Top.sampled", 1, "cp")), once(&[0, 0]));
+    }
+}
+
+sv_backends! {
     /// The constructor assigns a different object's embedded groups.
     /// Both their bins and their sampling event belong to that object.
     fn embedded_construction_uses_the_assigned_receiver(sim) {

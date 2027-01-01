@@ -88,28 +88,8 @@ fn actuals(
             bound.push(None);
             continue;
         };
-        expression_binding::check_reference_actual(
-            name,
-            position + leading,
-            value,
-            native,
-            tree,
-            session,
-            dimensions,
-        )?;
-        expression_binding::check_argument(
-            name,
-            position + leading,
-            position + 1,
-            value,
-            native,
-            tree,
-            dimensions,
-            session,
-        )?;
-        let target = expression_binding::copied_in_target(dimensions, name, position + leading);
-        bound.push(Some(expression_binding::bind_value(
-            value, native, tree, session, dimensions, target,
+        bound.push(Some(bound_actual(
+            tree, session, native, dimensions, name, position, leading, value,
         )?));
     }
     Ok((
@@ -118,6 +98,62 @@ fn actuals(
             .chain(order.into_iter().map(|index| index + leading))
             .collect(),
     ))
+}
+
+fn bound_actual(
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    native: &Declarations,
+    dimensions: &PackedDimensions,
+    name: &str,
+    position: usize,
+    leading: usize,
+    value: ExprId,
+) -> Converted<Expr> {
+    expression_binding::check_reference_actual(
+        name,
+        position + leading,
+        value,
+        native,
+        tree,
+        session,
+        dimensions,
+    )?;
+    expression_binding::check_argument(
+        name,
+        position + leading,
+        position + 1,
+        value,
+        native,
+        tree,
+        dimensions,
+        session,
+    )?;
+    let target = expression_binding::copied_in_target(dimensions, name, position + leading);
+    expression_binding::bind_value(value, native, tree, session, dimensions, target)
+}
+
+/// At a declaration site the default is a reference to a variable in
+/// the declaring scope. Apply the same checks as for a written actual.
+pub(in crate::ast) fn default_reference(
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+    model: &Covergroup,
+    index: usize,
+) -> Converted<Expr> {
+    let value = model.new_formals[index].default.expect("checked default");
+    bound_actual(
+        tree,
+        session,
+        tree.declarations(),
+        dimensions,
+        &model.new_subroutine(),
+        index,
+        0,
+        value,
+    )
+    .map_err(|error| in_covergroup_terms(reference_actual(error, model), &session.covergroup_names))
 }
 
 /// `error` of an actual of a `ref` formal of `new` of `model`, which names
@@ -254,14 +290,6 @@ fn construction(
     .map_err(|error| {
         in_covergroup_terms(reference_actual(error, model), &session.covergroup_names)
     })?;
-    for (index, formal) in model.references() {
-        if args[leading + index].is_none() {
-            return Err(unsupported(format!(
-                "covergroup ref argument `{}` that takes its default (IEEE 1800-2023 13.5.3, 19.3)",
-                formal.name
-            )));
-        }
-    }
     // Both construction and the clocked sampler need the same
     // receiver, including when the constructor writes another instance.
     let owner = || match creation {
