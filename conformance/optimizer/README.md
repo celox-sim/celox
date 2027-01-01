@@ -276,6 +276,7 @@ on source expressions and scheduling described above.
 | [Mux recovery](SirDispatch.lean) | Expand a priority chain to a switch with a fallback. Preserve the first matching key, even with duplicates. [Guarded regions](SirGuardedTransfer.lean) branch on a known predicate and transfer a group of choices in parallel. |
 | [Count idioms](SirCount.lean) | Replace the last accumulator in a population count or a leading or trailing zero count. Check all four orders of the mux tests, the no-match sentinel and the counter width. Dead definition removal preserves other uses. |
 | [Masked array reduction](SirArrayScan.lean) | Compare an eager reduction with an actual search loop over the set bits of the active mask. [Clearing a bit](SirArraySearch.lean) strictly advances the search. Every key uses the same narrow element and memory version. |
+| [Circular priority](SirCircularRun.lean) | Compare the five-block loop with the [selected and empty arms](SirCircularTarget.lean) via the same minimum-age specification. [Rotation and CTZ](SirCircularAge.lean) return the smallest modular distance from the head or the empty result. |
 
 [Cofactor.Plan.refines](SirCofactorPlan.lean) handles a group of
 Mux, one-bit AND and logical AND instructions controlled by the same
