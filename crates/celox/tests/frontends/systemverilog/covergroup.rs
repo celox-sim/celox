@@ -6937,6 +6937,184 @@ endmodule
 }
 
 sv_backends! {
+    /// A constructor input in a subscript selects the event and its
+    /// gate for the lifetime of the instance (19.3). The first edge can
+    /// occur before the process that called new suspends.
+    fn clocking_events_capture_indices_before_the_next_statement(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+module Top(output bit early);
+    bit [1:0] clk, mask;
+    bit common, child;
+    int index;
+    covergroup indexed(input int i) @(posedge clk[i] iff mask[i]);
+        cp: coverpoint i;
+    endgroup
+    covergroup gated(input bit en) @(posedge common iff en);
+        cp: coverpoint index;
+    endgroup
+    indexed a,b;
+    gated g;
+    initial begin
+        fork child=1; join_none
+        a=new(index);
+        index=1;
+        b=new(index);
+        g=new(1);
+        early=child;
+        common=1;
+        mask=1;
+        clk[0]=1;
+        #1;
+        mask=2;
+        clk[1]=1;
+        #1;
+        clk=0;
+        clk[0]=1;
+    end
+endmodule
+"#;
+        }
+        @build simulation(source).four_state(true);
+        sim.run_until(3).unwrap();
+        let report = sim.coverage();
+        assert_eq!(samples(&report, "Top.indexed"), [1, 1]);
+        assert_eq!(samples(&report, "Top.gated"), [1]);
+        let early = sim.signal("early");
+        assert_eq!(sim.get(early), BigUint::from(0u8));
+    }
+}
+
+sv_backends! {
+    /// A port connection can update the clock without a local writer.
+    /// Check the captured gate and the region of the implicit sample
+    /// on both sides of the design's NBA (19.3, 24.3.1).
+    fn clocking_events_capture_the_gate_across_ports(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+module Reader(input bit clk, input bit [2:0] q);
+    wire tap=clk;
+    covergroup cg(input bit en) @(posedge tap iff en);
+        cp: coverpoint q { bins b[]={[0:7]}; }
+    endgroup
+    cg c,d;
+    initial begin c=new(1); d=new(0); end
+endmodule
+program P(input bit clk, input bit [2:0] q);
+    covergroup watch(input bit en) @(posedge clk iff en);
+        cp: coverpoint q { bins b[]={[0:7]}; }
+    endgroup
+    class K;
+        covergroup monitor @(posedge clk);
+            cp: coverpoint q { bins b[]={[0:7]}; }
+        endgroup
+        function new(); monitor=new; endfunction
+    endclass
+    K k=new;
+    watch w;
+    initial begin w=new(1); #50; end
+endprogram
+module Top;
+    bit clk;
+    bit [2:0] q;
+    always #5 clk=~clk;
+    always_ff @(posedge clk) q<=q+1;
+    Reader r(clk,q);
+    P p(clk,q);
+endmodule
+"#;
+        }
+        @build simulation(source);
+        sim.run_until(42).unwrap();
+        let report = sim.coverage();
+        assert_eq!(samples(&report, "Reader.cg"), [4, 0]);
+        assert_eq!(hit(bins(&report, "Reader.cg", 0, "cp")), once(&[0, 1, 2, 3]));
+        for name in ["P.watch", "K::monitor"] {
+            assert_eq!(hit(bins(&report, name, 0, "cp")), once(&[1, 2, 3, 4]), "{name}");
+        }
+    }
+}
+
+sv_backends! {
+    /// A program that also drives its own clock samples at the
+    /// triggering statement, even before yielding (19.3, 24.3.1).
+    fn clocking_events_capture_each_reactive_write(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+program Top;
+    bit clk;
+    int v;
+    covergroup cg(input bit en) @(posedge clk iff en);
+        cp: coverpoint v { bins b[]={[1:3]}; }
+    endgroup
+    cg c;
+    initial begin
+        c=new(1);
+        v=1; clk=1;
+        v=2; clk=0; clk=1;
+        v=3; #2;
+    end
+endprogram
+"#;
+        }
+        @build simulation(source);
+        sim.run_until(1).unwrap();
+        assert_eq!(hit(bins(&sim.coverage(), "Top.cg", 0, "cp")), once(&[1, 2]));
+    }
+}
+
+sv_backends! {
+    /// The clocking event uses the value passed at construction, even
+    /// after a change to the actual or to a same-named module signal.
+    fn clocking_events_capture_each_instances_inputs(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+module Top(output int calls);
+    bit clk, en, x;
+    function automatic bit next_en();
+        calls++;
+        return calls == 1;
+    endfunction
+    covergroup cg(input bit en = 1) @(posedge clk iff en);
+        cp: coverpoint x { bins b[] = {0,1}; }
+    endgroup
+    cg off_cg = new(en);
+    cg on_cg = new;
+    cg a,b;
+    class C;
+        covergroup embedded(input int mask[2]) @(posedge clk iff mask[1]);
+            cp: coverpoint x;
+        endgroup
+        function new(int m[2]); embedded = new(m); endfunction
+    endclass
+    C obj;
+    int m[2] = '{0,1};
+    initial begin
+        a = new(next_en());
+        b = new(next_en());
+        obj = new(m);
+        #1 m[1] = 0; en = 1;
+        #1 clk = 1;
+        #1 clk = 0; x = 1; en = 0;
+        #1 clk = 1;
+    end
+endmodule
+"#;
+        }
+        @build simulation(source).four_state(true);
+        sim.run_until(5).unwrap();
+        let report = sim.coverage();
+        assert_eq!(samples(&report, "Top.cg"), [0, 2, 2, 0]);
+        assert_eq!(samples(&report, "C::embedded"), [2]);
+        for i in [1, 2] {
+            assert_eq!(hit(bins(&report, "Top.cg", i, "cp")), once(&[0, 1]));
+        }
+        let calls = sim.signal("calls");
+        assert_eq!(sim.get(calls), BigUint::from(2u8));
+    }
+}
+
+sv_backends! {
     /// 19.3: an instance that any other `new` constructs is sampled at the
     /// clocking event of its type too: in an `initial` procedure, an
     /// element of an array in a `foreach`, a task, a function and an

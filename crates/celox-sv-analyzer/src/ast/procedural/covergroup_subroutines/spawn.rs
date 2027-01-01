@@ -4,16 +4,16 @@
 //! 19.3; those have a sampler of their scope, see
 //! `procedural::covergroup_sites`).
 //!
-//! For a type of a module or a program it adds the instance to the list of
+//! For a shared event of a module or a program it adds the instance to the list of
 //! the type, which the sampler of the type walks at the event
 //! (`covergroup_sites::InstanceList`): no process is started. For a
-//! covergroup embedded in a class, whose event names the object, and for a
+//! clock that reads a constructor input, an embedded covergroup, or a
 //! type of a package or the compilation unit, whose scope has no sampler,
 //! it starts one:
 //!
 //! ```text
 //! function automatic T N::$spawn([this,] $cg);
-//!     fork                                   // unseeded, join_none
+//!     fork                                   // unseeded, armed at new
 //!         forever begin
 //!             @(event);                      // bound where N is declared
 //!             [if (this.cg != $cg) break;]   // embedded: a later `cg = new`
@@ -47,16 +47,55 @@ pub(super) fn body(
     let model = site.model;
     let mut cg = Expr::Ident(HANDLE.to_owned());
     builder.rename_expr(&mut cg);
+    let mut branch = Vec::new();
     // The event is bound where the type is declared: in the scope that
     // declares it, or in the class of an embedded one, where a property
     // it names is one of `this`. The branch is a detached child, which
     // waits as an `initial` does.
     let wait = site.with_owner_scope(builder, model.header_owner.as_deref(), |scoped, builder| {
+        // Each wait reads its own constructor inputs. Bind them before
+        // resolving the event, so they hide like-named properties.
+        let mut inputs = HashMap::default();
+        builder.push_scope();
+        for &(index, field) in &model.event_inputs {
+            let formal = &model.new_formals[index];
+            if formal.r#type.kind() == TypeKind::Object {
+                // The handle is fixed even if the variable used at new
+                // changes. Watch the properties of that object directly.
+                let local = builder.declare(&formal.name, formal.r#type.clone());
+                branch.push(assign(&local, classes::object_call(ObjectOp::Load(field), vec![cg.clone()])));
+                continue;
+            }
+            // Value inputs can be read straight from the instance.
+            // They never change after construction, so the event
+            // does not need a second automatic variable to watch.
+            let name = format!("$covergroup_arg@{index}");
+            builder.bind_as(&formal.name, &formal.r#type, &name);
+            inputs.insert(
+                name,
+                classes::object_call(ObjectOp::Load(field), vec![cg.clone()]),
+            );
+        }
         let body = std::mem::replace(&mut builder.body, system_functions::Body::Initial);
         let result = builder.timing_control_statements(event);
         builder.body = body;
+        builder.pop_scope();
         let mut stmts = result?;
         scoped.substitute_owner_stmts(builder, &mut stmts);
+        if reads_through_handle(&stmts) {
+            return Err(unsupported(
+                "covergroup sampling event on a member of an object that a handle property holds (IEEE 1800-2023 9.4.2, 19.3)",
+            ));
+        }
+        for stmt in &mut stmts {
+            super::super::covergroup_sites::substitute_event_references(
+                scoped.tree,
+                builder.session,
+                &builder.dims,
+                stmt,
+                &inputs,
+            )?;
+        }
         Ok(stmts)
     });
     // What the analysis does not support of the event is rejected as a
@@ -69,15 +108,6 @@ pub(super) fn body(
             error => error,
         })
     })?;
-    // An event on a value member of an object that a handle property
-    // holds (`@(m_obj.m_v)`) reads two properties, which the event
-    // expressions of processes do not support: a property of `this`
-    // (`@m_z`) and a named event of such an object (`@(m_obj.m_ev)`) are.
-    if reads_through_handle(&sampler) {
-        return Err(unsupported(
-            "covergroup sampling event on a member of an object that a handle property holds (IEEE 1800-2023 9.4.2, 19.3)",
-        ));
-    }
     let receiver = match (&first, site.class) {
         (Some(this), Some(class)) => {
             let property = class
@@ -122,24 +152,35 @@ pub(super) fn body(
     // even when type_option.strobe is set (19.3).
     sampler.push(if model.strobe {
         Stmt::Postponed(vec![sample])
+    } else if site
+        .tree
+        .root_unit()
+        .is_ok_and(|unit| unit.kind == celox_sv_syntax::UnitKind::Program)
+    {
+        // Re-arm immediately at each change, but run the program's
+        // implicit call after design updates, in Reactive (24.3.1).
+        Stmt::Fork {
+            join: celox_design::ForkJoin::None,
+            unseeded: true,
+            branches: vec![vec![sample]],
+        }
     } else {
         sample
     });
     let result = builder.declare("$spawned", handle.clone());
+    branch.push(Stmt::Loop {
+        kind: LoopKind::Forever,
+        init: Vec::new(),
+        condition: None,
+        step: Vec::new(),
+        body: sampler,
+    });
     Ok((
         result.clone(),
         vec![
-            Stmt::Fork {
-                join: celox_design::ForkJoin::None,
-                unseeded: true,
-                branches: vec![vec![Stmt::Loop {
-                    kind: LoopKind::Forever,
-                    init: Vec::new(),
-                    condition: None,
-                    step: Vec::new(),
-                    body: sampler,
-                }]],
-            },
+            // The very next statement can change the clock. Register
+            // this wait before returning from new (19.3).
+            super::super::timing::arm(branch),
             assign(&result, cg),
         ],
     ))

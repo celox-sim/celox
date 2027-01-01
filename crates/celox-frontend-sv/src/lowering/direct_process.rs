@@ -211,11 +211,9 @@ pub(super) fn lower<'a>(
                 Some(name) => Some(context.lookup(name)?),
                 None => None,
             },
-            program: (module.is_program()
-                && !source.is_initializer()
-                && !source.is_final()
-                && !source.repeats())
-            .then(|| *program.get_or_insert(plan.processes.len())),
+            // A sampler spawned in a declaration inherits the program.
+            program: (module.is_program() && !source.is_final() && !source.repeats())
+                .then(|| *program.get_or_insert(plan.processes.len())),
             frame: features.framed.then(&mut make_frame),
             origin,
             kind: source.kind(),

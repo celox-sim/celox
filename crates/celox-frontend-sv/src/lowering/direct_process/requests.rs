@@ -145,7 +145,7 @@ pub(super) fn classify(context: &mut Context<'_>) {
                     } | Stmt::DelayedNonblocking { .. }
                         | Stmt::DisableFork
                         | Stmt::Fork {
-                            join: celox_design::ForkJoin::None,
+                            join: celox_design::ForkJoin::None | celox_design::ForkJoin::Arm,
                             ..
                         }
                 ) || matches!(s, Stmt::SystemTask { task,.. } if file_io::task(*task))

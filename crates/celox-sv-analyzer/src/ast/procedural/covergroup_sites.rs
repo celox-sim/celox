@@ -248,15 +248,7 @@ pub(super) fn initializer(
         handle.clone(),
         classes::handle(&mut session.types, &model.name),
     ));
-    sites.push(Site {
-        model,
-        handle: Some(handle.clone()),
-        creation_order,
-        tokens,
-        at,
-        references: Vec::new(),
-    });
-    Ok(Some(vec![
+    let mut body = vec![
         Stmt::Assign {
             lhs: LValue::Ident(handle.clone()),
             rhs: construction,
@@ -264,10 +256,30 @@ pub(super) fn initializer(
         },
         Stmt::Assign {
             lhs: LValue::Ident(name.to_owned()),
-            rhs: Expr::Ident(handle),
+            rhs: Expr::Ident(handle.clone()),
             nonblocking: false,
         },
-    ]))
+    ];
+    // Use the already converted input values, after evaluating each
+    // actual or default exactly once in N::$new.
+    for &(index, field) in &model.event_inputs {
+        let local = format!("{handle}_input{index}");
+        signals.push((local.clone(), model.new_formals[index].r#type.clone()));
+        body.push(Stmt::Assign {
+            lhs: LValue::Ident(local),
+            rhs: classes::object_call(ObjectOp::Load(field), vec![Expr::Ident(handle.clone())]),
+            nonblocking: false,
+        });
+    }
+    sites.push(Site {
+        model,
+        handle: Some(handle),
+        creation_order,
+        tokens,
+        at,
+        references: Vec::new(),
+    });
+    Ok(Some(body))
 }
 
 /// What samples a site at its event: a flip-flop shaped `always`, which
@@ -370,7 +382,7 @@ pub(super) fn sampler<'a>(
         .expect("a site of a type with a clocking event has a hidden variable");
     // The variables of the `ref` actuals of the declaration (19.3), which
     // its initializer bound and qualified (see `Site::bind`).
-    let args = std::iter::once(Expr::Ident(handle))
+    let args = std::iter::once(Expr::Ident(handle.clone()))
         .chain(site.references.iter().cloned())
         .map(Some)
         .collect::<Vec<_>>();
@@ -379,6 +391,18 @@ pub(super) fn sampler<'a>(
         arg_order: (0..args.len()).collect(),
         args,
     };
+    let bindings = site
+        .model
+        .references()
+        .zip(&site.references)
+        .map(|((index, _), actual)| (index, actual.clone()))
+        .chain(
+            site.model
+                .event_inputs
+                .iter()
+                .map(|(index, _)| (*index, Expr::Ident(format!("{handle}_input{index}")))),
+        )
+        .collect::<Vec<_>>();
     sampler_of(
         tree,
         session,
@@ -388,7 +412,7 @@ pub(super) fn sampler<'a>(
         const_env,
         parameter_literals,
         &site.model,
-        &site.references,
+        &bindings,
         site.creation_order,
         site.tokens,
         |_| vec![call],
@@ -420,6 +444,54 @@ fn bind_event_expression(
     expr.for_each_operand_mut(|child| bind_event_expression(child, actuals, index));
 }
 
+pub(super) fn substitute_event_references(
+    scoped: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+    stmt: &mut Stmt,
+    actuals: &HashMap<String, Expr>,
+) -> Converted<()> {
+    if !actuals.is_empty() {
+        // A bit select repeats its index as both bounds. Lower a load
+        // once so both copies have the same call site and width.
+        let mut indices = HashMap::default();
+        let mut invalid = false;
+        let mut index = |node: &mut ConstExpr| {
+            let ConstExpr::Ident(name) = node else {
+                return false;
+            };
+            let Some((key, actual)) = actuals.get_key_value(name) else {
+                return false;
+            };
+            let value = indices.entry(key).or_insert_with(|| {
+                crate::ast::constants::expr_to_runtime_index_const(
+                    scoped,
+                    session,
+                    actual.clone(),
+                    dimensions,
+                )
+            });
+            if let Some(value) = value {
+                *node = value.clone();
+            } else {
+                invalid = true;
+            }
+            true
+        };
+        stmt.visit_mut(
+            &mut |expr| bind_event_expression(expr, actuals, &mut index),
+            &mut |_| {},
+            &mut |_| {},
+        );
+        if invalid {
+            return Err(unsupported(
+                "covergroup argument used as a sampling event index (IEEE 1800-2023 19.3)",
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The procedure that runs the statements `sample` makes at the clocking
 /// event of `model`, bound and qualified where the covergroup is declared
 /// (see [`sampler`]), and that has the site of item `tokens` and
@@ -434,7 +506,7 @@ fn sampler_of<'a>(
     const_env: &ConstEnv,
     parameter_literals: &HashMap<String, Expr>,
     model: &Covergroup,
-    references: &[Expr],
+    bindings: &[(usize, Expr)],
     creation_order: usize,
     tokens: celox_sv_syntax::TokenRange,
     sample: impl FnOnce(&mut BodyBuilder<'_, '_, '_>) -> Vec<Stmt>,
@@ -464,10 +536,11 @@ fn sampler_of<'a>(
     // is already qualified in the scope of the instance, so substitute
     // it only after binding the other operands of the event.
     let mut actuals = HashMap::default();
-    let mut one_bit_refs = HashSet::default();
+    let mut one_bit_arguments = HashSet::default();
     builder.push_scope();
-    for ((index, formal), actual) in model.references().zip(references) {
-        let name = format!("$covergroup_ref@{index}");
+    for (index, actual) in bindings {
+        let formal = &model.new_formals[*index];
+        let name = format!("$covergroup_arg@{index}");
         builder.bind_as(&formal.name, &formal.r#type, &name);
         if one_bit(
             &formal.name,
@@ -475,7 +548,7 @@ fn sampler_of<'a>(
             &builder.dims,
             &scoped.functions,
         ) {
-            one_bit_refs.insert(name.clone());
+            one_bit_arguments.insert(name.clone());
         }
         actuals.insert(name, actual.clone());
     }
@@ -495,43 +568,12 @@ fn sampler_of<'a>(
     let bit = matches!(body.as_slice(), [Stmt::WaitEvent(items)]
         if matches!(items.as_slice(), [item]
             if matches!(&item.expr, Expr::Ident(name)
-                if one_bit_refs.contains(name) || one_bit(name, session, dimensions, &scoped.functions))));
+                if one_bit_arguments.contains(name) || one_bit(name, session, dimensions, &scoped.functions))));
     for stmt in &mut body {
         substitute_stmt_constants(scoped, session, stmt, &declaring.env, literals);
         qualify_stmt(declaring, stmt);
         substitute_stmt_constants(scoped, session, stmt, const_env, parameter_literals);
-        if !actuals.is_empty() {
-            let mut invalid = false;
-            let mut index = |node: &mut ConstExpr| {
-                let ConstExpr::Ident(name) = node else {
-                    return false;
-                };
-                let Some(actual) = actuals.get(name) else {
-                    return false;
-                };
-                if let Some(value) = crate::ast::constants::expr_to_runtime_index_const(
-                    scoped,
-                    session,
-                    actual.clone(),
-                    dimensions,
-                ) {
-                    *node = value;
-                } else {
-                    invalid = true;
-                }
-                true
-            };
-            stmt.visit_mut(
-                &mut |expr| bind_event_expression(expr, &actuals, &mut index),
-                &mut |_| {},
-                &mut |_| {},
-            );
-            if invalid {
-                return Err(unsupported(
-                    "covergroup reference used as a sampling event index (IEEE 1800-2023 19.3)",
-                ));
-            }
-        }
+        substitute_event_references(scoped, session, dimensions, stmt, &actuals)?;
     }
     let program = tree
         .root_unit()
@@ -955,7 +997,13 @@ pub(super) fn constructed<'a>(
         let Some(model) = session.covergroups.get(&name).cloned() else {
             continue;
         };
-        if model.rejection.is_some() || model.event.is_none() || model.owner.is_some() {
+        // A shared sampler requires one event for all instances. When
+        // the event reads an input, N::$spawn waits per instance instead.
+        if model.rejection.is_some()
+            || model.event.is_none()
+            || model.owner.is_some()
+            || !model.event_inputs.is_empty()
+        {
             continue;
         }
         let number = session.covergroup_instance_lists.len();

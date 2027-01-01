@@ -3595,7 +3595,7 @@ fn keep_formals(
                     vec![cg.clone(), argument],
                 )
             }
-            Stored::Handle(field) => {
+            Stored::Field(field) => {
                 classes::object_call(ObjectOp::Store(*field), vec![cg.clone(), argument])
             }
         }));
@@ -3895,13 +3895,13 @@ pub(super) fn body(
         handles.push((0, crate::system_functions::HandleProperty::Object));
     }
     handles.extend(stored.iter().filter_map(|(_, stored)| match stored {
-        Stored::Handle(field) => Some((field.offset, field.handle?)),
+        Stored::Field(field) => Some((field.offset, field.handle?)),
         Stored::Slot { .. } => None,
     }));
     let size = stored
         .iter()
         .filter_map(|(_, stored)| match stored {
-            Stored::Handle(field) => Some(field.offset + field.bytes().next_multiple_of(8)),
+            Stored::Field(field) => Some(field.offset + field.storage().next_multiple_of(8)),
             Stored::Slot { .. } => None,
         })
         .max()

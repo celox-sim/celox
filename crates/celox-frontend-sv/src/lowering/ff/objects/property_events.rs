@@ -148,10 +148,20 @@ impl Ff<'_, '_> {
             // one step. Each caller gates those counts in its own activation,
             // since the writer cannot read a private gate.
             let counted_ident = match &expr {
-                sv::ir::Expr::Ident(name) => self
-                    .m
-                    .id(name)
-                    .filter(|&id| !self.m.is_hidden(id) && self.m.var(id).array_dims.is_empty()),
+                // A clock driven through a port or a continuous assignment
+                // has no procedural writer in this scope to advance a
+                // per-gate counter. Observe the signal itself and evaluate
+                // the property gate in the waiting activation (9.4.2.3).
+                sv::ir::Expr::Ident(name)
+                    if !item
+                        .iff
+                        .as_ref()
+                        .is_some_and(|iff| self.reads_watched_property(&self.propagate(iff))) =>
+                {
+                    self.m
+                        .id(name)
+                        .filter(|&id| !self.m.is_hidden(id) && self.m.var(id).array_dims.is_empty())
+                }
                 _ => None,
             };
             if counted_ident.is_none()
