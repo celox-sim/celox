@@ -31,6 +31,7 @@ import partial_rules
 import path_rules
 import plane_rules
 import predicate_rules
+import process_rules
 import round_rules
 import sccp_rules
 import segment_rules
@@ -367,7 +368,7 @@ def _parts(root, mir=None):
     yield read(round_rules, SIR, memory / "pass_eliminate_working_round_trip.rs")
     yield read(outcome_rules, SIR, passes / "control_flow/pass_phi_outcome_compression.rs")
     yield read(segment_rules, SIR, memory / "commit_ops.rs")
-
+    yield read(process_rules, SIR, passes.parent / "pipeline/builder.rs", sir)
     yield read(hoist_rules, SIR, passes / "analysis/shared.rs")
 
 

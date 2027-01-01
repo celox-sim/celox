@@ -14,6 +14,7 @@ from project_rules import from_source, project
 from store_rules import overlap_predicate, state_reads_name
 from gvn_rules import commutative
 from typed_rules import body, compile_mir
+import process_rules
 import forwarding_rules
 import segment_rules
 import partial_rules
@@ -78,7 +79,8 @@ MODULES = {
         "concat_source", "alias_eq", "seal_eq", "coalescible_eq", "barrier_eq", "access_overlaps",
         "store_reads", "store_keep", "can_redirect", "copy_removed", "phi_control", "phi_eligible",
         "phi_width", "phi_sense", "phi_member", "phi_combine", "segment_write", "segment_read",
-        "segment_clip", "hoist_targets", "hoist_shared", "hoist_pair", "hoist_barrier", "hoist_remove",
+        "segment_clip", "process_order", "cfg_order", "cfg_again", "cfg_finish", "hoist_targets",
+        "hoist_shared", "hoist_pair", "hoist_barrier", "hoist_remove",
     ],
     "SirEquivalence": [
         "projected_parity", "valid_optimize", "bypass_empty_jump", "optimizer_correct", "divergence",
@@ -439,11 +441,17 @@ MODULES = {
         "all_inputs", "chain", "invalidated", "argument", "preserved", "collision", "host_effect",
         "adjacent",
     ],
+    "SirTypedPipeline": [
+        "stage_sound", "schedule_sound", "schedule_signature", "correct", "post_gvn", "first_stop", "stable",
+        "cleanup_only", "control_all_inputs", "optimize_stable", "step", "preserves", "all_inputs", "legal",
+        "signed_order", "signed_separate", "unsigned_share", "unknown_zero", "minus_one",
+    ],
     "SvLowerNBA": [
         "source_to_pipeline", "source_to_optimizer", "normalize_sound", "view_memory", "source_to_optimized",
         "shared_z_observable", "capture_sound", "publish_sound", "slot_sound", "valid_program",
         "optimized_slot",
     ],
+    "SvNBAInput": ["source_to_schedule", "valid_ssa", "source_to_ssa_optimizer"],
 }
 ALLOWED = {"propext", "Classical.choice", "Quot.sound"}
 
@@ -452,6 +460,10 @@ FAILURE_EDGE = (
     r"(::may_fail\(copy _\d+\)[^;]+;\s*}\s*bb\d+: \{\s*"
     r"switchInt\(move _\d+\) -> \[0: )(bb\d+)(, otherwise: )(bb\d+)",
     r"\g<1>\4\3\2",
+)
+PROCESS_START = (
+    "fn process(&self) -> ExecutionUnitPassManager {\n        let mut passes = self.manager();\n"
+    "        if self.on(SirPass::"
 )
 SCCP = "celox-sir-opt/src/optimizer/passes/control_flow/pass_control_flow_simplify.rs"
 CASE_PRED = "pass_control_flow_simplify::exact_equality_predicate"
@@ -728,6 +740,38 @@ MUTATIONS = [
     (
         "hoist_remove", SHARED_LOAD, "t_block.instructions.remove(0)", "t_block.instructions.remove(1)",
         HOIST_NAME, r"(?s)\A(.*?::remove\(move _\d+, const )0_usize", r"\g<1>1_usize",
+    ),
+    (
+        "cfg_order", SCCP,
+        "thread_correlated_case_edges(eu, known_two_state.as_ref());\n            if !dominated_mux_changed",
+        "simplify_dominated_muxes(eu, known_two_state.as_ref());\n            if !dominated_mux_changed",
+        process_rules.cleanup_name, " = thread_correlated_case_edges\\(", " = simplify_dominated_muxes(",
+    ),
+    (
+        "cfg_again", SCCP,
+        "if !sccp_changed && !dominated_mux_changed", "if sccp_changed && !dominated_mux_changed",
+        process_rules.control_name,
+        r"(?s)\A(.*?debug sccp_changed => (_\d+);.*?switchInt\(copy \2\) -> \[0: )(bb\d+)(, otherwise: )(bb\d+)",
+        r"\g<1>\5\4\3",
+    ),
+    (
+        "cfg_finish", SCCP, "if !changed {", "if changed {", "finish_cfg_rewrites",
+        r"(switchInt\(copy _2\) -> \[0: )(bb\d+)(, otherwise: )(bb\d+)", r"\g<1>\4\3\2",
+    ),
+    (
+        "process_order", "celox-sir-opt/src/optimizer/pipeline/builder.rs",
+        PROCESS_START + "ControlFlowSimplify)", PROCESS_START + "Gvn)",
+        process_rules.process_name, "policy::SirPass::ControlFlowSimplify", "policy::SirPass::Gvn",
+    ),
+    (
+        "process_order", "celox-sir-opt/src/optimizer/pipeline/builder.rs",
+        PROCESS_START + "ControlFlowSimplify) {\n            passes.add_pass(ControlFlowSimplifyPass);",
+        PROCESS_START + "ControlFlowSimplify) {\n            passes.add_pass(DeadCodeEliminationPass);",
+        process_rules.process_name,
+        "pass_control_flow_simplify::ControlFlowSimplifyPass>"
+        r"\(move (_\d+), const pass_control_flow_simplify::ControlFlowSimplifyPass",
+        r"pass_dead_code_elimination::DeadCodeEliminationPass>"
+        r"(move \1, const pass_dead_code_elimination::DeadCodeEliminationPass",
     ),
     (
         "wide_load", MASK_ANALYSIS, "65..) | SIRInstruction::Call", "66..) | SIRInstruction::Call",
