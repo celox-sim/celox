@@ -3668,3 +3668,64 @@ endmodule
   (top Top) (run_until 0)
   (assert_eq direct 9) (assert_eq indirect 0xfffffffc)
   (assert_eq sum 41) (assert_eq calls 3))
+
+; Returning an array of structures uses the declared result array,
+; including assignments to its elements through the function name.
+(case fixed_record_array_results
+  (source "record_results.sv" #"
+    module Top(output int first, last, direct, calls);
+      typedef struct { int id; byte tag; } item_t;
+      typedef item_t list_t[5:4];
+      function automatic list_t make(input int n);
+        calls++;
+        make[5].id = n;
+        make[5].tag = -1;
+        make[4].id = n + 9;
+        make[4].tag = 2;
+      endfunction
+      function automatic list_t copy(input int n);
+        list_t v;
+        v = make(n);
+        return v;
+      endfunction
+      initial begin
+        list_t items;
+        calls = 0;
+        items = copy(4);
+        first = items[5].id + int'(items[5].tag);
+        last = items[4].id + int'(items[4].tag);
+        direct = make(9)[4].id;
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0)
+  (assert_eq first 3) (assert_eq last 15)
+  (assert_eq direct 18) (assert_eq calls 2))
+
+; The selected word stays inside its record at a variable index.
+(case indexed_record_array_result
+  (source "indexed_result.sv" #"
+    module Top(output int first, last, calls, indices);
+      typedef struct { byte tag; int data[5:3]; } item_t;
+      typedef item_t table_t[-1:-2];
+      function automatic table_t make();
+        calls++;
+        make[-1].data[5] = 17;
+        make[-2].data[5] = -12;
+      endfunction
+      function automatic int which(input int i);
+        indices++;
+        return i;
+      endfunction
+      initial begin
+        calls = 0;
+        indices = 0;
+        #1;
+        first = make()[which(-1)].data[5];
+        last = make()[which(-2)].data[5];
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 2)
+  (assert_eq first 17) (assert_eq last (trunc 32 -12))
+  (assert_eq calls 2) (assert_eq indices 2))

@@ -2062,6 +2062,10 @@
     "sv_select_fixed_array_results": {
       "title": "Selecting a row of a fixed-array result loses its values and evaluates the call again",
       "standard": "IEEE 1800-2023 7.4.5 and 13.4.1"
+    },
+    "sv_record_array_results": {
+      "title": "A fixed array of integral records loses its values on return and reading a member repeats the call",
+      "standard": "IEEE 1800-2023 7.4.5 and 13.4.1"
     }
   },
   "cases": [
@@ -9343,6 +9347,38 @@
       "classification": "xezim_bug",
       "bug": "sv_select_fixed_array_results",
       "note": "The first call sets row 5 at indices -1 and -2 to 23 and 32. The second call returns -5 + 9 = 4 at [5][-2]. A selection reads one returned value, so calls must be 2. Celox and Verilator 5.052 and 5.054 agree. xezim 0.11.7 reports 0, 0, X and three calls standalone, and 0, 0, 0 and three calls under a wrapper. In isolation, xezim calls make(23) twice for the row but make(-5) once for a single element. Saving the arrays in a variable restores two calls but still returns zeros."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::fixed_record_array_results",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_record_array_results",
+      "note": "The stored array yields 4 - 1 = 3 and 13 + 2 = 15. The direct select make(9)[4].id returns 18, with one call per expression (IEEE 1800-2023 13.4.1). Celox and Verilator 5.052 and 5.054 agree. xezim 0.11.7 reports 0, 0, 0 and four calls both standalone and under a wrapper. In isolation, saving the array still loses the values with one call, while the direct select alone makes three calls."
+    },
+    {
+      "suite": "sv",
+      "name": "class::select_inherited_array_result",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_select_fixed_array_results",
+      "note": "The inherited method keeps Source's result type. Row 2 has values 9 and 16, and the second call selects 20. Each call runs once (IEEE 1800-2023 8.13, 13.4.1 and 7.4.5). Celox and Verilator 5.052 and 5.054 agree. xezim 0.11.7 returns 0, 0, X with three calls standalone and 0, 0, 0 with three calls under a wrapper. The row select alone makes two calls. Storing the arrays first restores the total call count to two but still loses the values."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::indexed_record_array_result",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_record_array_results",
+      "note": "Both subscripts select word 5. The selected records at indices -1 and -2 contain 17 and -12 respectively. Each statement evaluates make and which once (IEEE 1800-2023 7.4.5 and 13.4.1). Celox and Verilator 5.052 and 5.054 agree. xezim 0.11.7 reports zeros with six calls to make and eighteen to which both standalone and under a wrapper. A single statement makes three and nine calls. Literal indices still make six calls to make and storing the arrays first still gives zeros."
+    },
+    {
+      "suite": "sv",
+      "name": "class::managed_record_array_result",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_record_array_results",
+      "note": "The direct method result selects record 3 with id 7 + 9 = 16. The stored copy selects record 4 with id 5. Each call runs once (IEEE 1800-2023 7.4.5 and 13.4.1). Celox and Verilator 5.052 and 5.054 agree. xezim 0.11.7 returns zeros and counts four calls both standalone and under a wrapper. The direct read alone makes three calls, even a literal subscript fails, and the stored result alone loses the value with one call."
     }
   ]
 }
