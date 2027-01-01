@@ -308,34 +308,51 @@ fn point_type(
     // Keep both planes. Automatic bins exclude X/Z (19.5.3) and must
     // not count the value bits of such a member as another enumerator.
     let members = match &packed.element {
-        semantic_types::PackedElement::Enum { array_dims: 0, .. } => {
-            let domain = builder
-                .session
-                .types
-                .enum_domain(ty)
-                .ok_or_else(|| {
-                    unsupported(
-                        "covergroup coverpoint of an enumeration whose members have no known values (IEEE 1800-2023 19.5.3)",
-                    )
-                })?;
-            domain
-                .members
-                .iter()
-                .map(|member| {
-                    (
-                        member.name.clone(),
-                        constant(
-                            crate::typecheck::IntegralLiteral {
-                                width: 128,
-                                signed: true,
-                                value: num_bigint::BigUint::from(member.value as u128),
-                                mask: num_bigint::BigUint::from(member.mask),
+        semantic_types::PackedElement::Enum {
+            decl,
+            array_dims: 0,
+        } => {
+            let types = &builder.session.types;
+            if let Some(domain) = types.enum_domain(ty) {
+                domain
+                    .members
+                    .iter()
+                    .map(|member| {
+                        (
+                            member.name.clone(),
+                            constant(
+                                crate::typecheck::IntegralLiteral {
+                                    width: 128,
+                                    signed: true,
+                                    value: num_bigint::BigUint::from(member.value as u128),
+                                    mask: num_bigint::BigUint::from(member.mask),
+                                },
+                                Some(value_type),
+                            ),
+                        )
+                    })
+                    .collect()
+            } else if let Some(exact) = types.exact_enum(decl) {
+                exact
+                    .members
+                    .iter()
+                    .map(|(name, index)| {
+                        let word = &exact.words[*index];
+                        (
+                            name.clone(),
+                            heap::Constant {
+                                ty: value_type,
+                                value: word.value.clone(),
+                                mask: word.mask.clone(),
                             },
-                            Some(value_type),
-                        ),
-                    )
-                })
-                .collect()
+                        )
+                    })
+                    .collect()
+            } else {
+                return Err(unsupported(
+                    "covergroup coverpoint of an enumeration whose members have no known values (IEEE 1800-2023 19.5.3)",
+                ));
+            }
         }
         _ => Vec::new(),
     };

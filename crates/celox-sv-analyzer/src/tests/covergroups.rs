@@ -1547,12 +1547,6 @@ fn unsupported_coverpoint_constructs_are_rejected_where_used() {
             "covergroup transition repetition count above 65535, beyond the 65536 states the \
              transitions of a coverpoint may have (IEEE 1800-2023 19.5.2)",
         ),
-        (
-            "typedef enum logic [128:0] { A, B } e_t; e_t e; \
-             covergroup cg; coverpoint e; endgroup",
-            "covergroup coverpoint of an enumeration whose members have no known values (IEEE \
-             1800-2023 19.5.3)",
-        ),
     ];
     for (declaration, construct) in constructs {
         let construct = construct.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -1627,8 +1621,8 @@ fn unsupported_coverpoint_constructs_are_rejected_where_used() {
     .unwrap();
     // What a package covergroup that nothing of the package uses does not
     // support is rejected where a module uses the type.
-    let package = "package p; typedef enum logic [128:0] { A, B } e_t; e_t e; \
-         covergroup pcg; coverpoint e; endgroup \
+    let package = "package p; bit [3:0] e; \
+         covergroup pcg; coverpoint e { bins b=(1 => 2 [*65536]); } endgroup \
          covergroup fine(int a); coverpoint a; endgroup endpackage";
     analyze(&format!(
         "{package} module Top; p::fine f; initial begin f = new(1); f.sample(); end endmodule"
@@ -1638,11 +1632,21 @@ fn unsupported_coverpoint_constructs_are_rejected_where_used() {
     assert_eq!(
         error,
         AnalyzerError::Unsupported(
-            "covergroup coverpoint of an enumeration whose members have no known values (IEEE 1800-2023 19.5.3)"
+            "covergroup transition repetition count above 65535, beyond the 65536 states the transitions of a coverpoint may have (IEEE 1800-2023 19.5.2)"
                 .to_string()
         )
     );
     assert_eq!(error.tracking_issue(), COVERGROUPS_ISSUE);
+}
+
+#[test]
+fn wide_enumerations_have_coverpoint_members() {
+    for ty in [
+        "typedef enum logic [128:0] { A, B } e_t; e_t e;",
+        "enum bit [256:0] { A, B } e;",
+    ] {
+        analyze(&format!("module Top; {ty} covergroup cg; coverpoint e; endgroup cg c = new; initial c.sample(); endmodule")).unwrap();
+    }
 }
 
 #[test]

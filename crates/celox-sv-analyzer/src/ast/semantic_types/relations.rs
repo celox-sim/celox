@@ -109,6 +109,15 @@ impl TyTable {
         }
     }
 
+    /// Full-width patterns of the members of a named or anonymous enum.
+    pub fn exact_enum(&self, decl: &Decl) -> Option<&super::super::enums::ExactEnum> {
+        let id = match decl {
+            Decl::Named(id) | Decl::AnonymousEnum { decl: Some(id), .. } => *id,
+            _ => return None,
+        };
+        self.decl(id).exact.as_deref()
+    }
+
     /// Record how `$typename` names declaration `decl`: the `typename` of
     /// its typedef and the `aggregate` keyword of a structure or union.
     pub(in crate::ast) fn record_spelling(
