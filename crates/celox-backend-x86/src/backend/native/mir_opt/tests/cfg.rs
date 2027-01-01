@@ -237,7 +237,7 @@ fn simplify_cfg_folds_a_jump_table_whose_redirected_targets_are_equal() {
         index: VReg(0),
         table_base: VReg(1),
         target: VReg(2),
-        targets: vec![BlockId(1), BlockId(2)].into_boxed_slice(),
+        targets: [BlockId(1), BlockId(2)].repeat(4).into_boxed_slice(),
     });
     let mut case_a = MBlock::new(BlockId(1));
     case_a.push(MInst::Jump { target: BlockId(3) });
@@ -246,6 +246,7 @@ fn simplify_cfg_folds_a_jump_table_whose_redirected_targets_are_equal() {
     let mut target = MBlock::new(BlockId(3));
     target.push(MInst::Return);
     func.blocks = vec![entry, case_a, case_b, target];
+    func.verify();
 
     simplify_cfg(&mut func);
     dead_code_eliminate(&mut func);
@@ -256,6 +257,32 @@ fn simplify_cfg_folds_a_jump_table_whose_redirected_targets_are_equal() {
         [MInst::Jump { target: BlockId(3) }]
     ));
     assert_eq!(func.blocks.len(), 2);
+}
+
+#[test]
+fn simplify_cfg_threads_into_a_cycle_without_removing_its_targets() {
+    let mut func = make_func(vec![MInst::Jump { target: BlockId(8) }], 0);
+    for (id, target) in [(8, 2), (2, 5), (5, 2)] {
+        let mut block = MBlock::new(BlockId(id));
+        block.push(MInst::Jump {
+            target: BlockId(target),
+        });
+        func.push_block(block);
+    }
+    func.verify();
+
+    simplify_cfg(&mut func);
+
+    func.verify();
+    let edges: Vec<_> = func.blocks.iter().map(|b| (b.id, b.successors())).collect();
+    assert_eq!(
+        edges,
+        [
+            (BlockId(0), vec![BlockId(5)]),
+            (BlockId(2), vec![BlockId(5)]),
+            (BlockId(5), vec![BlockId(2)]),
+        ]
+    );
 }
 
 #[test]
