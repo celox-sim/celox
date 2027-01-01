@@ -3560,3 +3560,35 @@ endmodule
   (assert_eq from_parts 322)
   (assert_eq from_pattern 231)
   (assert_eq calls 1))
+
+(case typed_dynamic_array_patterns
+  (source "typed_dynamic_array_patterns.sv" #"
+    module Top(output int first, second, repeated, empty, calls);
+        typedef struct { int n; real scale; } item_t;
+        typedef item_t list_t[];
+        typedef item_t queue_t[$];
+        list_t data;
+        queue_t q;
+        function automatic int pick();
+            ++calls;
+            return 7;
+        endfunction
+        initial begin
+            calls = 0;
+            data = list_t'{1:'{pick(), 1.5}, 0:'{5, 3.5}};
+            first = data[0].n * 10 + $rtoi(data[0].scale);
+            second = data[1].n * 10 + $rtoi(data[1].scale);
+            q = queue_t'{2{data[1]}};
+            repeated = q.size() * 100 + q[0].n * 10 + q[1].n;
+            data = list_t'{};
+            empty = data.size();
+        end
+    endmodule
+  "#)
+  (top Top)
+  (run_until 1)
+  (assert_eq first 53)
+  (assert_eq second 71)
+  (assert_eq repeated 277)
+  (assert_eq empty 0)
+  (assert_eq calls 1))

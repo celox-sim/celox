@@ -270,11 +270,14 @@ impl<'m> Ff<'_, 'm> {
         let Some(&sequence) = self.m.dpi_sequence_layouts.get(&self.m.declared(target)) else {
             return Ok(None);
         };
+        let DpiSequence::Declared { ty, .. } = sequence else {
+            return Ok(None);
+        };
         let (id, name) = self.call_result_temp(target);
         self.m.dpi_sequence_layouts.insert(id, sequence);
         let value = |name: &str| {
             let value = Expr::Ident(name.to_owned());
-            if sequence.ty.contains_element_references() {
+            if ty.contains_element_references() {
                 value.container_value()
             } else {
                 value
@@ -764,9 +767,12 @@ impl<'m> Ff<'_, 'm> {
                 _ => break (None, None),
             }
         };
-        let layout = property
-            .copied()
-            .or_else(|| Some(self.m.dpi_sequence_layouts.get(&self.m.declared(id?))?.ty));
+        let layout = property.copied().or_else(|| {
+            match *self.m.dpi_sequence_layouts.get(&self.m.declared(id?))? {
+                DpiSequence::Declared { ty, .. } => Some(ty),
+                DpiSequence::Computed { .. } => None,
+            }
+        });
         // An associative index can select a fixed row. Its key is
         // part of the address, not a dimension of the DPI argument.
         let layout =
@@ -1021,8 +1027,32 @@ impl<'m> Ff<'_, 'm> {
             && let sv::ir::ObjectOp::DpiArrayValue {
                 bounds, strings, ..
             } = &**op
-            && let [Some(input)] = args.as_slice()
         {
+            if let [
+                Some(input),
+                Some(Expr::Literal(width)),
+                Some(Expr::Literal(logic)),
+            ] = args.as_slice()
+            {
+                let width = width
+                    .parse()
+                    .map_err(|_| unsupported("DPI-C computed sequence width"))?;
+                let four_state = match logic.as_str() {
+                    "0" => false,
+                    "1" => true,
+                    _ => return Err(unsupported("DPI-C computed sequence state")),
+                };
+                let (id, name, value) =
+                    self.prepare_heap_operand(input, None, Some(ValueKind::ObjRef))?;
+                self.m
+                    .dpi_sequence_layouts
+                    .insert(id, DpiSequence::Computed { width, four_state });
+                self.store_dpi_array_value(id, value);
+                return Ok(Expr::Ident(name));
+            }
+            let [Some(input)] = args.as_slice() else {
+                return Err(unsupported("DPI-C computed array shape"));
+            };
             let kind = if *strings {
                 ValueKind::StrRef
             } else {
@@ -1086,7 +1116,7 @@ impl<'m> Ff<'_, 'm> {
             }));
             self.m
                 .dpi_sequence_layouts
-                .insert(result, DpiSequence { ty, slice });
+                .insert(result, DpiSequence::Declared { ty, slice });
         } else if let Some(id) = id {
             let var = self.m.var(id);
             let bounds = array_bounds(
@@ -1169,7 +1199,13 @@ impl<'m> Ff<'_, 'm> {
                 .dpi_sequence_layouts
                 .get(&self.m.declared(id))
                 .copied();
-            let mut actual_type = sequence.map(|sequence| sequence.ty);
+            let (mut actual_type, sliced, computed) = match sequence {
+                Some(DpiSequence::Declared { ty, slice }) => (Some(ty), slice, None),
+                Some(DpiSequence::Computed { width, four_state }) => {
+                    (None, false, Some((width, four_state)))
+                }
+                None => (None, false, None),
+            };
             // A fixed array can use a heap sequence to trace its record
             // fields. Its bounds still come from the SV declaration.
             let fixed = actual_type
@@ -1177,8 +1213,8 @@ impl<'m> Ff<'_, 'm> {
                 .is_some_and(|(bounds, _)| bounds.is_some())
                 // A slice of a dynamic array has fixed size and can
                 // supply an unsized output formal (7.4.5, 7.7).
-                || sequence.is_some_and(|s| s.slice && s.ty.sequence_layout()
-                    .is_some_and(|layout| layout.kind == sv::ir::ContainerKind::Dynamic));
+                || sliced && actual_type.and_then(|ty| ty.sequence_layout())
+                    .is_some_and(|layout| layout.kind == sv::ir::ContainerKind::Dynamic);
             let mut output_bound = None;
             let output = if !formal.is_input() && !fixed {
                 // A sized output is assigned to the caller on return. Its
@@ -1193,7 +1229,7 @@ impl<'m> Ff<'_, 'm> {
                 if let sv::ir::ContainerKind::Queue { capacity } = layout.kind
                     && capacity != 0
                 {
-                    if sequence.is_some_and(|sequence| sequence.slice) {
+                    if sliced {
                         // Slices require an exact size match on copy-out.
                         layout.kind = sv::ir::ContainerKind::Queue { capacity: 0 };
                     } else if left.abs_diff(right) >= capacity {
@@ -1224,7 +1260,7 @@ impl<'m> Ff<'_, 'm> {
                     // A slice has a new outer dimension, even when it spans
                     // the whole array. Use its captured length and preserve
                     // the bounds of any inner rows (7.4.5, H.12.1).
-                    let slice = dimension == 0 && sequence.is_some_and(|s| s.slice);
+                    let slice = dimension == 0 && sliced;
                     if let Some((left, right)) = fixed.filter(|_| !slice) {
                         let left = i32::try_from(left).map_err(|_| mismatch())?;
                         let right = i32::try_from(right).map_err(|_| mismatch())?;
@@ -1244,7 +1280,8 @@ impl<'m> Ff<'_, 'm> {
                     ty = next;
                 }
             }
-            let declared = actual_type.and_then(|ty| ty.sequence_element_layout());
+            let declared =
+                computed.or_else(|| actual_type.and_then(|ty| ty.sequence_element_layout()));
             let width = if formal.open_packed() {
                 declared.map_or(0, |(width, _)| width)
             } else {

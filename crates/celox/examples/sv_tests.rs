@@ -8046,6 +8046,96 @@ void fill(const svOpenArrayHandle row) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_typed_dynamic_patterns_supply_the_open_array() {
+        let sv = r#"module top;
+    typedef struct { int n; real scale; } item_t;
+    typedef item_t list_t[];
+    import "DPI-C" context function int inspect(input item_t data[]);
+    import "DPI-C" function int direct(input item_t data[]);
+    item_t x;
+    int calls;
+    function automatic int pick();
+        ++calls;
+        return 7;
+    endfunction
+    initial begin
+        typedef list_t local_t;
+        x = '{5, 3.5};
+        if (inspect(local_t'{x, '{pick(), 1.5}}) != 1 || calls != 1)
+            $fatal(1, "positional pattern");
+        if (direct(list_t'{1:'{7, 1.5}, 0:x}) != 1)
+            $fatal(1, "indexed pattern");
+        if (inspect(list_t'{}) != 0)
+            $fatal(1, "empty pattern");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int inspect(const svOpenArrayHandle data) {
+    if (svDimensions(data) != 1) return -1;
+    if (svSize(data, 1) == 0) return 0;
+    if (svSize(data, 1) != 2 || svLeft(data, 1) != 0 || svRight(data, 1) != 1)
+        return -1;
+    const item_t *a = svGetArrElemPtr1(data, 0);
+    const item_t *b = svGetArrElemPtr1(data, 1);
+    return a && b && a->n == 5 && a->scale == 3.5 &&
+        b->n == 7 && b->scale == 1.5;
+}
+int direct(const svOpenArrayHandle data) { return inspect(data); }"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+
+        let duplicate = sv.replace("0:x", "1:x");
+        let error = run_dpi(&duplicate, c, false).unwrap_err();
+        assert!(
+            error.contains("duplicate assignment pattern key"),
+            "{error}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_typed_dynamic_patterns_keep_the_packed_width() {
+        let sv = r#"module top;
+    typedef logic [80:0] word_t;
+    typedef word_t words_t[];
+    import "DPI-C" context function int inspect(input logic [] data[]);
+    words_t absent;
+    bit choose_empty;
+    initial begin
+        choose_empty = 1;
+        if (inspect(choose_empty ? absent : words_t'{1}) != 0)
+            $fatal(1, "null sequence");
+        if (inspect(words_t'{}) != 0)
+            $fatal(1, "empty pattern");
+        if (inspect(words_t'{{81{1'b1}}}) != 2)
+            $fatal(1, "one replicated word");
+        if (inspect(words_t'{81'h12345_00000100_0000001f}) != 1)
+            $fatal(1, "wide packed element");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int inspect(const svOpenArrayHandle data) {
+    if (svDimensions(data) != 1 || svSize(data, 0) != 81) return -1;
+    if (svSize(data, 1) == 0) return 0;
+    if (svSize(data, 1) != 1) return -1;
+    svLogicVecVal value[3] = {{0}};
+    svGetLogicArrElem1VecVal(value, data, 0);
+    if (value[0].aval == 0xffffffffu && value[1].aval == 0xffffffffu &&
+        value[2].aval == 0x1ffff && !(value[0].bval | value[1].bval | value[2].bval))
+        return 2;
+    return value[0].aval == 31 && value[1].aval == 256 &&
+        value[2].aval == 0x12345 && !value[2].bval;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_dynamic_record_casts_use_the_result_bounds() {
         let sv = r#"module top;
     typedef struct { int n; real scale; } item_t;

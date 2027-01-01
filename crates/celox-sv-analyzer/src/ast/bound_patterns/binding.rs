@@ -32,6 +32,10 @@ pub(in crate::ast) fn prepare_native(
     };
     if let [item] = items.as_slice()
         && item.key.is_none()
+        // PatternReplication starts at the pattern itself. In
+        // '{{N{bit_value}}} the inner packed replication starts later
+        // and supplies one element (10.9.1, 11.4.12.1).
+        && native.expression(item.value).tokens.start == native.expression(root).tokens.start
         && let ExprKind::Replication { count, expressions } = &native.expression(item.value).kind
     {
         return Ok(Plan {

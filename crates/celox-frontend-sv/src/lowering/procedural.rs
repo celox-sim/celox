@@ -215,9 +215,16 @@ struct FixedMemory<'a> {
 /// A DPI slice keeps the element layout of its source, but a slice of a
 /// bounded queue is not itself subject to that bound (7.6, 7.10.1).
 #[derive(Clone, Copy)]
-pub(super) struct DpiSequence<'a> {
-    pub(super) ty: &'a sv::ast::Type,
-    pub(super) slice: bool,
+pub(super) enum DpiSequence<'a> {
+    Declared {
+        ty: &'a sv::ast::Type,
+        slice: bool,
+    },
+    /// A computed input has no source declaration to recover after hoisting.
+    Computed {
+        width: usize,
+        four_state: bool,
+    },
 }
 
 /// The variables and subroutines of the module being lowered.
@@ -815,7 +822,7 @@ impl<'a> ProcModule<'a> {
             if dpi_arrays && let Some(layout) = r#type.container() {
                 dpi_sequence_layouts.insert(
                     id,
-                    DpiSequence {
+                    DpiSequence::Declared {
                         ty: layout,
                         slice: false,
                     },
