@@ -1280,6 +1280,95 @@ fn hit(bins: Vec<(String, u64)>) -> Vec<(String, u64)> {
 }
 
 sv_backends! {
+    /// 19.3: one postponed sample per receiver per slot, even for
+    /// instances constructed by repeated calls at the same site.
+    fn spawned_strobe_keeps_the_receiver_until_slot_end(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+class C;
+    bit clk, d;
+    covergroup cg @(posedge clk);
+        type_option.strobe = 1;
+        cp: coverpoint d { bins lo = {0}; bins hi = {1}; }
+    endgroup
+    function new; cg = new; endfunction
+endclass
+module Top;
+    C a[2];
+    initial begin
+        for (int i = 0; i < 2; i++) a[i] = new;
+        #1;
+        for (int i = 0; i < 2; i++) a[i].clk = 1;
+        a[0].cg.sample();
+        #0 a[0].clk = 0;
+        #0 a[0].clk = 1;
+        a[0].d = 1;
+        #1 a[1].clk = 0;
+        #1 a[1].clk = 1;
+        a[1].d = 1;
+    end
+endmodule
+"#;
+        }
+        @build simulation(source).four_state(true);
+        sim.run_until(1).unwrap();
+        let report = sim.coverage();
+        let name = "$unit::C::cg";
+        assert_eq!(samples(&report, name), [2, 1]);
+        assert_eq!(bins(&report, name, 0, "cp"), [("lo".into(), 1), ("hi".into(), 1)]);
+        assert_eq!(bins(&report, name, 1, "cp"), [("lo".into(), 1), ("hi".into(), 0)]);
+        let checkpoint = sim.checkpoint().unwrap();
+        sim.run_until(4).unwrap();
+        let final_report = sim.coverage();
+        assert_eq!(samples(&final_report, name), [2, 2]);
+        assert_eq!(bins(&final_report, name, 1, "cp"), [("lo".into(), 1), ("hi".into(), 1)]);
+        sim.restore(&checkpoint).unwrap();
+        sim.run_until(4).unwrap();
+        assert_eq!(sim.coverage(), final_report);
+    }
+
+    fn spawned_strobe_in_package_and_unit_observes_nba(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+package p;
+    bit clk, d;
+    covergroup pg @(posedge clk);
+        type_option.strobe = 1;
+        cp: coverpoint d { bins hi = {1}; }
+    endgroup
+endpackage
+bit clk, d;
+covergroup ug @(posedge clk);
+    type_option.strobe = 1;
+    cp: coverpoint d { bins hi = {1}; }
+endgroup
+module Top;
+    p::pg x[2];
+    ug y;
+    initial begin
+        for (int i = 0; i < 2; i++) x[i] = new;
+        y = new;
+        #1 p::clk = 1;
+        clk = 1;
+        p::d <= 1;
+        d <= 1;
+    end
+endmodule
+"#;
+        }
+        @build simulation(source).four_state(false);
+        sim.run_until(2).unwrap();
+        let report=sim.coverage();
+        for (name,count) in [("p::pg",2),("$unit::ug",1)] {
+            assert_eq!(samples(&report,name),vec![1;count]);
+            for i in 0..count {
+                assert_eq!(bins(&report,name,i,"cp"),[("hi".into(),1)]);
+            }
+        }
+    }
+}
+
+sv_backends! {
     /// 19.5, 19.5.1: a coverpoint with bins of values and ranges counts a
     /// sample in every bin that holds its value; `$` is the lowest or the
     /// highest value of the coverpoint. The coverpoint is named by its
