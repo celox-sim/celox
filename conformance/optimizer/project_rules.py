@@ -13,6 +13,7 @@ import algebraic_rules
 import alias_rules
 import array_search_rules
 import block_rules
+import builder_rules
 import bypass_rules
 import case_rules
 import circular_rules
@@ -378,7 +379,7 @@ def _parts(root, mir=None):
     yield read(segment_rules, SIR, memory / "commit_ops.rs")
     yield read(process_rules, SIR, passes.parent / "pipeline/builder.rs", sir)
     yield read(hoist_rules, SIR, passes / "analysis/shared.rs")
-
+    yield read(builder_rules, SIR, passes.parent / "pipeline/builder.rs")
     yield read(block_rules, SIR, memory / "block_opt.rs", passes / "control_flow/pass_optimize_blocks.rs")
     yield read(split_rules, SIR, memory / "pass_split_coalesced_stores.rs")
 
