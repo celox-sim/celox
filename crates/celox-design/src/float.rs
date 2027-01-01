@@ -30,6 +30,48 @@ pub fn eval_float_binary(op: B, precision: P, lhs: u64, rhs: u64) -> u64 {
     }
 }
 
+/// Convert between an integer wider than one word and a real or shortreal.
+/// Pass only known bits. X and Z bits convert to zero before rounding.
+///
+/// # Panics
+/// The operation must convert between an integer and a floating-point type.
+pub fn eval_wide_float_unary(
+    op: U,
+    precision: P,
+    known: num_bigint::BigUint,
+) -> num_bigint::BigUint {
+    use num_bigint::{BigInt, BigUint};
+    use num_traits::{FromPrimitive, ToPrimitive};
+    match op {
+        U::FromSigned { width } | U::FromUnsigned { width } => {
+            let negative = matches!(op, U::FromSigned { .. }) && known.bit(width as u64 - 1);
+            let mut integer = BigInt::from(known);
+            if negative {
+                integer -= BigInt::from(1u8) << width;
+            }
+            // num-bigint handles midpoint ties and overflow to infinity.
+            // Convert directly to the requested precision to avoid double rounding.
+            match precision {
+                P::F32 => BigUint::from(integer.to_f32().unwrap().to_bits()),
+                P::F64 => BigUint::from(integer.to_f64().unwrap().to_bits()),
+            }
+        }
+        U::ToSigned { width, round } | U::ToUnsigned { width, round } => {
+            let bits = known.iter_u64_digits().next().unwrap_or_default();
+            let real = match precision {
+                P::F32 => f64::from(f32::from_bits(bits as u32)),
+                P::F64 => f64::from_bits(bits),
+            };
+            let rounded = if round { real.round() } else { real.trunc() };
+            let integer = BigInt::from_f64(rounded).unwrap_or_default();
+            // Mask after rounding so negatives wrap at the destination width.
+            let bits = integer & ((BigInt::from(1u8) << width) - 1u8);
+            bits.into_parts().1
+        }
+        _ => unreachable!("only integer conversions have a wide floating point operand"),
+    }
+}
+
 pub fn eval_float_unary(op: U, precision: P, value: u64) -> u64 {
     let x = match precision {
         P::F32 => f32::from_bits(value as u32) as f64,
@@ -241,6 +283,29 @@ mod tests {
             assert_eq!(eval_float_unary(U::ToBool, p, bits(-0.0)), 0);
         }
     }
+    #[test]
+    fn wide_integer_rounding_preserves_low_bits_and_signedness() {
+        use num_bigint::BigUint;
+        let one = BigUint::from(1u8);
+        let midpoint = (&one << 100usize) + (&one << 76usize);
+        let top = 2.0f32.powi(100).to_bits();
+        let convert = |v| eval_wide_float_unary(U::FromUnsigned { width: 101 }, P::F32, v);
+        assert_eq!(convert(midpoint.clone()), BigUint::from(top));
+        // Going through f64 first would lose the last bit.
+        assert_eq!(convert(midpoint + 1u8), BigUint::from(top + 1));
+        let round = U::ToSigned {
+            width: 97,
+            round: true,
+        };
+        let result = eval_wide_float_unary(round, P::F64, (-3.5f64).to_bits().into());
+        assert_eq!(result, (&one << 97usize) - 4u8);
+        let op = U::FromSigned { width: 97 };
+        assert_eq!(
+            eval_wide_float_unary(op, P::F64, result),
+            BigUint::from((-4.0f64).to_bits())
+        );
+    }
+
     #[test]
     fn real_integer_rounding_and_bit_truncation() {
         for (x, expected) in [

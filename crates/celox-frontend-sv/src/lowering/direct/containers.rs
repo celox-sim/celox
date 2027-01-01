@@ -447,8 +447,20 @@ impl Context<'_> {
                 values.push(constant(depth.into()));
                 values.push(constant(element_bits.map_or(heap::STRING_BITS, u64::from)));
             }
-            ConvertElements { signed } => {
-                values.push(constant(u64::from(signed)));
+            ConvertElements {
+                signed,
+                wide_source,
+                wide_target,
+            } => {
+                values.extend(
+                    containers::conversion_parameters(
+                        signed,
+                        wide_source,
+                        wide_target,
+                        self.four_state,
+                    )
+                    .map(constant),
+                );
             }
             Bound { depth } => values.push(constant(depth.into())),
             IndexedSlice { span, .. } => values.push(constant(span as u64)),

@@ -1356,7 +1356,7 @@ pub(super) fn assignment_value(
                 expression_types::type_of(tree, session, id, native, dims)?;
             }
             if concatenation
-                && target.layout.handle.is_none()
+                && (target.layout.handle.is_none() || target.record.is_some())
                 && let Some(part) = numeric_array_item(id, tree, session, dims, target)?
             {
                 parts.push(Some(target.layout.clone()));
@@ -1467,9 +1467,9 @@ fn numeric_array_item(
         .map_err(|_| {
             unsupported("incompatible numeric element of an unpacked array concatenation")
         })?;
-    let (layout, value) = if let Some(item) = native_type(id, native, tree, session, dims)? {
+    let (item, value) = if let Some(item) = native_type(id, native, tree, session, dims)? {
         (
-            item.layout.clone(),
+            item,
             expression_binding::array_value(id, native, tree, session, dims)?,
         )
     } else {
@@ -1486,16 +1486,18 @@ fn numeric_array_item(
             "numeric concatenation item",
         )?;
         let value = fixed_array_literal(id, tree, &session.types, dims, &item)?;
-        (item.layout.clone(), value)
+        (item, value)
     };
-    if layout.handle.is_some() {
-        return Err(unsupported(
-            "wide element conversion in an unpacked array concatenation",
-        ));
-    }
+    // Numeric elements wider than a word use a record whose handle is
+    // unsigned and two-state. Convert the declared field, not that handle.
+    let wide = |array: &ContainerType| array.record.as_ref().map(|record| record.fields[0]);
+    let shape = |field: crate::system_functions::ObjectField| (field.width, field.four_state);
+    let source_field = wide(&item);
     Ok(Some(call(
         ContainerOp::ConvertElements {
-            signed: layout.signed,
+            signed: source_field.map_or(item.layout.signed, |field| field.signed),
+            wide_source: source_field.map(shape),
+            wide_target: wide(target).map(shape),
         },
         ContainerLayout {
             kind: ContainerKind::Dynamic,

@@ -8046,6 +8046,43 @@ void fill(const svOpenArrayHandle row) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_wide_concatenation_items_preserve_signed_values_and_unknowns() {
+        let sv = r#"module top;
+    typedef logic [96:0] words_t[];
+    import "DPI-C" context function int check_words(input logic [96:0] words[], input int states);
+    logic signed [80:0] values[];
+    byte smalls[4:4];
+    initial begin
+        values = new[2];
+        values[0] = -2;
+        values[1] = {1'bz, 76'b0, 4'bx01z};
+        smalls[4] = -3;
+        if (!check_words(words_t'({values, smalls}), 4))
+            $fatal(1, "wide concatenation");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int check_words(const svOpenArrayHandle words, int states) {
+    if (svSize(words, 0) != 97 || svSize(words, 1) != 3)
+        return 0;
+    svLogicVecVal a[4] = {{0}}, b[4] = {{0}}, c[4] = {{0}};
+    svGetLogicArrElem1VecVal(a, words, 0);
+    svGetLogicArrElem1VecVal(b, words, 1);
+    svGetLogicArrElem1VecVal(c, words, 2);
+    unsigned mask = states == 4 ? ~0u : 0;
+    return a[0].aval == ~1u && a[2].aval == ~0u && a[3].aval == 1 &&
+        b[0].aval == (2u | (mask & 8u)) && b[0].bval == (mask & 9u) &&
+        b[2].aval == 0 && b[2].bval == (mask & 0xffff0000u) &&
+        b[3].aval == 0 && b[3].bval == (mask & 1u) &&
+        c[0].aval == ~2u && c[2].aval == ~0u && c[3].aval == 1;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+        run_dpi(&sv.replace("smalls}), 4", "smalls}), 2"), c, false).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_concatenated_arrays_convert_each_numeric_element() {
         let sv = r#"module top;
     typedef int list_t[];
