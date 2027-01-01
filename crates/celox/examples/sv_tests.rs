@@ -6602,6 +6602,70 @@ endmodule"#;
         let c = r#"#include "sv_dpi.h"
 int examine(const svBitVecVal *data) { return data[0]; }"#;
         run_dpi(sv, c, true).unwrap();
+        let direct = sv.replace("N = width();", "N = get_defaults().n;");
+        run_dpi(&direct, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_copy_in_extends_the_actual_before_converting_to_the_formal() {
+        let sv = r#"module top;
+    import "DPI-C" pure function int scalar(input int a, input int unsigned b);
+    import "DPI-C" function int area(input int a, input int unsigned b,
+                                     input bit signed [31:0] c, input bit [31:0] d);
+    bit [7:0] v;
+    bit signed [3:0] s;
+    function automatic bit signed [3:0] small_value();
+        return s;
+    endfunction
+    wire [31:0] result = scalar(v[3:0], s);
+    initial begin
+        v = 8'hba;
+        s = -6;
+        #1;
+        if (result != 1) $fatal(1, "scalar");
+        if (!area(v[3:0], small_value(), 4'ha, 4'sha)) $fatal(1, "area");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int scalar(int a, unsigned int b) { return a == 10 && b == (unsigned int)-6; }
+int area(int a, unsigned int b, const svBitVecVal *c, const svBitVecVal *d) {
+    return scalar(a, b) && c[0] == 10 && d[0] == (unsigned int)-6;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_actuals_select_members_of_function_results_once() {
+        let sv = r#"module top;
+    typedef struct packed { bit [15:8] data; bit valid; } header_t;
+    typedef struct { byte delta; header_t hdr; } item_t;
+    typedef struct { int prefix; item_t item; bit tail; } result_t;
+    import "DPI-C" function int examine(input int delta, input bit [3:0] upper);
+    int calls;
+    function automatic result_t make(input int n);
+        calls++;
+        make.prefix = -1;
+        make.item.delta = n;
+        make.item.hdr.data = 8'hbd;
+        make.item.hdr.valid = 1;
+        make.tail = 0;
+    endfunction
+    initial begin
+        int ok;
+        calls = 0;
+        ok = examine(make(-7).item.delta, make(0).item.hdr.data[12+:4]);
+        if (!ok || calls != 2) $fatal(1, "arguments %d calls %d", ok, calls);
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int examine(int delta, const svBitVecVal *upper) {
+    return delta == -7 && (upper[0] & 15) == 11;
+}"#;
+        run_dpi(sv, c, true).unwrap();
     }
 
     #[cfg(unix)]

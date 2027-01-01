@@ -3592,3 +3592,47 @@ endmodule
   (assert_eq repeated 277)
   (assert_eq empty 0)
   (assert_eq calls 1))
+
+; A returned structure acts as a variable of its declared type
+; (IEEE 1800-2023 13.4.1). A select evaluates its receiver once.
+(case function_result_members
+  (source "result_members.sv" #"
+    module Top(output int calls, delta, upper, sign, width, ascending, missing);
+      typedef struct packed { bit [15:8] data; bit valid; } header_t;
+      typedef struct { byte delta; header_t hdr; bit [10:17] rev; } item_t;
+      typedef struct { int prefix; item_t item; bit tail; } rec_t;
+      function automatic rec_t get(input int n);
+        calls++;
+        get.prefix = -1;
+        get.item.delta = n;
+        get.item.rev = 8'ha5;
+        get.item.hdr.data = 8'hbd;
+        get.item.hdr.valid = 1;
+        get.tail = 0;
+      endfunction
+      function automatic header_t fields();
+        return {8'ha3, 1'b1};
+      endfunction
+      localparam int N = fields().data[11:8];
+      bit [N-1:0] word;
+      int index;
+      initial begin
+        calls = 0;
+        delta = get(-7).item.delta;
+        upper = get(0).item.hdr.data[12+:4];
+        sign = get(-4).item.delta[7];
+        width = $bits(word);
+        index = 10;
+        ascending = get(0).item.rev[index+:4];
+        missing = get(0).item.rev[5];
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0)
+  (assert_eq calls 5)
+  (assert_eq delta 0xfffffff9)
+  (assert_eq upper 11)
+  (assert_eq sign 1)
+  (assert_eq width 3)
+  (assert_eq ascending 10)
+  (assert_eq missing 0))

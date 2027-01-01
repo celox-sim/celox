@@ -476,6 +476,17 @@
     },
     {
       "category": "Types",
+      "detail": "unpacked_structs::function_result_members at 3633:3: assert_eq delta: expected 0xfffffff9, got 0xf9",
+      "expectation": "Simulation",
+      "name": "unpacked_structs::function_result_members",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "unpacked_structs::handle_members_survive_heap_collections at 766:3: expect_output: expected [91, 107, 101, 112, 116, 93, 32, 91, 110, 97, 109, 101, 93, 32, 91, 50, 57, 57, 57, 93, 32, 91, 50, 57, 57, 57, 33, 93, 32, 49, 32, 51, 48, 48, 48, 10], got [91, 32, 93, 32, 91, 110, 97, 109, 101, 93, 32, 91, 32, 93, 32, 91, 50, 57, 57, 57, 33, 93, 32, 49, 32, 51, 48, 48, 48, 10]",
       "expectation": "Simulation",
       "name": "unpacked_structs::handle_members_survive_heap_collections",

@@ -134,6 +134,7 @@ fn selection_in(
 ) -> Converted<Selection> {
     let mut scope = dimensions.clone();
     let mut shape = procedural::dimensions_from_type(ty);
+    let two_state_scalar = normalize_single && shape.unpacked.is_empty() && shape.is_2state;
     if normalize_single
         && shape.unpacked.is_empty()
         && shape.packed.len() == 1
@@ -243,7 +244,8 @@ fn selection_in(
     } else {
         (Vec::new(), None)
     };
-    let lvalue = match (parts.len(), suffix.is_empty()) {
+    let two_state_select = two_state_scalar && parts.len() == 1;
+    let mut lvalue = match (parts.len(), suffix.is_empty()) {
         (1, true) => LValue::Ident(key.to_owned()),
         (_, true) => packed_structs::whole_member(tree, parts, None, &scope)?,
         (1, false) => direct::select_suffix(
@@ -265,6 +267,9 @@ fn selection_in(
             })?
         }
     };
+    if two_state_select && let LValue::Select { is_2state, .. } = &mut lvalue {
+        *is_2state = true;
+    }
     Ok(Selection {
         lvalue,
         guards,

@@ -28,6 +28,7 @@ const MAX_DEPTH: usize = 64;
 /// A function whose calls in constant expressions are evaluated.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ConstantFunction {
+    declared_result: Option<Arc<Type>>,
     params: Vec<(String, crate::ir::Type)>,
     argument_names: Vec<String>,
     argument_defaults: Vec<Option<Expr>>,
@@ -158,6 +159,12 @@ pub(super) fn argument_names(functions: &ConstantFunctions) -> HashMap<String, V
 }
 
 impl ConstantFunctions {
+    /// The result declaration is available while binding parameter
+    /// expressions, before the module's ordinary signatures are complete.
+    pub(super) fn result_type(&self, name: &str) -> Option<&Type> {
+        self.functions.get(name)?.declared_result.as_deref()
+    }
+
     pub(crate) fn returns_real(&self, name: &str) -> bool {
         self.functions
             .get(name)
@@ -591,6 +598,7 @@ impl ConstantFunctions {
                 (
                     name(function_name),
                     ConstantFunction {
+                        declared_result: function.declared_result.clone(),
                         argument_names: function.argument_names.clone(),
                         argument_defaults: function
                             .argument_defaults
@@ -1992,6 +2000,10 @@ fn collect_module_constant_functions(
             Some((
                 subroutine.name.clone(),
                 ConstantFunction {
+                    declared_result: dimensions
+                        .function_return_types
+                        .get(&subroutine.name)
+                        .and_then(|metadata| metadata.declared_result.clone()),
                     argument_names: subroutine
                         .params
                         .iter()
