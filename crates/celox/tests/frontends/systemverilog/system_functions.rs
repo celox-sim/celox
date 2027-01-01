@@ -1948,18 +1948,40 @@ fn rejects_coverage_calls_whose_result_is_not_known() {
     }
 }
 
-/// A system task that IEEE 1800-2023 defines and Celox does not support is
-/// reported by its name where it is called, as the reference page says with
-/// this example.
 #[test]
-fn known_unsupported_system_tasks_are_reported_by_name() {
+fn pla_memory_dimensions_must_ascend() {
     let source = "module Top(output logic y);
-        reg [1:0] memory[2]; reg [1:0] a, b;
+        reg [1:0] memory[1:2]; reg [1:2] a, b;
         initial $async$and$array(memory, a, b);
         assign y = 1'b0;
     endmodule";
     let error = build_error(source);
-    assert!(error.contains("$async$and$array"), "{error}");
+    assert!(
+        error.contains("$async$and$array") && error.contains("ascending"),
+        "{error}"
+    );
+}
+
+sv_backends! {
+    fn sync_pla_evaluates_an_update_once(sim) {
+        @setup {
+            let source = r#"module Top(output logic [1:2] a, y);
+    logic [1:2] m[1:2];
+    initial begin
+        m[1] = 2'b10;
+        m[2] = 2'b01;
+        a = 1;
+        $sync$and$array(m, a++, y);
+    end
+endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("pla.sv"))], "Top").four_state(true);
+        sim.run_until(1).unwrap();
+        let a = sim.signal("a");
+        let y = sim.signal("y");
+        assert_eq!(sim.get(a), BigUint::from(2u8));
+        assert_eq!(sim.get(y), BigUint::from(1u8));
+    }
 }
 
 /// A constant function ignores its system task calls (IEEE 1800-2023

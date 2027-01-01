@@ -10,13 +10,12 @@ For setup and a first simulation, start with [SystemVerilog Support](./systemver
 
 Celox implements SystemVerilog as specified by IEEE Std 1800™-2023.
 This page does not restate the standard.
-It organizes every difference into five categories:
+It groups differences into four categories.
 
-1. **Unsupported features** have no implemented form.
-2. **Partially supported features** work for specific forms, types or contexts.
-3. **Narrow limitations** — specific edge-case restrictions in features that otherwise follow the standard.
-4. **Intentional deviations** — split into [deviations affecting standard-conforming code](#deviations-standard-code) and [permissive acceptance of non-standard code](#deviations-nonstandard-code).
-5. **Implementation-defined choices and the Celox execution model** — tool choices where the standard leaves behavior unspecified, plus Celox's Rust `Simulator` / `Simulation` split, host clocks, multiple top modules, checkpoints, memory files, mixed-language designs, and DPI-C registration.
+1. **Partially supported features** work for specific forms, types or contexts.
+2. **Narrow limitations** — specific edge-case restrictions in features that otherwise follow the standard.
+3. **Intentional deviations** — split into [deviations affecting standard-conforming code](#deviations-standard-code) and [permissive acceptance of non-standard code](#deviations-nonstandard-code).
+4. **Implementation-defined choices and the Celox execution model** — tool choices where the standard leaves behavior unspecified, plus Celox's Rust `Simulator` / `Simulation` split, host clocks, multiple top modules, checkpoints, memory files, mixed-language designs, and DPI-C registration.
 
 ### Conformance scope: standard vs. non-standard code
 
@@ -25,15 +24,10 @@ It organizes every difference into five categories:
 
 Measured conformance is published on the [verification page](/verification/).
 
-For SystemVerilog, **Not supported** lists forms allowed by IEEE 1800-2023.
-For example, an interface can contain another interface instance, but
-the standard forbids module instances inside interfaces (25.3).
+## Finding unsupported forms {#what-is-not-supported}
 
-## Unsupported features {#what-is-not-supported}
-
-Celox does not implement the 16 programmable logic array (PLA) modeling
-tasks (20.16). This includes synchronous and asynchronous calls such as
-`$sync$or$plane` and `$async$and$array`.
+See [Partially supported features](#partial-support) and [Narrow limitations](#narrow-limitations)
+for forms permitted by IEEE 1800-2023 that Celox cannot handle.
 
 ## Partially supported features {#partial-support}
 
@@ -49,11 +43,11 @@ tasks (20.16). This includes synchronous and asynchronous calls such as
 | `inside` expressions (11.4.13) | Individual values, ranges, fixed arrays and subarrays, dynamic arrays, queues and associative arrays. Integral pairs use `==?`. Comparisons with a `real` or `shortreal` use `==` | Arrays of handles and fixed-array expressions with side effects |
 | `case … inside` (12.5.4) | Individual values, ranges, fixed arrays and subarrays, dynamic arrays, queues and associative arrays. An associative array contributes its values. The first matching arm wins | Arrays of handles and nested dynamic containers |
 | Assertion control (20.11) | `$asserton` and `$assertoff` without arguments in a module's `initial` block | `$assertkill`, `$assertcontrol` and arguments that select a scope or assertion. See [assertion controls](#sampled-values) |
+| PLA tasks (20.16) | All 16 synchronous and asynchronous tasks, including `$sync$and$array` and `$async$or$plane` | Terms or memory words with multiple packed dimensions and memories over 65,536 bits. Asynchronous tasks also exclude calls outside `initial`, input expressions with side effects and local outputs |
 | Formatted display (21.2.1) | `$display("%0t", $time)` | Printing a packed union with `%p`. See [formatting restrictions](#formatted-output-to-strings) |
 | Value change monitoring (21.2.3) | `$monitor("%0d %b", v + 1, a[1])` reports changes in the argument values. Changing only `a[0]` does not trigger a report. Fixed array elements and packed slices are also supported | Time queries combined with variables, such as `$time + v`. See [monitor restrictions](#formatted-output-to-strings) |
 | Optional system tasks and functions (Annex D) | `$sreadmemb` and `$sreadmemh` load memory from strings (D.14) | `$countdrivers`, `$save` and `$restart`, among others |
 
-Annex D is informative. Its tasks and functions are optional (D.1).
 Celox reports unimplemented calls by name even in unused code.
 
 ### Ports, nets, `defparam`, and gate primitives {#ports-and-gates}

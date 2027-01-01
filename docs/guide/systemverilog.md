@@ -8,7 +8,7 @@ definition whose paths end in `.sv` or `.svh` as SystemVerilog.
 Celox follows IEEE Std 1800™-2023.
 Instead of restating the standard, the
 [conformance and deviations page](./systemverilog-reference) separates
-**unsupported features**, **partially supported features**, **narrow limitations**, and **intentional deviations**.
+**partially supported features**, **narrow limitations**, and **intentional deviations**.
 Valid IEEE 1800-2023 code not listed there behaves as the standard specifies
 (an unlisted difference is a bug). Default mode accepts several
 warn-by-default compatibility relaxations; in strict mode (`strict = true` /
@@ -83,8 +83,7 @@ For a partially supported feature, check the specific form and data type you use
 
 | Category | Summary | Reference |
 | --- | --- | --- |
-| **Not supported** | PLA modeling tasks (20.16) | [Unsupported features](./systemverilog-reference#what-is-not-supported) |
-| **Partially supported** | Examples include checkers, timing checks, pulse filtering and cancellation, `disable`, `fork`, `inside`, `case … inside`, interfaces, classes, assertions, coverage and system tasks | [Partially supported features](./systemverilog-reference#partial-support) |
+| **Partially supported** | Examples include checkers, timing checks, pulse filtering and cancellation, `disable`, `fork`, `inside`, `case … inside`, interfaces, classes, assertions, coverage and system tasks such as PLA modeling | [Partially supported features](./systemverilog-reference#partial-support) |
 | **Narrow limitations** | Specific restrictions such as non-ANSI port expressions, and loop unrolling bounds | [Narrow limitations](./systemverilog-reference#narrow-limitations) |
 | **Deviations (standard code)** | Deliberate differences on valid IEEE 1800-2023 code: program continuous assignment region, cross-module interface static storage, procedural `assign` override timing, run-time `%p`, and `$exit` warnings | [Deviations affecting standard code](./systemverilog-reference#deviations-standard-code) |
 | **Permissive non-standard acceptance** | Optional/warn-by-default relaxations (`strict = true` / `--strict` promotes warnings to errors) plus non-standard extensions such as variable `force` selects and `$psprintf` | [Permissive non-standard acceptance](./systemverilog-reference#deviations-nonstandard-code) |
@@ -148,7 +147,7 @@ See [TypeScript examples](./writing-tests#coverage),
 
 ## Find a specific behavior {#semantics-worth-knowing}
 
-- [Unsupported features](./systemverilog-reference#what-is-not-supported)
+- [Finding unsupported forms](./systemverilog-reference#what-is-not-supported)
 - [Partially supported features](./systemverilog-reference#partial-support)
 - [Narrow limitations](./systemverilog-reference#narrow-limitations)
 - [Deviations affecting standard-conforming code](./systemverilog-reference#deviations-standard-code)
