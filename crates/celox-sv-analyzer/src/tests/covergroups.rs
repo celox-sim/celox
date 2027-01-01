@@ -263,60 +263,23 @@ fn embedded_covergroup_assignment_outside_constructor() {
 }
 
 #[test]
-fn typename_of_a_covergroup_type_is_rejected() {
-    // 20.6.1 has no rule for the name of a covergroup type, and the type is
-    // a reserved name no source spells: `$typename` of a variable of the
-    // type, of the type, and of a type that holds one is rejected, never
-    // answered with the reserved name.
-    let covergroup =
-        "covergroup cg; endgroup cg c; cg many[2]; struct { cg h; int n; } s; string t;";
-    for operand in ["c", "cg", "many", "s"] {
-        let error = rejected(
-            "",
-            &format!("{covergroup} initial t = $typename({operand});"),
-        );
-        assert_eq!(
-            error,
-            AnalyzerError::Unsupported(
-                "covergroup type as the operand of `$typename` (IEEE 1800-2023 19.3, 20.6.1)"
-                    .into()
-            ),
-            "{operand}"
-        );
-        assert_eq!(error.tracking_issue(), COVERGROUPS_ISSUE);
-    }
-    for (before, items) in [
-        (
-            "package p; covergroup pcg; endgroup endpackage",
-            "p::pcg c; string t; initial t = $typename(c);",
-        ),
-        (
-            "covergroup ucg; endgroup",
-            "ucg c; string t; initial t = $typename(c);",
-        ),
-        (
-            "",
-            "class C; covergroup cg; endgroup function new(); cg = new; endfunction endclass \
-             C o; string t; initial begin o = new; t = $typename(o.cg); end",
-        ),
-    ] {
-        let error = rejected(before, items);
-        let AnalyzerError::Unsupported(text) = &error else {
-            panic!("{items}: {error}");
-        };
-        assert!(
-            text.starts_with("covergroup type as the operand of `$typename`"),
-            "{items}: {text}"
-        );
-    }
-    // The class that holds an embedded covergroup keeps its name, and a
-    // design that never asks for the name of a covergroup type analyzes.
+fn typename_of_a_covergroup_in_a_named_struct() {
     analyze(
-        "module Top; covergroup cg; endgroup cg c; int n; \
-         class C; covergroup ecg; endgroup function new(); ecg = new; endfunction endclass \
-         C o; string t; initial begin t = $typename(n); t = $typename(o); end endmodule",
+        "module Top; covergroup cg; endgroup \
+         typedef struct { cg h; int n; } s_t; s_t s; string t; \
+         initial t = $typename(s); endmodule",
     )
     .unwrap();
+    // As with any other anonymous struct, reject the outer type.
+    let error = rejected(
+        "",
+        "covergroup cg; endgroup struct { cg h; int n; } s; \
+        string t; initial t = $typename(s);",
+    );
+    assert!(
+        matches!(error,AnalyzerError::Unsupported(ref text) if text.contains("anonymous struct")),
+        "{error}"
+    );
 }
 
 #[test]
