@@ -14,11 +14,14 @@ import alias_rules
 import bypass_rules
 import case_rules
 import commit_rules
+import concat_merge_rules
+import concat_rules
 import dce_rules
 import fold_rules
 import forwarding_rules
 import gvn_rules
 import if_rules
+import local_rules
 import logic_rules
 import memory_rules
 import motion_rules
@@ -335,8 +338,10 @@ def _parts(root, mir=None):
     yield read(gvn_rules, None, passes / "dataflow/pass_gvn.rs", crates / "celox-design/src/lib.rs")
     yield read(plane_rules, SIR, passes / "analysis/sir_analysis.rs")
     yield read(case_rules, SIR, sir)
-
-
+    yield read(concat_rules, SIR, passes / "dataflow/pass_concat_folding.rs",
+               passes / "dataflow/pass_concat_folding/private.rs", passes / "analysis/shared.rs")
+    yield read(concat_merge_rules, SIR, passes / "dataflow/pass_concat_folding.rs")
+    yield read(local_rules, SIR, passes / "control_flow/pass_branchify_mux/local_mux.rs")
     yield read(motion_rules, SIR, passes / "control_flow/pass_branchify_mux/controlled_joins.rs",
                crates / "celox-sir/src/lib.rs")
     yield read(path_rules, SIR, passes / "control_flow/pass_branchify_mux/path_facts.rs",

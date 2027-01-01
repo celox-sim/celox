@@ -20,6 +20,9 @@ import partial_rules
 import working_rules
 import path_rules
 import motion_rules
+import local_rules
+import concat_rules
+import concat_merge_rules
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -57,20 +60,24 @@ MODULES = {
         "neutral_id", "unshift_id", "keep_and", "known_self", "self_cmp", "controls_iff", "zero_product",
         "commutative_table", "order_independent", "gvn_binary", "gvn_mux", "skip_mask_analysis", "wide_load",
         "two_state_load", "two_state_call", "two_state_division", "plane_seed", "divisor_seed", "plane_need",
-        "initial_unknown", "equal_edge", "wildcard_right", "case_present", "join_use", "join_foreign",
-        "join_late", "join_kind", "join_load_barrier", "path_id", "path_conflict", "path_kind", "path_seed",
-        "path_entry", "path_survives", "path_record", "path_predicate", "path_read", "path_query",
-        "path_diff", "path_arg", "bypass_entry", "bypass_incoming", "bypass_take", "bypass_outside",
-        "bypass_cycle", "bypass_type", "if_eligible", "if_plain", "if_conflict", "if_reject", "if_arguments",
-        "if_values", "armKeep_eq", "x86Candidate_eq", "x86Keep_eq", "phi_policy", "mark_policy",
-        "sirKeep_eq", "seedParams_eq", "dropBlock_eq", "publication_guard", "covers_nil", "covers_step",
-        "commit_part", "exclusive_step", "piece_read", "piece_eq", "piece_contains", "piece_left",
-        "piece_right", "piece_whole", "piece_order", "forward_planes", "previous_store", "covers_load",
-        "or_alias", "copy_ident", "copy_mux", "stop_alias", "interp_and", "reduce_logic", "arm_and_mask",
-        "x86_and_mask", "working_key", "working_overlap", "working_covers", "working_keep", "next_id",
-        "retry_id", "concat_source", "alias_eq", "seal_eq", "coalescible_eq", "barrier_eq",
-        "access_overlaps", "store_reads", "store_keep", "can_redirect", "copy_removed", "segment_write",
-        "segment_read", "segment_clip",
+        "initial_unknown", "equal_edge", "wildcard_right", "case_present", "load_planes", "field_inside",
+        "field_ident", "fields_begin", "fields_end", "fields_keep", "reject_pair", "pair_op",
+        "original_planes", "can_read", "adjacent_fields", "combined_width", "beyond_width", "merged_planes",
+        "splits_element", "emit_run", "merged_slice", "use_packed", "merged_width", "local_arg",
+        "local_param", "local_dest", "local_merge", "local_store", "join_use", "join_foreign", "join_late",
+        "join_kind", "join_load_barrier", "path_id", "path_conflict", "path_kind", "path_seed", "path_entry",
+        "path_survives", "path_record", "path_predicate", "path_read", "path_query", "path_diff", "path_arg",
+        "bypass_entry", "bypass_incoming", "bypass_take", "bypass_outside", "bypass_cycle", "bypass_type",
+        "if_eligible", "if_plain", "if_conflict", "if_reject", "if_arguments", "if_values", "armKeep_eq",
+        "x86Candidate_eq", "x86Keep_eq", "phi_policy", "mark_policy", "sirKeep_eq", "seedParams_eq",
+        "dropBlock_eq", "publication_guard", "covers_nil", "covers_step", "commit_part", "exclusive_step",
+        "piece_read", "piece_eq", "piece_contains", "piece_left", "piece_right", "piece_whole",
+        "piece_order", "forward_planes", "previous_store", "covers_load", "or_alias", "copy_ident",
+        "copy_mux", "stop_alias", "interp_and", "reduce_logic", "arm_and_mask", "x86_and_mask",
+        "working_key", "working_overlap", "working_covers", "working_keep", "next_id", "retry_id",
+        "concat_source", "alias_eq", "seal_eq", "coalescible_eq", "barrier_eq", "access_overlaps",
+        "store_reads", "store_keep", "can_redirect", "copy_removed", "segment_write", "segment_read",
+        "segment_clip",
     ],
     "SirEquivalence": [
         "projected_parity", "valid_optimize", "bypass_empty_jump", "optimizer_correct", "divergence",
@@ -351,6 +358,32 @@ MODULES = {
         "allocates", "attempt", "smaller", "sound", "preserves", "progress", "correct", "fixed",
         "all_inputs", "input", "collapse", "masked", "alias", "destinations", "operands",
     ],
+    "SirPacking": [
+        "join_bits", "append_bits", "concat_bits", "pack_bits", "part_bits", "span_cons", "span_append",
+        "append", "width", "size", "upper", "lower", "cut_bit", "field", "middle", "pack_bit", "project",
+        "select", "full", "located", "extract", "grow", "skipped", "selected_fields", "dst", "inputs",
+        "step", "rewrite", "values", "use_field", "sliced",
+    ],
+    "SirInPlace": [
+        "pair", "binary", "folded", "transform", "sound", "unaffected", "untouched", "scope", "old",
+        "sequence", "evaluate", "sound", "graph", "local_names", "other_names", "includes", "unique",
+        "new_scope", "preserves", "result", "avoids_range", "load_site", "read_back",
+    ],
+    "SirPackScan": [
+        "planes", "snapshot", "compose", "read_mem", "facts", "direct_ok", "resolved", "table_ok",
+        "value_eq", "bits_one", "bits_append", "singleton", "extend", "sequence", "added", "pushed",
+        "scanned", "helper_step", "helper_name", "helper_dep", "output", "retains",
+    ],
+    "SirPackExecute": [
+        "generate", "allocated", "combine", "emitted", "subset", "closed", "depends", "dependency",
+        "single_scope", "push_scope", "scan_scope", "names", "prepared", "joined", "completed", "generated",
+        "inputs", "fits", "correct", "sound",
+    ],
+    "SirPack": [
+        "coverage", "arguments", "preserves", "finish_ok", "sound", "explicit", "visit_sound", "result_ok",
+        "all_inputs", "grows", "push_ok", "eligibility", "whole_elements", "bounded", "table_size", "grew",
+        "representable", "valid", "merge", "preserve_planes", "barrier", "emitted_register", "observes_same",
+    ],
     "SvLowerNBA": [
         "source_to_pipeline", "source_to_optimizer", "normalize_sound", "view_memory", "source_to_optimized",
         "shared_z_observable", "capture_sound", "publish_sound", "slot_sound", "valid_program",
@@ -376,6 +409,9 @@ INLINE = "inline_param_only_jump_blocks"
 PATH_FACTS = "celox-sir-opt/src/optimizer/passes/control_flow/pass_branchify_mux/path_facts.rs"
 JOINS = "celox-sir-opt/src/optimizer/passes/control_flow/pass_branchify_mux/controlled_joins.rs"
 POLARITY = r"BitXor(?=\(copy _\d+, copy _\d+\);\s*_\d+ = "
+LOCAL_MUX = "celox-sir-opt/src/optimizer/passes/control_flow/pass_branchify_mux/local_mux.rs"
+CONCAT = "celox-sir-opt/src/optimizer/passes/dataflow/pass_concat_folding.rs"
+PRIVATE = CONCAT.removesuffix(".rs") + "/private.rs"
 MUTATIONS = [
     (
         "seedParams_eq",
@@ -385,6 +421,106 @@ MUTATIONS = [
         "remove_dead_definitions",
         "<celox_sir::BlockId as PartialEq>::eq",
         "<celox_sir::BlockId as PartialEq>::ne",
+    ),
+    (
+        "original_planes", CONCAT, "options.four_state, *width, 64", "options.four_state, *width, 65",
+        concat_merge_rules.method, r"(same_load_planes\(move _\d+, move _\d+, const )64", r"\g<1>65",
+    ),
+    (
+        "can_read", CONCAT, "!writes.written_between", "writes.written_between",
+        lambda t: concat_merge_rules.method(t) + "::{closure#1}", r"_0 = Not\((move _\d+)\)", r"_0 = \1",
+    ),
+    (
+        "adjacent_fields", CONCAT, "prev_info.bit_offset ==", "prev_info.bit_offset !=",
+        concat_merge_rules.method, r"Eq\(move", "Ne(move",
+    ),
+    (
+        "combined_width", CONCAT, "checked_add(prev_info.width)", "checked_add(prev_info.bit_offset)",
+        concat_merge_rules.method, r"(copy \(_\d+\.)2(: usize\);\s+_\d+ = core::num::<impl usize>::checked_add)", r"\g<1>1\2",
+    ),
+    (
+        "beyond_width", CONCAT, "combined_width > self", "combined_width >= self",
+        concat_merge_rules.method, r"Gt\(copy", "Ge(copy",
+    ),
+    (
+        "merged_planes", CONCAT, "64,\n                                                combined_width,",
+        "65,\n                                                combined_width,",
+        concat_merge_rules.method, r"(same_load_planes\(move _\d+, const )64", r"\g<1>65",
+    ),
+    (
+        "splits_element", CONCAT, "run_start % element_width !=", "run_start % element_width ==",
+        concat_merge_rules.method, r"(?s)(debug run_start => )(_\d+)(;.*?Rem\(copy \2, copy _\d+\);\s+_\d+ = )Ne", r"\1\2\3Eq",
+    ),
+    (
+        "emit_run", CONCAT, "run_count >= 2", "run_count > 2",
+        concat_merge_rules.method, r"Ge\(move", "Gt(move",
+    ),
+    (
+        "merged_slice", CONCAT, "new_reg, src, run_start, run_width", "new_reg, src, run_width, run_width",
+        concat_merge_rules.method, r"(?s)(debug run_width => )(_\d+)(;.*?::Slice\(copy _\d+, copy _\d+, copy )_\d+", r"\1\2\3\2",
+    ),
+    (
+        "use_packed", CONCAT, "!= (run_start + run_width - 1)", "== (run_start + run_width - 1)",
+        lambda t: concat_merge_rules.method(t) + "::{closure#2}", r"_0 = Ne\(", "_0 = Eq(",
+    ),
+    (
+        "merged_width", CONCAT, "new_reg, addr, offset, run_width", "new_reg, addr, offset, run_start",
+        concat_merge_rules.method, r"(?s)(debug run_start => )(_\d+)(;.*?_\d+ = copy )_\d+(;\s+_\d+ = [^;]+::Load\(copy)", r"\1\2\3\2\4",
+    ),
+    (
+        "load_planes", "celox-sir-opt/src/optimizer/passes/analysis/shared.rs", "before <= 64", "before < 64",
+        concat_rules.PLANES, r"Le\(copy _2,", "Lt(copy _2,",
+    ),
+    (
+        "field_inside", CONCAT, "*offset >= argument_start", "*offset > argument_start",
+        concat_rules.INNER, r"Ge\(move", "Gt(move",
+    ),
+    (
+        "field_ident", CONCAT, "inner_offset == 0", "inner_offset != 0",
+        concat_rules.INNER, r"Eq\(copy (_\d+), const 0_usize\)", r"Ne(copy \1, const 0_usize)",
+    ),
+    (
+        "fields_begin", PRIVATE, "start == offset", "start != offset",
+        concat_rules.OUTER, r"Eq\(move (_\d+), copy _3", r"Ne(move \1, copy _3",
+    ),
+    (
+        "fields_end", PRIVATE, "start >= end", "start > end",
+        concat_rules.OUTER, r"Ge\(move", "Gt(move",
+    ),
+    (
+        "fields_keep", PRIVATE, "start == end", "start != end",
+        concat_rules.OUTER, r"Eq\(move (_\d+), copy (_(?!3\))\d+)\)", r"Ne(move \1, copy \2)",
+    ),
+    (
+        "reject_pair", PRIVATE, "[&a].width() != 1", "[&a].width() == 1",
+        concat_rules.PAIR, r"Ne\(move (_\d+), const 1_usize\)(?=;\s+switchInt\(move _\d+\) -> \[0: (bb\d+), otherwise: bb\d+\];\s+\}\s+\2: \{\s+_\d+ = &\(\(\*_1\).2)",
+        r"Eq(move \1, const 1_usize)",
+    ),
+    (
+        "pair_op", PRIVATE, "BinaryOp::And", "BinaryOp::Or",
+        concat_rules.PAIR, r"BinaryOp::And;", "BinaryOp::Or;",
+    ),
+    (
+        "local_arg", LOCAL_MUX, "vec![plan.true_val]", "vec![plan.false_val]",
+        local_rules.APPLY, r"copy \(_2\.4: celox_sir::RegisterId", "copy (_2.5: celox_sir::RegisterId",
+    ),
+    (
+        "local_param", LOCAL_MUX, "vec![plan.dst]", "vec![plan.true_val]",
+        local_rules.APPLY, r"copy \(_2\.2: celox_sir::RegisterId", "copy (_2.4: celox_sir::RegisterId",
+    ),
+    (
+        "local_dest", LOCAL_MUX, "true_block: (true_id,", "true_block: (false_id,",
+        local_rules.APPLY, r"(?s)( = \(copy )_\d+(, move _\d+\);\s+_\d+ = Vec::<celox_sir::RegisterId>::new"
+        r"[^(]*\(\).*? = \(copy )(_\d+)(, move _\d+\);\s+_\d+ = Branch \{)", r"\1\3\2\3\4",
+    ),
+    (
+        "local_merge", LOCAL_MUX, "Jump(merge_id, true_args)", "Jump(true_id, true_args)",
+        local_rules.APPLY, r"(?s)(_+\d+ = copy \(\*_5\);\s+)(_\d+)( = celox_sir::BlockId\(move .*?"
+        r" = Jump\(copy )_\d+", r"\1\2\3\2",
+    ),
+    (
+        "local_store", LOCAL_MUX, "                    true_val,", "                    false_val,",
+        local_rules.DISTRIBUTE, r"(::Store\(move _\d+, move _\d+, move _\d+, copy )_4,", r"\g<1>_5,",
     ),
     (
         "join_use", JOINS, "get(&value).copied().unwrap_or(0) != 1", "get(&value).copied().unwrap_or(0) != 2",
