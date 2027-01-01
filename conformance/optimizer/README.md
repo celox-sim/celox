@@ -232,6 +232,7 @@ Some modules also contain executable examples checked by the kernel.
 | [Facts at joins](SirJoin.lean) | Solve edge polarity and predicate agreement to a fixed point before replacing a choice. The result covers different worklist orders and masked inputs. |
 | [Motion across predecessors](SirMotion.lean) | Move eligible computations only with valid operands at the new site. For loads, show the same object and bit range are read without an intervening write. |
 | [If conversion](SirDiamond.lean) | Check the two arms, speculation, paired stores and target arguments before collapsing a diamond. The proof includes the construction and naming of the replacement instructions. |
+| [Concatenation](SirPack.lean) | Combine adjacent slices and loads, check element and machine-width bounds and preserve payload and mask. The proof includes replaying uses of each fresh temporary. |
 
 ### Connection to the Rust implementation
 
