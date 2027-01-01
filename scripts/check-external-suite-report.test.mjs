@@ -898,6 +898,7 @@ test("every retained baseline accepts only its existing failures", () => {
                 "wide_container_elements::bits_of_popped_record_and_vector",
                 "wide_container_elements::four_state_reductions",
                 "wide_container_elements::integral_reductions",
+                "wide_container_elements::numeric_array_concatenation",
               ]
             : [
                 "array_locators::discarded_locator_calls",
@@ -1198,6 +1199,7 @@ test("every retained baseline accepts only its existing failures", () => {
                 "unpacked_structs::typed_dynamic_array_patterns",
                 "virtual_interfaces::specialized_enum_members",
                 "wide_container_elements::integral_reductions",
+                "wide_container_elements::numeric_array_concatenation",
               ],
         );
       } else {

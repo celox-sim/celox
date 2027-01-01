@@ -10,6 +10,8 @@
 //! replaced, which reading it rebuilds. A store of an element of a large
 //! array then copies no path of its tree.
 
+mod conversion;
+
 use imbl::Vector;
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -114,7 +116,9 @@ pub const HANDLE_PATTERN: u64 = 101;
 pub const CONCAT: u64 = 102;
 
 /// Assign each element of the first argument to the destination layout.
-/// The second argument is nonzero for signed source elements.
+/// The low bit of the second argument denotes signed source elements.
+/// Its remaining bits and the third argument are [`crate::streams::wide_destination`]
+/// for the source and destination respectively, or zero for a word element.
 pub const CONVERT_ELEMENTS: u64 = 167;
 /// `slice(a, b, c)`: a new queue with the inclusive, signed bounds b..c,
 /// clipped to the source queue (IEEE 1800-2023 7.10.1).
@@ -2772,12 +2776,27 @@ impl Heap {
                 let src = Layout(source.layout);
                 let mut result = Container::empty(layout);
                 if let Contents::Sequence(out) = &mut result.contents {
-                    out.extend(
-                        values
-                            .iter()
-                            .take(layout.capacity())
-                            .map(|&v| layout.convert_element(src, b != 0, v)),
-                    );
+                    let signed = b & 1 != 0;
+                    if b >> 1 == 0 && c == 0 {
+                        out.extend(
+                            values
+                                .iter()
+                                .take(layout.capacity())
+                                .map(|&v| layout.convert_element(src, signed, v)),
+                        );
+                    } else {
+                        let from = conversion::Numeric::new(src, b >> 1);
+                        let to = conversion::Numeric::new(layout, c);
+                        // Clone the persistent vector so that creating records
+                        // can mutate the heap without borrowing the source.
+                        let items = values.clone();
+                        out.extend(
+                            items
+                                .iter()
+                                .take(layout.capacity())
+                                .map(|&v| from.assign(self, v, signed, &to)),
+                        );
+                    }
                 }
                 return self.publish_container(result, true).into();
             }

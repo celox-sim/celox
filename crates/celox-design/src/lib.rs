@@ -1,7 +1,7 @@
 //! Source-language-independent design identities and semantic vocabulary.
 
 mod float;
-pub use float::{eval_float_binary, eval_float_unary};
+pub use float::{eval_float_binary, eval_float_unary, eval_wide_float_unary};
 
 use fxhash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use num_bigint::BigUint;

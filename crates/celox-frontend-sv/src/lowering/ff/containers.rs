@@ -76,6 +76,21 @@ pub(in crate::lowering) fn cell_field(layout: &ContainerLayout) -> sv::ir::Objec
     }
 }
 
+/// The low bit gives the source signedness. Each optional field
+/// describes a wide element, held in a record instead of a heap word.
+pub(in crate::lowering) fn conversion_parameters(
+    signed: bool,
+    source: Option<(u32, bool)>,
+    target: Option<(u32, bool)>,
+    four_state: bool,
+) -> [u64; 2] {
+    let encode = |(width, logic)| celox_heap::streams::wide_destination(width, logic, four_state);
+    [
+        source.map_or(0, encode) << 1 | u64::from(signed),
+        target.map_or(0, encode),
+    ]
+}
+
 /// Shared heap layout for direct evaluation and compiled kernels.
 pub(in crate::lowering) fn parameter(layout: &ContainerLayout, four_state: bool) -> u64 {
     let encoded_key = layout.kind.wildcard_index() || wide_key(layout).is_some();
@@ -693,10 +708,16 @@ impl Ff<'_, '_> {
                 let second = self.handle(&args[1])?;
                 self.heap_call(code(heap::CONCAT), &[first, second])
             }
-            ConvertElements { signed } => {
+            ConvertElements {
+                signed,
+                wide_source,
+                wide_target,
+            } => {
                 let source = self.handle(&args[0])?;
-                let signed = self.constant64(u64::from(signed));
-                self.heap_call(code(heap::CONVERT_ELEMENTS), &[source, signed])
+                let [from, to] =
+                    conversion_parameters(signed, wide_source, wide_target, self.m.four_state)
+                        .map(|p| self.constant64(p));
+                self.heap_call(code(heap::CONVERT_ELEMENTS), &[source, from, to])
             }
             Convert => {
                 let source = self.handle(&args[0])?;
