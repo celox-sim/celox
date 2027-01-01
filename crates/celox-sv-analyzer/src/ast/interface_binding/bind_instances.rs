@@ -743,15 +743,22 @@ impl ModuleBinding<'_> {
                         .targets()
                         .map(|name| (parent.key(name), name.clone())),
                 );
+                let active = scope::imported(tree);
+                let forwarded = forwarded_ports(
+                    symbols,
+                    alias.and_then(|_| active.interface_instances.get(&(id, index))),
+                );
+                bind_port_calls(
+                    &mut self.imported,
+                    &mut self.port_calls,
+                    generated_item.as_ref(),
+                    local_handle,
+                    &module,
+                    &forwarded,
+                    &mut names,
+                );
                 if !module.instances.is_empty() {
-                    let active = scope::imported(tree);
-                    bind_programs(
-                        &mut module.instances,
-                        &handle,
-                        &names,
-                        symbols,
-                        alias.and_then(|_| active.interface_instances.get(&(id, index))),
-                    );
+                    bind_programs(&mut module.instances, &handle, &names, symbols, &forwarded);
                     self.imported.interface_programs.extend(module.instances);
                 }
                 bind_calls(
@@ -796,16 +803,11 @@ impl ModuleBinding<'_> {
     }
 }
 
-/// Interface behavior is bound into its host. A program is still a separate
-/// instance with its own reactive processes and DPI scope (24.3). Its ports
-/// can denote local instances or forward the enclosing interface's ports.
-fn bind_programs(
-    programs: &mut [Instance],
-    handle: &str,
-    names: &HashMap<String, String>,
-    symbols: &scope::ScopeSymbols,
-    binding: Option<&InstanceBinding>,
-) {
+/// The actual of each port element in the binding scope (25.3).
+fn forwarded_ports<'a>(
+    symbols: &'a scope::ScopeSymbols,
+    binding: Option<&'a InstanceBinding>,
+) -> HashMap<&'a String, &'a String> {
     let mut forwarded = HashMap::default();
     if let Some(binding) = binding {
         for (formal, actual) in &binding.interface_actuals.scalar {
@@ -818,6 +820,19 @@ fn bind_programs(
             }
         }
     }
+    forwarded
+}
+
+/// Interface behavior is bound into its host. A program is still a separate
+/// instance with its own reactive processes and DPI scope (24.3). Its ports
+/// can denote local instances or forward the enclosing interface's ports.
+fn bind_programs(
+    programs: &mut [Instance],
+    handle: &str,
+    names: &HashMap<String, String>,
+    symbols: &scope::ScopeSymbols,
+    forwarded: &HashMap<&String, &String>,
+) {
     let owner = generate::scope_component(handle);
     let rename = scope::Renamer { names };
     for child in programs {
@@ -943,6 +958,68 @@ fn bind_calls(
     }
     for (suffix, (name, hidden)) in &nested.subroutines {
         publish(suffix, name, *hidden);
+    }
+}
+
+fn bind_port_calls(
+    imported: &mut scope::ScopeSymbols,
+    port_calls: &mut HashMap<Vec<String>, (String, usize)>,
+    item: Option<&generate::Item>,
+    handle: &str,
+    module: &Module,
+    forwarded: &HashMap<&String, &String>,
+    names: &mut HashMap<String, String>,
+) {
+    let nested = &module.generated_parameters;
+    if nested.port_calls.is_empty() {
+        return;
+    }
+    let mut path = item.map_or_else(Vec::new, |item| item.blocks().to_vec());
+    path.push(generate::scope_component(handle));
+    // Interface ports disappear when the instance is bound into this
+    // scope. A call through such a port either reaches its owner here or
+    // continues through a port of this scope.
+    let prefix: usize = path.iter().map(|part| part.len() + 1).sum();
+    for (suffix, (formal, hidden)) in &nested.port_calls {
+        let private = if *hidden == 0 {
+            item.map_or(0, |item| item.unnamed_scope_len)
+        } else {
+            prefix + hidden
+        };
+        let Some(&actual) = forwarded.get(formal) else {
+            continue;
+        };
+        let mut full = path.clone();
+        full.extend_from_slice(suffix);
+        let name = suffix.last().unwrap();
+        // Processes of this interface may call the port directly.
+        // Its symbols do not export the port's copy of a subroutine.
+        // Redirect those calls to the owner's body as well (25.3).
+        if let Some(local) = module
+            .symbols
+            .as_ref()
+            .unwrap()
+            .interface_members
+            .get(&format!("{formal}.{name}"))
+            && let Some(target) = imported.interface_members.get(&format!("{actual}.{name}"))
+        {
+            names.insert(local.clone(), target.clone());
+        }
+        if imported.interface_port_handles.contains(actual) {
+            imported.interface_members.remove(&full.join("."));
+            if port_calls.contains_key(&[generate::scope_component(actual), name.clone()][..]) {
+                port_calls.insert(full, (actual.clone(), private));
+            }
+        } else if let Some(bound) = imported
+            .interface_members
+            .get(&format!("{actual}.{name}"))
+            .cloned()
+        {
+            imported
+                .interface_members
+                .insert(full.join("."), bound.clone());
+            imported.interface_calls.insert(full, (bound, private));
+        }
     }
 }
 

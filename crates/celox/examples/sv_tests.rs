@@ -2013,6 +2013,78 @@ int check_scope(const char *path) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_port_calls_from_an_interface_process_use_the_connected_instance() {
+        // Lowering still initializes an unread block local of the bound process.
+        let sv = r#"interface Bus;
+    import "DPI-C" context read_bus = task read(output int value);
+    modport Reader(import read);
+endinterface
+interface Tap(Bus port);
+    initial begin
+        int value;
+        int unused;
+        port.read(value);
+        if (value != 42) $fatal(1, "wrong caller");
+        $display("PASS");
+    end
+endinterface
+module Relay(Bus.Reader channel);
+    Tap relay(channel);
+endmodule
+module top;
+    Bus instance_bus();
+    Relay link(instance_bus);
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int read_bus(int *value) {
+    svScope s = svGetScope();
+    *value = s && s == svGetScopeFromName("top.instance_bus") ? 42 : 0;
+    return 0;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_port_calls_through_nested_interfaces_reach_the_array_element() {
+        let sv = r#"interface Bus;
+    import "DPI-C" context task query(output int value);
+    export "DPI-C" function advance;
+    int count = 0;
+    function automatic int advance();
+        return ++count;
+    endfunction
+endinterface
+interface Tap(Bus ports[1:2]);
+endinterface
+interface Relay(Bus channels[6:5]);
+    Tap link(channels);
+endinterface
+module Reader;
+    initial begin
+        int result;
+        $root.top.relay.link.ports[2].query(result);
+        if (result != 1 || top.bank[3].advance() != 2 || top.bank[4].advance() != 1)
+            $fatal(1, "wrong callback instance");
+        $display("PASS");
+    end
+endmodule
+module top;
+    Bus bank[4:3]();
+    Relay relay(bank);
+    Reader r();
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int query(int *value) {
+    svScope s = svGetScope();
+    *value = s && s == svGetScopeFromName("top.bank[3]") ? advance() : -1;
+    return 0;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_interface_calls_use_enclosing_function_types() {
         let sv = r#"interface Reader;
     int n = 41;

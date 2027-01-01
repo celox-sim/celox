@@ -16,7 +16,7 @@
 //! analysis instead of analyzing the package again.
 
 use super::design_dispatch::{Classes, Helper, helper};
-use super::finish::{body_names, expression_names, subroutine_locals, subroutine_names};
+use super::finish::{expression_names, process_names, subroutine_locals, subroutine_names};
 use super::reachable_imports::{
     const_calls, expr_calls, lvalue_calls, stmt_calls, subroutine_calls,
 };
@@ -399,18 +399,18 @@ impl Module {
             expression_names(rhs, names);
         };
         for process in &self.comb_processes {
-            body_names(&process.body, &mut names);
-            body_names(&process.sensitivity_body, &mut names);
+            process_names(&process.body, &mut names);
+            process_names(&process.sensitivity_body, &mut names);
             for each in &process.assignments {
                 assignment(&each.lhs, &each.rhs, &mut names);
             }
         }
         for process in &self.ff_processes {
-            body_names(&process.body, &mut names);
+            process_names(&process.body, &mut names);
         }
         for process in &self.initial_processes {
-            body_names(&process.body, &mut names);
-            body_names(&process.validation_body, &mut names);
+            process_names(&process.body, &mut names);
+            process_names(&process.validation_body, &mut names);
         }
         names
     }

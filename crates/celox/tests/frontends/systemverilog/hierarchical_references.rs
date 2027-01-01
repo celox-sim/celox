@@ -150,8 +150,11 @@ fn interface_calls_respect_unnamed_generate_scopes() {
                 return 37;
             endfunction
         endinterface
-        module Holder;
+        interface Tap(Bus port);
+        endinterface
+        module Holder(Bus p);
             Bus nested();
+            Tap link(p);
         endmodule
         module Driver;
             initial $display("%0d", CALL);
@@ -159,12 +162,13 @@ fn interface_calls_respect_unnamed_generate_scopes() {
         module Top;
             if (1) begin
                 Bus bus();
-                Holder h();
+                Tap local_tap(bus);
+                Holder h(bus);
                 Driver d();
             end
         endmodule
     "#;
-    for path in ["bus", "h.nested"] {
+    for path in ["bus", "h.nested", "local_tap.port", "h.link.port"] {
         let call = format!("{path}.read()");
         assert_eq!(displayed(&source.replace("CALL", &call)), ["37"]);
         let error = build_error(&source.replace("CALL", &format!("Top.genblk1.{call}")));
@@ -189,20 +193,22 @@ fn hierarchical_calls_respect_interface_modport_imports() {
             endfunction
             modport View(import allowed);
         endinterface
-        module Sink(Bus.View port);
+        KIND Sink(Bus.View port);
             initial $display("%0d", port.allowed());
-        endmodule
+        endKIND
         module Top;
             Bus b();
             Sink s(b);
             initial $display("%0d", s.port.hidden());
         endmodule
     "#;
-    let error = build_error(source);
-    assert!(
-        error.contains("unresolved hierarchical reference `s.port.hidden`"),
-        "{error}"
-    );
+    for kind in ["module", "interface"] {
+        let error = build_error(&source.replace("KIND", kind));
+        assert!(
+            error.contains("unresolved hierarchical reference `s.port.hidden`"),
+            "{error}"
+        );
+    }
 }
 
 #[test]

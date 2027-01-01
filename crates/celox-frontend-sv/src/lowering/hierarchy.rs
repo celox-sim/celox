@@ -146,7 +146,10 @@ impl ElaboratedModule {
                 scopes.parameter(components).is_some()
                     || scopes.floating_parameter(components).is_some()
             }
-            Lookup::Subroutine => scopes.subroutine(components).is_some(),
+            Lookup::Subroutine => {
+                scopes.subroutine(components).is_some()
+                    || (components.len() > 2 && scopes.call_port(components).is_some())
+            }
         }
     }
 
@@ -650,7 +653,10 @@ impl<'a> Hierarchy<'a> {
             let analyzed = &self.analyzed[&elaborated.name];
             // A function or task of the module's own scope (23.8).
             let member = &components[at..];
-            if let Some(port) = elaborated.generated_parameters.call_port(member) {
+            if let Some(port) = elaborated
+                .generated_parameters
+                .call_port_from(member, enclosing.saturating_sub(at))
+            {
                 let mut found = Found::subroutine(
                     module,
                     path,
@@ -983,7 +989,13 @@ impl<'a> Hierarchy<'a> {
                             None,
                         )));
                     }
-                    if components.len() < 2 || !starts_at_instance(module, path) {
+                    if components.len() < 2
+                        || (!starts_at_instance(module, path)
+                            && module
+                                .generated_parameters
+                                .call_port_from(path, path.len() - components.len())
+                                .is_none())
+                    {
                         return None;
                     }
                     // The block prefix belongs to the path of the instance,
@@ -1810,7 +1822,11 @@ pub(super) fn interface_call(
             if let Some(name) = local {
                 return Some(Ok(InterfaceCall::Local(name.to_owned())));
             }
-            if !starts_at_instance(parent, path) {
+            if !starts_at_instance(parent, path)
+                && generated
+                    .call_port_from(path, path.len() - components.len())
+                    .is_none()
+            {
                 return None;
             }
             hierarchy
