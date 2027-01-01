@@ -1732,12 +1732,6 @@ mod imp {
     use crate::backend::memory_image::MemoryImage;
     use crate::backend::native::backend::{NativeSimFunc, SharedNativeCode};
 
-    #[derive(Clone)]
-    pub(in crate::backend::native) struct PgoProgram;
-
-    #[derive(Clone)]
-    pub(in crate::backend::native) enum PgoSource {}
-
     pub(crate) struct RetiredPgoBundle;
 
     pub(crate) struct PgoState;

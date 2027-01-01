@@ -8,11 +8,10 @@ impl super::super::super::SimBackend for NativeBackend {
     fn finish_background_work(&mut self) {
         self.parallel_dispatch.stop_tier3_worker();
         self.speculative.finish_run();
-        let retired_pgo = self.pgo.finish_run();
-        if retired_pgo.is_some() {
+        // Keep the retired code alive until its extern table is replaced.
+        if let Some(_retired_pgo) = self.pgo.finish_run() {
             self.install_extern_functions();
         }
-        drop(retired_pgo);
         #[cfg(lazy_native_functions)]
         if let Some(functions) = self.compiled.lazy_functions() {
             functions.finish();

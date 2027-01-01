@@ -707,6 +707,11 @@ pub(in crate::backend::native) fn compile_unit_refs_with_entry(
         feature = "arm64-codegen",
         all(target_arch = "aarch64", not(feature = "x86_64-codegen"))
     ))]
+    let _ = capture_pgo;
+    #[cfg(any(
+        feature = "arm64-codegen",
+        all(target_arch = "aarch64", not(feature = "x86_64-codegen"))
+    ))]
     let emit_result = emit::emit_prepared_eu_with_functions(
         &sir_eu,
         layout,
