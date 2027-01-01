@@ -225,7 +225,6 @@ See [Random numbers](#random-numbers) for solver choices and `rand join` probabi
 | Aspect | Not supported |
 | --- | --- |
 | **Declarations (19.3, 19.4)** | Cross-file `covergroup extends` (derived and base classes must be in the same compilation unit), declarations in checkers, or construction/sampling through module type parameters. Interface covergroups cannot be used from outside the interface, through class properties, or by subroutines called through virtual interfaces. Classes declared in an interface cannot embed or use its covergroups. An interface instantiated in or bound into another interface cannot construct or sample its own covergroups. |
-| **Coverpoints (19.5)** | Enums with a base type wider than 128 bits. |
 | **Bins (19.5)** | Constant transition repetition counts above 65,535. Ignored or illegal transitions cannot coexist with wildcard transitions spanning more than 65,536 ranges. Bin arrays and filtered bins have the same wildcard range limit. A `with` filter on bin arrays, `ignore_bins`, or `illegal_bins` cannot enumerate more than 1,048,576 constant values. Set expressions are limited to constant/class/fixed-size 1D integral or real arrays, integral or real dynamic arrays and queues, assignment patterns (`'{...}`), and conditional (`? :`) expressions over them. |
 | **Crosses (19.6)** | `&&` and `\|\|` that alternate through more than 32 levels of parentheses; an `intersect` list that includes [values tested at sample time](#deviations-standard-code) |
 | **Options (19.7, 19.7.1)** | Nonblocking assignments to members. Using `option` or `type_option` as a whole structure |
@@ -252,7 +251,7 @@ Runtime I/O (`$fopen`, file `$display`/`$write`, `$system`, plusargs, `$sformatf
 
 - **Set membership (11.4.13, 12.5.4)** expands at most 65,536 elements per fixed array in `inside` expressions and `case … inside` items.
 
-- **Enumeration ranges (6.19.2)** generate up to 65,536 members per range. Counts must be positive, and both endpoints of a range must be known, nonnegative integral numbers. Suffixes can exceed 64 bits. An explicit value initializes the first generated member. Subsequent values increase by one, even when the suffixes decrease.
+- **Enumeration ranges (6.19.2)** are limited to 65,536 members per range.
 - **Design structure:**
   - Non-ANSI port expressions such as `module m({a, b}, c[3:0], .p(d))` ([#1953](https://github.com/celox-sim/celox/issues/1953)); plain non-ANSI ports (a header of port names with body declarations) are supported.
   - Implicit nets declared by port connections of an instance inside a generate block (6.10): an input connection reading one is rejected, and one driven only by outputs becomes a net of the module rather than of the block.

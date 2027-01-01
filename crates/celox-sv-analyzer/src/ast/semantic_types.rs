@@ -116,7 +116,7 @@ pub(super) struct DeclData {
     /// once a type of it has been converted with them.
     pub domain: Option<Arc<super::enums::EnumDomain>>,
     /// Complete patterns for members outside the narrow numeric domain.
-    pub exact: Option<Arc<[celox_design::EnumWord]>>,
+    pub exact: Option<Arc<super::enums::ExactEnum>>,
     /// The name `$typename` gives the typedef that declares the type, with
     /// the scope that declares it (20.6.1 rule f), once a type of it has
     /// been converted with it. `None` for an anonymous type.
@@ -461,7 +461,7 @@ pub(super) struct EnumDeclaration {
     /// The members, if resolved.
     pub domain: Option<Arc<super::enums::EnumDomain>>,
     /// Complete patterns for members outside the narrow numeric domain.
-    pub exact: Option<Arc<[celox_design::EnumWord]>>,
+    pub exact: Option<Arc<super::enums::ExactEnum>>,
     /// How many packed dimensions the enumerated type has itself, inside
     /// those of a packed array of it (7.4.1).
     pub dims: usize,

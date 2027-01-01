@@ -823,8 +823,8 @@ fn module_scope_construction_requires_simulation() {
 /// declares a variable of the type builds.
 #[test]
 fn unsupported_package_covergroup_reports_where_used() {
-    let package = "package p;\n    typedef enum logic [128:0] { A, B } e_t;\n    e_t a;\n    \
-         covergroup pcg(int x); coverpoint x; coverpoint a; endgroup\nendpackage\n";
+    let package = "package p;\n    bit [3:0] a;\n    \
+         covergroup pcg(int x); coverpoint x; coverpoint a { bins b=(1 => 2 [*65536]); } endgroup\nendpackage\n";
     let build = |body: &str| {
         let source = format!("`timescale 1ns/1ns\n{package}module Top;\n{body}\nendmodule\n");
         celox::Simulation::from_sv_sources(
@@ -845,9 +845,7 @@ fn unsupported_package_covergroup_reports_where_used() {
     ] {
         let error = build(body).expect_err(body);
         assert!(
-            error.contains(
-                "covergroup coverpoint of an enumeration whose members have no known values"
-            ),
+            error.contains("covergroup transition repetition count above 65535"),
             "{body}: {error}"
         );
     }
@@ -1531,6 +1529,39 @@ endmodule
                 "{name}"
             );
         }
+    }
+
+    /// The words sort by value for file reads. Bins retain declaration
+    /// order and distinguish members that differ only above bit 127.
+    fn wide_enumeration_bins_keep_member_order_and_high_bits(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+package p;
+    typedef enum logic [128:0] {
+        HIGH = 129'h1_00000000_00000000_00000000_00000000,
+        HIGH_Z = 'z, ZERO = '0, ONE, UNKNOWN = 'x, LAST = '1
+    } state_t;
+    covergroup cg with function sample(state_t s);
+        cp: coverpoint s;
+    endgroup
+endpackage
+module Top;
+    p::cg c = new;
+    initial begin
+        c.sample(p::HIGH_Z);
+        c.sample(p::HIGH);
+        c.sample(p::UNKNOWN);
+        c.sample(p::ONE);
+        c.sample(p::HIGH);
+    end
+endmodule
+"#;
+        }
+        @build simulation(source).four_state(true);
+        sim.run_until(1).unwrap();
+        let report = sim.coverage();
+        assert_eq!(bins(&report, "p::cg", 0, "cp"),
+          hits(&[("auto[HIGH]", 2), ("auto[ZERO]", 0), ("auto[ONE]",1), ("auto[LAST]", 0)]));
     }
 
     /// X and Z members have no automatic bin to cover (19.5.3, 19.11.1).
