@@ -1323,3 +1323,25 @@ endmodule
   (assert_eq seen_esc_a 21)
   (assert_eq updated_a 0x42))
 
+
+(case packed_struct_parameter_members
+  (source "parameter_members.sv" #"
+package cfg_pkg;
+    typedef struct packed {
+        logic enabled;
+        logic [3:0] size;
+    } info_t;
+endpackage
+module Child #(parameter cfg_pkg::info_t CFG = 5'b10010);
+    localparam cfg_pkg::info_t INFO = '{enabled: 1'b1, size: 4'd2};
+endmodule
+module Top(output bit ok);
+    Child a();
+    Child #(.CFG(5'b01101)) b();
+    initial begin
+        ok = a.INFO.enabled && a.INFO.size == 2 && a.CFG.enabled
+             && !b.CFG.enabled && b.CFG.size == 13 && b.CFG.size[2:1] == 2;
+    end
+endmodule
+"#)
+  (top Top) (run_until 1) (assert_eq ok 1))

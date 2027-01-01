@@ -260,6 +260,8 @@ impl FloatingParameter {
 /// Packed coordinates and element type of an integral parameter in one specialization.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct PackedParameterLayout {
+    /// The member layout belongs to the declaring specialization.
+    pub(crate) aggregate: Option<Arc<ast::Type>>,
     pub(crate) ranges: Vec<(i128, i128)>,
     pub(crate) two_state: bool,
     pub(crate) signed_element_depth: Option<usize>,
@@ -278,7 +280,11 @@ impl PackedParameterLayout {
         } else {
             ast::TypeKind::Logic
         };
-        ast::Type::resolved(kind, signed, self.signed_element_depth, ranges, &[])
+        let ty = ast::Type::resolved(kind, signed, self.signed_element_depth, ranges, &[]);
+        match &self.aggregate {
+            Some(aggregate) => ty.with_members_of(aggregate),
+            None => ty,
+        }
     }
 }
 
