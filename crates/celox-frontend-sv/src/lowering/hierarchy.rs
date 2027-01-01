@@ -659,21 +659,27 @@ impl<'a> Hierarchy<'a> {
                 Some((end, true, target, r#type, is_net))
             })
         else {
-            return Ok(
-                constant(elaborated, &components[at..])?.map(|(constant, r#type)| Found {
-                    rooted: false,
-                    levels: 0,
-                    path,
-                    length: components.len(),
-                    selects: false,
-                    constant: Some(constant),
-                    receiver: None,
-                    target: components[at].clone(),
-                    r#type,
-                    is_net: false,
-                    modules: vec![module],
-                }),
-            );
+            // A named constant can be followed by packed member selects.
+            // Prefer the longest path, including generated scopes, and let
+            // the expression binder apply the suffix to the typed value.
+            for end in (at + 1..=components.len()).rev() {
+                if let Some((constant, r#type)) = constant(elaborated, &components[at..end])? {
+                    return Ok(Some(Found {
+                        rooted: false,
+                        levels: 0,
+                        path,
+                        length: end,
+                        selects: false,
+                        constant: Some(constant),
+                        receiver: None,
+                        target: components[at].clone(),
+                        r#type,
+                        is_net: false,
+                        modules: vec![module],
+                    }));
+                }
+            }
+            return Ok(None);
         };
         // A handle of a covergroup of an interface instance belongs to the
         // body of the instance (IEEE 1800-2023 19.3, 25.3).
