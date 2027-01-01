@@ -350,6 +350,7 @@ scheduling and the Rust frontend are outside this theorem.
 | --- | --- |
 | [Uses and branches](MirBranchPipeline.lean) | Check the 103 x86 scalar operand layouts, demand propagation, equal-arm selects and fused control. [Flag publication](MirPublication.lean) keeps the scratch definition and condition uses under both phi policies. The observable state projects away dead scalar destinations. |
 | [Scalar copies](MirOptimization.lean) | Follow complete definition chains independent of block order. Keep a 32-bit move when the upper bits can be nonzero. Carry the argument through phi uses and comparison consumers. |
+| [Word operations and immediates](MirImmediate.lean) | Check signed and unsigned comparisons, wrapping word operations, guarded scans and immediate encodings. Relate constant tables to surviving definitions. Read frame selection in the optimizer and emitter independently. |
 
 ### Connection to the Rust implementation
 
