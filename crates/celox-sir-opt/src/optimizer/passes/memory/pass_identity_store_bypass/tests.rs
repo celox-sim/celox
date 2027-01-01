@@ -411,6 +411,65 @@ fn identity_copy_taken_before_the_source_store_is_not_an_alias() {
 }
 
 #[test]
+fn identity_concat_requires_every_chunk_to_load_the_final_value() {
+    let source = address(0);
+    let destination = address(1);
+    for bits in [1, 4] {
+        let width = 2 * bits;
+        for stale in [true, false] {
+            let unit = single_block_unit(
+                vec![
+                    load_at(0, source, 0, bits),
+                    SIRInstruction::Imm(RegisterId(1), SIRValue::new(3u8)),
+                    store(source, 1, width),
+                    load_at(2, source, bits, bits),
+                    load_at(3, source, 0, bits),
+                    SIRInstruction::Concat(
+                        RegisterId(4),
+                        vec![RegisterId(2), RegisterId(if stale { 0 } else { 3 })],
+                    ),
+                    store(destination, 4, width),
+                ],
+                &[(0, bits), (1, width), (2, bits), (3, bits), (4, width)],
+            );
+            let aliases = aliases(&[unit], &metadata(&[(source, width), (destination, width)]));
+            // An unrelated old load must not disqualify a fresh copy.
+            assert_eq!(aliases.is_empty(), stale);
+        }
+    }
+}
+
+#[test]
+fn identity_copy_captured_in_a_preceding_block_keeps_its_own_home() {
+    let source = address(0);
+    let destination = address(1);
+    let entry = BasicBlock {
+        id: BlockId(1),
+        params: vec![],
+        instructions: vec![load(0, source, 8)],
+        terminator: SIRTerminator::Jump(BlockId(0), vec![]),
+    };
+    let copy = BasicBlock {
+        id: BlockId(0),
+        params: vec![],
+        instructions: vec![
+            SIRInstruction::Imm(RegisterId(1), SIRValue::new(5u8)),
+            store(source, 1, 8),
+            SIRInstruction::Unary(RegisterId(2), UnaryOp::Ident, RegisterId(0)),
+            store(destination, 2, 8),
+        ],
+        terminator: SIRTerminator::Return,
+    };
+    let unit = ExecutionUnit {
+        entry_block_id: entry.id,
+        blocks: [(entry.id, entry), (copy.id, copy)].into_iter().collect(),
+        register_map: register_map(&[(0, 8), (1, 8), (2, 8)]),
+    };
+    unit.verify_result().unwrap();
+    assert!(aliases(&[unit], &metadata(&[(source, 8), (destination, 8)])).is_empty());
+}
+
+#[test]
 fn identity_copy_of_a_value_a_later_unit_stores_is_not_an_alias() {
     let source = address(0);
     let destination = address(1);

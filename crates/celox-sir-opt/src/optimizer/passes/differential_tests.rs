@@ -2603,3 +2603,101 @@ fn sparse_publication_keeps_updates_from_other_pairs() {
         }
     }
 }
+
+#[test]
+fn identity_alias_preserves_the_value_at_the_load() {
+    use super::memory::pass_identity_store_bypass as bypass;
+    use celox_design::{ElaboratedDesign, PortTypeKind, VariableMetadata};
+
+    let src = object(STABLE_REGION);
+    let dst = Addr {
+        var_id: StateObjectId(1),
+        ..src
+    };
+    let mut design = ElaboratedDesign::default();
+    for address in [src, dst] {
+        design.state_objects.insert(
+            address.absolute_addr(),
+            VariableMetadata {
+                width: 8,
+                is_4state: true,
+                kind: DomainKind::Other,
+                type_kind: PortTypeKind::Logic,
+                array_dims: vec![],
+                value_kind: Default::default(),
+            },
+        );
+    }
+
+    for four in [false, true] {
+        for early in [true, false] {
+            let mut builder = SIRBuilder::new();
+            let copy = builder.alloc_logic(8);
+            let new = builder.alloc_logic(8);
+            let load = SIRInstruction::Load(copy, src, SIROffset::Static(0), 8);
+            if early {
+                builder.emit(load.clone());
+            }
+            let value = SIRValue::new_four_state(5u8, if four { 2u8 } else { 0u8 });
+            builder.emit(SIRInstruction::Imm(new, value.clone()));
+            builder.emit(SIRInstruction::Store(
+                src,
+                SIROffset::Static(0),
+                8,
+                new,
+                vec![],
+                vec![],
+            ));
+            if !early {
+                builder.emit(load);
+            }
+            builder.emit(SIRInstruction::Store(
+                dst,
+                SIROffset::Static(0),
+                8,
+                copy,
+                vec![],
+                vec![],
+            ));
+            let unit = finish(builder);
+            let (exit, before) = run(&unit, four);
+            assert_eq!(exit, Ok(UnitExit::Return));
+            let expected = before.read(&dst, 0, 8);
+            assert_eq!(expected, if early { SIRValue::new(0u8) } else { value });
+
+            let mut sir = SirProgram {
+                updates: StateUpdates {
+                    observe: vec![unit],
+                    ..Default::default()
+                },
+                parallel: None,
+                processes: vec![],
+                functions: vec![],
+            };
+            let mut program = crate::OptimizationContext {
+                sir: &mut sir,
+                design: &design,
+                runtime_schema: &Default::default(),
+                layout_requirements: &mut Default::default(),
+            };
+            let selected = bypass::optimize_program_identity_stores(&mut program, four);
+            // Also revalidate a proposal from a different projection of this copy.
+            program
+                .layout_requirements
+                .state_aliases_mut()
+                .insert(dst.absolute_addr(), src.absolute_addr());
+            bypass::retain_final_identity_aliases(&mut program, four);
+            let aliases = program.layout_requirements.state_aliases().clone();
+            bypass::remove_final_identity_alias_stores(&mut program, &aliases, four);
+            bypass::redirect_final_alias_accesses(&mut program, &aliases);
+            let optimized = &program.sir.updates.observe[0];
+            optimized.verify_result().unwrap();
+            let (exit, after) = run(optimized, four);
+            assert_eq!(exit, Ok(UnitExit::Return));
+            let shared = aliases.contains_key(&dst.absolute_addr());
+            assert_eq!(after.read(if shared { &src } else { &dst }, 0, 8), expected);
+            assert_eq!(shared, !early);
+            assert_eq!(selected, aliases);
+        }
+    }
+}
