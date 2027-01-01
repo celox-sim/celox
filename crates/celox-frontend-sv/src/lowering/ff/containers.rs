@@ -336,6 +336,12 @@ impl Ff<'_, '_> {
         if op == Conditional {
             return self.container_conditional(layout, args);
         }
+        if op == Convert
+            && let [Some(source), Some(elements)] = args
+        {
+            let value = self.heap_operand(source, None, None)?;
+            return self.hoist(&replace_expr(elements, source, &value));
+        }
         if let Fixed { count } = op {
             return self.container_fixed(layout, count, args);
         }

@@ -488,8 +488,10 @@ fn conditional(
     }
     // 11.4.11: matching branch types preserve named enums/aggregates, arrays
     // and handles; no value or constant-predicate folding chooses a branch.
+    // Equivalent fixed arrays can have different bounds (6.22.2).
+    // The conditional has the first operand's ranges in either case.
     if table.matches(left, right)
-        || table.is_fixed_chandle_array(left) && table.equivalent(left, right)
+        || table.fixed_element(left) != left && table.equivalent(left, right)
     {
         return Some(left);
     }

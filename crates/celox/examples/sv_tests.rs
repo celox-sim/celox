@@ -7941,6 +7941,66 @@ void fill(const svOpenArrayHandle row) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_fixed_record_expressions_evaluate_only_the_selected_array() {
+        let sv = r#"module top;
+    typedef struct { int n; real scale = 1.25; } item_t;
+    typedef item_t pair_t[5:4];
+    typedef struct { int tag; item_t row[5:4]; } batch_t;
+    batch_t batches[2];
+    pair_t other;
+    item_t ascending[0:1];
+    bit choose;
+    int indices, calls;
+    function automatic int slot();
+        ++indices;
+        return 1;
+    endfunction
+    function automatic pair_t fresh();
+        ++calls;
+        return other;
+    endfunction
+    import "DPI-C" context function int read_fixed(input item_t a[7:8]);
+    import "DPI-C" context function int read_open(input item_t a[]);
+    initial begin
+        batches[1].row[5].n = 2;
+        batches[1].row[4].n = 3;
+        other[5].n = 5;
+        other[4].n = 7;
+        choose = 1;
+        if (read_fixed(choose ? batches[slot()].row : fresh()) != 23 ||
+            indices != 1 || calls != 0) $fatal(1, "selected field");
+        if (read_fixed(pair_t'(batches[slot()].row)) != 23 ||
+            indices != 2) $fatal(1, "cast");
+        if (read_open(choose ? batches[slot()].row : ascending) != 23 ||
+            indices != 3 || calls != 0) $fatal(1, "open member");
+        choose = 0;
+        ascending[0].n = 5;
+        ascending[1].n = 7;
+        if (read_open(choose ? batches[slot()].row : ascending) != 57 ||
+            indices != 3) $fatal(1, "conditional bounds");
+        if (read_open(choose ? fresh() : batches[slot()].row) != 23 ||
+            indices != 4 || calls != 0) $fatal(1, "open array");
+        if (read_fixed(choose ? batches[slot()].row : fresh()) != 57 ||
+            indices != 4 || calls != 1) $fatal(1, "selected function");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int read_fixed(const item_t *a) {
+    return a[0].scale == 1.25 && a[1].scale == 1.25 ? 10 * a[0].n + a[1].n : -1;
+}
+int read_open(const svOpenArrayHandle a) {
+    if (svDimensions(a) != 1 || svLeft(a, 1) != 5 || svRight(a, 1) != 4) return -2;
+    const item_t *l = svGetArrElemPtr1(a, 5), *r = svGetArrElemPtr1(a, 4);
+    return l && r ? 10 * l->n + r->n : -3;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_conditional_record_arrays_use_the_declared_element_layout() {
         let sv = r#"module top;
     typedef struct { int tag; real x; } item_t;
@@ -9731,6 +9791,89 @@ void edit(int *dst, int *result) {
             run_dpi(sv, c, four_state).unwrap();
             run_dpi(&sv.replace("context function", "function"), c, four_state).unwrap();
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_sized_record_arguments_check_inout_length() {
+        let sv = r#"module top;
+    typedef struct { int n; real scale; } item_t;
+    import "DPI-C" context task edit(inout item_t row[2:1]);
+    item_t items[];
+    initial begin
+        items = new[1];
+        edit(items);
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int edit(item_t *row) { (void)row; return 0; }"#;
+        let error = run_dpi(sv, c, false).unwrap_err();
+        assert!(error.contains("DPI-C array size"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_sized_record_arguments_keep_the_selected_member() {
+        let sv = r#"module top;
+    typedef struct { int n = 7; real scale = 1.25; } item_t;
+    typedef struct { int tag = 31; item_t rows[5:3][4:3]; } batch_t;
+    import "DPI-C" context task edit(
+        input item_t source[2:0][1:0],
+        inout item_t target[-2:0][6:5],
+        output item_t row[7:6],
+        output item_t copied[2:0][1:0],
+        output int ok
+    );
+    export "DPI-C" task tick;
+    batch_t a, b, dest;
+    int calls;
+    function automatic int first();
+        calls++;
+        return 6;
+    endfunction
+    task automatic tick();
+        if (dest.rows[5][4].n != 33) $fatal(1, "premature copy-out");
+        #2;
+        a.rows[5][3].n = 91;
+        b.rows[3][4].n = 92;
+    endtask
+    initial begin
+        int ok;
+        #1;
+        a.rows[5][4].n = 12;
+        a.rows[3][3].n = 13;
+        b.rows[5][4].n = 19;
+        dest.rows[5][4].n = 33;
+        edit(a.rows, b.rows[first() -: 3], a.rows[4], dest.rows, ok);
+        if (dest.rows[5][4].n != 12 || dest.rows[3][3].n != 13 ||
+            dest.rows[5][3].n != 7 || dest.tag != 31)
+            $fatal(1, "fixed array output");
+        if (!ok || $time != 3 || calls != 1 || a.tag != 31 || b.tag != 31 ||
+            a.rows[5][3].n != 91 || a.rows[4][3].n != 12 ||
+            a.rows[4][4].n != 13 || b.rows[3][4].n != 92 ||
+            b.rows[5][4].n != 41 || b.rows[4][4].n != 42)
+            $fatal(1, "fixed record arrays");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int edit(const item_t *source, item_t *target, item_t *row,
+         item_t *copied, int *ok) {
+    if (tick()) return 1;
+    *ok = source[5].n == 12 && source[0].n == 13 &&
+          target[1].n == 7 && target[1].scale == 1.25 && target[3].n == 19;
+    for (int i = 0; i < 6; ++i) copied[i] = source[i];
+    row[0] = source[5];
+    row[1] = source[0];
+    for (int i = 0; i < 3; ++i) target[2 * i + 1].n = 40 + i;
+    return 0;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+        let short = sv.replace("edit(a.rows,", "edit(a.rows[5:4],");
+        let error = run_dpi(&short, c, true).unwrap_err();
+        assert!(error.contains("DPI-C sized array argument"), "{error}");
     }
 
     #[cfg(unix)]

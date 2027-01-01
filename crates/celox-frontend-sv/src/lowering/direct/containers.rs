@@ -164,6 +164,26 @@ impl Context<'_> {
                 op: Op::Container(Method::Position { left, right }, 0, vec![index]),
             });
         }
+        if op == Convert
+            && let [Some(source), Some(elements)] = args
+        {
+            let input = self.expr(source, None)?;
+            let bits = SourceExpr::Resize {
+                expr: Box::new(SourceExpr::Ident(FIXED_SOURCE.to_owned())),
+                width: input.width,
+                signed: false,
+            };
+            let elements = containers::replace_expr(elements, source, &bits);
+            return Some(Expr {
+                width: 32,
+                signed: false,
+                op: Op::Container(
+                    Method::Convert,
+                    containers::parameter(layout, self.four_state),
+                    vec![input, self.expr(&elements, Some(32))?],
+                ),
+            });
+        }
         if let Fixed { count } = op {
             let [Some(source), Some(elements)] = args else {
                 return None;
