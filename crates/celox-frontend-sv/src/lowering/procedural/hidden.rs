@@ -40,6 +40,9 @@ impl ProcModule<'_> {
         let variable = self.variables.get_mut(&id).expect("a new temporary");
         variable.float = shape.float;
         variable.value_kind = shape.value_kind;
+        // A member access at a variable index uses the flattened offsets
+        // of the structure, even when selecting a member of an array element.
+        variable.is_unpacked_struct = shape.is_unpacked_struct;
         variable.embedded_strings = shape.embedded_strings;
         variable.array_dims = shape.array_dims;
         variable.unpacked_ranges = shape.unpacked_ranges;

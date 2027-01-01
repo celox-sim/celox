@@ -3107,9 +3107,30 @@ pub(in crate::ast) fn method_result(
     let Some(class_name) = class_name.filter(|name| !classes::builtin(name)) else {
         return Ok(None);
     };
-    Ok(class(tree, session, dimensions, &class_name)?
-        .method(&instances::normalize_identifier(&name.spelling))
-        .and_then(|method| method.result.clone().flatten()))
+    let class = class(tree, session, dimensions, &class_name)?;
+    let Some(method) = class.method(&instances::normalize_identifier(&name.spelling)) else {
+        return Ok(None);
+    };
+    // The layout may predate the class's local typedefs. If it
+    // lacks the result type, use the signature bound in the declaring
+    // class, even for an inherited method (IEEE 1800-2023 8.13).
+    method
+        .result
+        .clone()
+        .flatten()
+        .or_else(|| {
+            if !method.is_function {
+                return None;
+            }
+            dimensions
+                .function_return_types
+                .get(&Class::subroutine_name(&method.owner, &method.name))?
+                .declared_result
+                .as_deref()
+                .cloned()
+        })
+        .map(|ty| unpacked_structs::record_array_storage(ty, tree, &session.types, dimensions))
+        .transpose()
 }
 
 /// Whether constraint expression `id`, a member select, element select or

@@ -9904,3 +9904,74 @@ endmodule
 "#)
   (top Top) (run_until 0)
   (assert_eq ok 1))
+
+; The method's declaring class owns the return type even through a
+; derived handle whose local typedef has the same name.
+(case select_inherited_array_result
+  (source "select_inherited_array_result.sv" #"
+    module Top(output int first, second, last, calls);
+      class Source;
+        typedef int row_t[5:4];
+        typedef row_t table_t[1:3];
+        function automatic table_t make(input int n);
+          calls++;
+          make[2][5] = n;
+          make[2][4] = n + 7;
+        endfunction
+      endclass
+      class Child extends Source;
+        typedef bit table_t[0:1];
+      endclass
+      Child obj;
+      initial begin
+        int row[5:4], i;
+        obj = new();
+        i = 2;
+        calls = 0;
+        row = obj.make(9)[i];
+        first = row[5];
+        second = row[4];
+        last = obj.make(13)[2][4];
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0)
+  (assert_eq first 9) (assert_eq second 16)
+  (assert_eq last 20) (assert_eq calls 2))
+
+; Accessing a mixed record array returned by a method uses the
+; same element layout for a direct select and a stored copy.
+(case managed_record_array_result
+  (source "managed_result.sv" #"
+    module Top(output int direct, stored, calls);
+      typedef struct { logic valid; int id; } item_t;
+      typedef item_t list_t[4:3];
+      class Source;
+        function automatic list_t make(input int n);
+          list_t rows;
+          item_t a, b;
+          calls++;
+          a.id = n;
+          b.id = n + 9;
+          rows[4] = a;
+          rows[3] = b;
+          return rows;
+        endfunction
+      endclass
+      initial begin
+        Source obj;
+        list_t rows;
+        int i;
+        obj = new();
+        calls = 0;
+        i = 3;
+        #1;
+        direct = obj.make(7)[i].id;
+        rows = obj.make(5);
+        stored = rows[4].id;
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 2)
+  (assert_eq direct 16) (assert_eq stored 5)
+  (assert_eq calls 2))
