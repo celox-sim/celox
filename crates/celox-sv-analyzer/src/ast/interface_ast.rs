@@ -177,8 +177,10 @@ fn analyze_body(
     let tree = &timed;
     let lookup = InterfaceLookup {
         configured: None,
-        local: interfaces,
-        extra: &ModuleInterfaces::default(),
+        // The same program prototypes are visible through another
+        // level of interface instances (24.3).
+        local: &ModuleInterfaces::default(),
+        extra: interfaces,
     };
     let nested = interface_binding::analyze_module(
         tree,

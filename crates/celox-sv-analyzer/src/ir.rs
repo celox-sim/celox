@@ -220,12 +220,14 @@ pub fn check_carried(module: &str, pruned: &[String], name: &str) {
 /// declaration types, shared with the hierarchical name resolver.
 pub type EnumLiterals = Arc<crate::HashMap<String, (String, Arc<ast::Type>)>>;
 
-/// Parameters and subroutines of the active generate blocks, by their
-/// qualified names within one specialization (IEEE 1800-2023 27.2, 27.4).
+/// Parameters and subroutines of generate blocks and interface instances
+/// by qualified name within one specialization (IEEE 1800-2023 25.3, 27.2).
 pub type GeneratedParameterLiterals = Arc<GenerateScopes>;
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GenerateScopes {
+    /// Authored paths to the value parameters of bound interface instances.
+    pub(crate) interface_parameters: crate::HashMap<String, String>,
     pub(crate) parameters: crate::HashMap<Vec<String>, GeneratedParameter>,
     pub(crate) floating: crate::HashMap<Vec<String>, FloatingParameter>,
     /// Elaborated name and the length in bytes of the innermost
@@ -234,7 +236,7 @@ pub struct GenerateScopes {
     pub(crate) roots: fxhash::FxHashSet<String>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GeneratedParameter {
     pub literal: String,
     pub layout: PackedParameterLayout,
@@ -289,6 +291,11 @@ impl PackedParameterLayout {
 }
 
 impl GenerateScopes {
+    /// Each interface parameter's qualified path and local name in its host.
+    pub fn interface_parameters(&self) -> &crate::HashMap<String, String> {
+        &self.interface_parameters
+    }
+
     pub fn parameter(&self, path: &[String]) -> Option<&GeneratedParameter> {
         self.parameters.get(path)
     }

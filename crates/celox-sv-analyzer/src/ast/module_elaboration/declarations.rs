@@ -591,6 +591,8 @@ impl ScopeElaboration<'_> {
                 )
             },
         )?;
+        self.instances
+            .extend_from_slice(&self.imported.interface_programs);
         let mut instance_names = HashSet::default();
         if let Some(instance) = self
             .instances

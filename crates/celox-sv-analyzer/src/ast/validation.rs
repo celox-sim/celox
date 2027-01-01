@@ -524,8 +524,10 @@ fn validate_program_structure(
                         instances::normalize_identifier(&nested.name.spelling)
                     ));
                 }
-                if nested.kind == UnitKind::Program && unit.kind != UnitKind::Module {
-                    return Err(unsupported("nested program outside a module"));
+                if nested.kind == UnitKind::Program
+                    && !matches!(unit.kind, UnitKind::Module | UnitKind::Interface)
+                {
+                    return Err(unsupported("nested program outside a module or interface"));
                 }
             }
             BodyItemKind::Region(items) | BodyItemKind::Block { items, .. } => {

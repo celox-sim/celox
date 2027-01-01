@@ -232,6 +232,32 @@
   (run_to_finish)
   (assert_eq result 42))
 
+; A program in an interface samples its connected nets in the Reactive region (24.3).
+(case program_ports_in_an_interface_follow_net_updates
+  (source "interface_program.sv" #"
+    interface Bus(input wire [7:0] data);
+      wire [7:0] next_value = data + 1;
+      wire [7:0] result;
+      program automatic Sample(input wire [7:0] value, output logic [7:0] sampled);
+        initial begin
+          #1 sampled = value;
+          #2 sampled = sampled + value;
+          #1 $finish;
+        end
+      endprogram
+      Sample chosen(next_value, result);
+    endinterface
+    module Top(output wire [7:0] observed);
+      logic [7:0] data = 8'd7;
+      Bus bus(data);
+      initial #2 data = 8'd19;
+      assign observed = bus.result;
+    endmodule
+  "#)
+  (top Top)
+  (run_to_finish)
+  (assert_eq observed 28))
+
 ; A program shall not contain `always` procedures or instances (24.3).
 (case programs_reject_always_procedures
   (source "program_always.sv" #"

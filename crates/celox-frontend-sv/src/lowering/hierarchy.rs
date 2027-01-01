@@ -52,6 +52,9 @@ pub(super) struct ElaboratedModule {
     /// among `constants`, with the sized literal of the value of each that
     /// the specialization gives one.
     parameters: HashMap<String, ParameterValue>,
+    /// Interface parameters have host-local names among the imported
+    /// parameters. Only references through their declaring scope see them.
+    interface_parameters: HashMap<String, ParameterValue>,
     enum_literals: sv::ir::EnumLiterals,
     generated_parameters: sv::ir::GeneratedParameterLiterals,
 }
@@ -73,6 +76,28 @@ impl ElaboratedModule {
         let constants = module_constants_with_overrides(source, &[]);
         let mut instances = lower_instances(source, &constants, &parameter_types, &key.defparams)?;
         propagate_force_signals(&mut instances, &key.force_signals);
+        let record = |parameter: &sv::ir::Parameter| {
+            (
+                parameter.name().to_string(),
+                ParameterValue {
+                    literal: parameter.resolved_literal().map(str::to_owned),
+                    packed: parameter.packed_layout().cloned(),
+                    floating: parameter.floating_value(),
+                },
+            )
+        };
+        let paths = source.generated_parameters().interface_parameters();
+        let interface_parameters = if paths.is_empty() {
+            HashMap::default()
+        } else {
+            let visible = paths.values().map(String::as_str).collect::<HashSet<_>>();
+            source
+                .imported_parameters()
+                .iter()
+                .filter(|parameter| visible.contains(parameter.name()))
+                .map(record)
+                .collect()
+        };
         Ok(Self {
             name: source.name().to_string(),
             is_program: source.is_program(),
@@ -109,21 +134,8 @@ impl ElaboratedModule {
             parameter_types,
             enum_literals: source.enum_literals().clone(),
             generated_parameters: source.generated_parameters().clone(),
-            parameters: source
-                .parameters()
-                .iter()
-                .map(|parameter| {
-                    let literal = parameter.resolved_literal().map(str::to_owned);
-                    (
-                        parameter.name().to_string(),
-                        ParameterValue {
-                            literal,
-                            packed: parameter.packed_layout().cloned(),
-                            floating: parameter.floating_value(),
-                        },
-                    )
-                })
-                .collect(),
+            parameters: source.parameters().iter().map(record).collect(),
+            interface_parameters,
         })
     }
 
@@ -606,9 +618,9 @@ impl<'a> Hierarchy<'a> {
             }
             break;
         }
-        let elaborated = &self.elaborated[&module];
-        let analyzed = &self.analyzed[&elaborated.name];
         if lookup == Lookup::Subroutine {
+            let elaborated = &self.elaborated[&module];
+            let analyzed = &self.analyzed[&elaborated.name];
             // A function or task of the module's own scope (23.8).
             let member = &components[at..];
             let (target, receiver) =
@@ -646,16 +658,39 @@ impl<'a> Hierarchy<'a> {
                 receiver,
             )));
         }
+        self.walk_signal(module, components, at, path, None)
+    }
+
+    /// Match the longest signal prefix before applying element and field
+    /// selects. A nested program can spell this prefix relative to the
+    /// enclosing interface even though the host holds its signals (24.3).
+    fn walk_signal(
+        &self,
+        module: ModuleId,
+        components: &[String],
+        at: usize,
+        path: Vec<(String, usize)>,
+        enclosing: Option<&sv::ast::EnclosingScope>,
+    ) -> Result<Option<Found>, sv::AnalyzerError> {
+        let elaborated = &self.elaborated[&module];
+        let analyzed = &self.analyzed[&elaborated.name];
+        let signal = |name: &str| {
+            let name = match enclosing {
+                Some(scope) => scope.interface_signal(name)?,
+                None => name,
+            };
+            find_signal(elaborated, analyzed, name)
+        };
         let Some((length, selects, target, r#type, is_net)) =
             (at + 1..=components.len()).rev().find_map(|end| {
                 let name = components[at..end].join(".");
-                if let Some((target, r#type, is_net)) = find_signal(elaborated, analyzed, &name) {
+                if let Some((target, r#type, is_net)) = signal(&name) {
                     return Some((end, false, target, r#type, is_net));
                 }
                 // An element of the signal, whose members the rest of the
                 // name selects (IEEE 1800-2023 7.4.5, 23.6).
                 let name = without_index(&name)?;
-                let (target, r#type, is_net) = find_signal(elaborated, analyzed, name)?;
+                let (target, r#type, is_net) = signal(name)?;
                 Some((end, true, target, r#type, is_net))
             })
         else {
@@ -663,7 +698,9 @@ impl<'a> Hierarchy<'a> {
             // Prefer the longest path, including generated scopes, and let
             // the expression binder apply the suffix to the typed value.
             for end in (at + 1..=components.len()).rev() {
-                if let Some((constant, r#type)) = constant(elaborated, &components[at..end])? {
+                if let Some((constant, r#type)) =
+                    constant(elaborated, &components[at..end], enclosing)?
+                {
                     return Ok(Some(Found {
                         rooted: false,
                         levels: 0,
@@ -759,6 +796,17 @@ impl<'a> Hierarchy<'a> {
         child: ModuleId,
         components: &[String],
     ) -> Result<Option<Found>, ResolutionError> {
+        if let Some(scope) = self.keys[&child].enclosing.as_deref()
+            && let Some(bound) = scope.interface_subroutine(&components.join("."))
+        {
+            return Ok(Some(Found::subroutine(
+                parent.id,
+                Vec::new(),
+                components.len(),
+                bound.to_owned(),
+                None,
+            )));
+        }
         let module = &self.elaborated[&parent.id];
         let target = |index: usize| {
             let instance = &module.instances[index].instance_name;
@@ -835,6 +883,12 @@ impl<'a> Hierarchy<'a> {
             let parent = group.id;
             let from_parent = if lookup == Lookup::Subroutine
                 && let Some(found) = self.enclosing_call(group, module, components)?
+            {
+                Some(found)
+            } else if lookup == Lookup::Signal
+                && let Some(scope) = self.keys[&module].enclosing.as_deref()
+                && let Some(found) =
+                    self.walk_signal(parent, components, 0, Vec::new(), Some(scope))?
             {
                 Some(found)
             } else {
@@ -1244,17 +1298,25 @@ pub(super) fn resolve(
             // Nested programs see their enclosing module's declarations
             // unless one of their own hides it (IEEE 1800-2023 24.3).
             // Use the same per-instance storage as an upward reference.
+            let target = hierarchy.keys[&module]
+                .enclosing
+                .as_deref()
+                .map_or(Some(name.as_str()), |scope| scope.parent_signal(name));
             let local = &hierarchy.elaborated[&module];
-            if !declares(local, name)
+            if let Some(target) = target
+                && !declares(local, name)
                 && !local.parameters.contains_key(name)
                 && let Some(parents) = hierarchy.parents.get(&module)
                 && let Some(&Parent { id: parent, .. }) = parents.first()
                 && hierarchy.elaborated[&parent]
                     .signals
                     .iter()
-                    .any(|(candidate, ..)| candidate == name)
+                    .any(|(candidate, ..)| candidate == target)
             {
-                let path = [hierarchy.authored_name(parent).to_owned(), name.clone()];
+                let path = [
+                    hierarchy.authored_name(parent).to_owned(),
+                    target.to_owned(),
+                ];
                 if let Ok(true) = resolve_name(hierarchy, module, &path, &mut references) {
                     let written = path.join(".");
                     let reference = references
@@ -2230,8 +2292,23 @@ fn find_instance<'a>(
 fn constant(
     module: &ElaboratedModule,
     name: &[String],
+    enclosing: Option<&sv::ast::EnclosingScope>,
 ) -> Result<Option<(String, sv::ast::Type)>, sv::AnalyzerError> {
+    if let Some(scope) = enclosing {
+        return match scope.interface_signal(&name.join(".")) {
+            Some(bound) => parameter_value(module, bound, module.interface_parameters.get(bound)),
+            None => Ok(None),
+        };
+    }
     let [name] = name else {
+        if !module.interface_parameters.is_empty()
+            && let Some(bound) = module
+                .generated_parameters
+                .interface_parameters()
+                .get(&name.join("."))
+        {
+            return parameter_value(module, bound, module.interface_parameters.get(bound));
+        }
         if let Some(floating) = module.generated_parameters.floating_parameter(name) {
             return Ok(Some(floating.bits_and_type()));
         }
@@ -2248,7 +2325,15 @@ fn constant(
     if let Some((literal, ty)) = module.enum_literals.get(name) {
         return Ok(Some((literal.clone(), (**ty).clone())));
     }
-    let Some(value) = module.parameters.get(name) else {
+    parameter_value(module, name, module.parameters.get(name))
+}
+
+fn parameter_value(
+    module: &ElaboratedModule,
+    name: &str,
+    value: Option<&ParameterValue>,
+) -> Result<Option<(String, sv::ast::Type)>, sv::AnalyzerError> {
+    let Some(value) = value else {
         return Ok(None);
     };
     if let Some(floating) = value.floating {

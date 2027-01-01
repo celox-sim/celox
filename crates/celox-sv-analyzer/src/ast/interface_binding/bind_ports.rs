@@ -215,6 +215,7 @@ impl ModuleBinding<'_> {
                     &symbol_prefix,
                     &mut self.imported,
                 );
+                bind_parameter_paths(&mut self.parameter_paths, handle, &interface, &names);
                 let mut bound = instance_symbols(symbols, &names);
                 let functions = port
                     .functions

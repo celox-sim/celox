@@ -194,6 +194,9 @@ impl ScopeElaboration<'_> {
             subroutine_calls(subroutine, &mut calls);
         }
         for instance in &self.instances {
+            if let Some(scope) = &instance.enclosing {
+                calls.extend(scope.program_calls());
+            }
             instance
                 .condition()
                 .iter()

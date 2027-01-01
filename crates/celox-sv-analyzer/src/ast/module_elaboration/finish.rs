@@ -150,6 +150,7 @@ impl ScopeElaboration<'_> {
             // the instances in it by the names it binds (see
             // `interface_binding`).
             instance_items: HashSet::default(),
+            interface_programs: Vec::new(),
             interface_instances: self.imported.interface_instances.clone(),
             generate_imports: HashMap::default(),
             // The imports of the scope's blocks bind there only.

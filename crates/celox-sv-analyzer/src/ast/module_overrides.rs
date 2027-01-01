@@ -39,9 +39,9 @@ pub(super) fn instance_type() -> Type {
 }
 
 /// Whether a class declared in the scope of `tree` with base `base` needs
-/// [`INSTANCE_PROPERTY`]: the scope is a module, and the base is declared
-/// outside it and does not hold the property already. Its overrides of the
-/// base's virtual methods may then be called from other scopes.
+/// [`INSTANCE_PROPERTY`]: the scope is a module or program, and the base
+/// is declared outside it and does not hold the property already. Its
+/// overrides of the base's virtual methods may then be called from other scopes.
 pub(super) fn needs_instance(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
@@ -52,7 +52,7 @@ pub(super) fn needs_instance(
     };
     if !tree
         .root_unit()
-        .is_ok_and(|unit| unit.kind == celox_sv_syntax::UnitKind::Module)
+        .is_ok_and(|unit| unit.kind.is_module_like())
     {
         return false;
     }
@@ -62,8 +62,8 @@ pub(super) fn needs_instance(
     !classes::declared_in_scope(tree, session, &base.name)
 }
 
-/// The classes a module declares, for the exports of their overrides, and
-/// the methods a hierarchical call through a handle can reach.
+/// The classes a module or program declares, for the exports of their
+/// overrides and the methods a hierarchical call through a handle can reach.
 pub(super) fn module_classes(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
@@ -74,7 +74,7 @@ pub(super) fn module_classes(
 ) -> (Option<crate::ir::ModuleClasses>, crate::ir::ModuleMethods) {
     if !tree
         .root_unit()
-        .is_ok_and(|unit| unit.kind == celox_sv_syntax::UnitKind::Module)
+        .is_ok_and(|unit| unit.kind.is_module_like())
     {
         return Default::default();
     }

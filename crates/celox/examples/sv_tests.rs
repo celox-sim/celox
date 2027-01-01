@@ -2432,6 +2432,155 @@ int inspect(int n, int *result) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_program_passes_parameters_of_each_nested_interface() {
+        let sv = r#"interface Inner #(parameter int N=99);
+    localparam int NEXT = N + 1;
+endinterface
+interface Outer #(parameter int N=3);
+    Inner #(.N(N)) inner();
+    import "DPI-C" context function int inspect(input int n, input int successor, input int first);
+    program automatic worker;
+        initial begin
+            if (!inspect(inner.N, inner.NEXT, top.left.inner.N))
+                $fatal(1, "wrong interface parameter");
+            $display("PASS");
+        end
+    endprogram
+endinterface
+module top;
+    Inner inner();
+    Outer #(.N(11)) left();
+    Outer #(.N(21)) right();
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int inspect(int n, int successor, int first) {
+    svScope owner = svGetScope();
+    return owner && first == 11 && successor == n + 1 &&
+        ((n == 11 && owner == svGetScopeFromName("top.left")) ||
+         (n == 21 && owner == svGetScopeFromName("top.right")));
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_program_qualified_members_follow_the_enclosing_interface() {
+        let sv = r#"interface Inner(input wire [7:0] seed);
+    wire [7:0] value = seed;
+    function automatic int read_value();
+        return value;
+    endfunction
+endinterface
+interface Outer(input wire [7:0] seed);
+    Inner inner(seed);
+    import "DPI-C" context function int verify(input int lhs, input int rhs);
+    program automatic worker;
+        initial begin
+            #1;
+            if (!verify(inner.value, inner.read_value())) $fatal(1, "wrong member");
+            $display("PASS");
+        end
+    endprogram
+endinterface
+module top;
+    Inner inner(8'd99);
+    Outer left(8'd11);
+    Outer right(8'd21);
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int verify(int lhs, int rhs) {
+    svScope caller = svGetScope();
+    return caller && lhs == rhs &&
+        ((lhs == 11 && caller == svGetScopeFromName("top.left")) ||
+         (lhs == 21 && caller == svGetScopeFromName("top.right")));
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_program_interface_ports_keep_local_and_forwarded_scopes() {
+        let sv = r#"interface Data;
+    import "DPI-C" context function int verify(input string expected);
+    function automatic string home();
+        return $sformatf("%m");
+    endfunction
+endinterface
+program automatic Sample(Data port, Data ports[2:3]);
+    initial begin
+        if (!port.verify("top.outer.inner")) $fatal(1, "scalar");
+        if (!ports[2].verify("top.outer.arr[5]")) $fatal(1, "first");
+        if (!ports[3].verify("top.outer.arr[4]")) $fatal(1, "last");
+        if (port.home() != "top.outer.inner.home" ||
+            ports[2].home() != "top.outer.arr[5].home" ||
+            ports[3].home() != "top.outer.arr[4].home") $fatal(1, "wrong port scope");
+        $display("PASS");
+    end
+endprogram
+interface Relay(Data passed, Data forwarded[7:8]);
+    Sample through(passed, forwarded);
+endinterface
+interface Outer;
+    Data inner();
+    Data arr[5:4]();
+    Sample direct(inner, arr);
+    Relay relay(inner, arr);
+endinterface
+module top;
+    Outer outer();
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int verify(const char *expected) {
+    svScope caller = svGetScope();
+    return caller && caller == svGetScopeFromName(expected);
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_program_uses_the_members_of_each_enclosing_interface() {
+        let sv = r#"interface Bus(input wire [7:0] seed);
+    import "DPI-C" context function int query(input int n);
+    int result;
+    program automatic worker;
+        export "DPI-C" function add;
+        function automatic int add(input int n);
+            return n + seed;
+        endfunction
+        initial begin
+            result = query(seed);
+            #1 $display("PASS");
+        end
+    endprogram
+endinterface
+module top;
+    Bus first(8'd11);
+    Bus second(8'd21);
+    final if (first.result != 22 || second.result != 42) $fatal(1, "program callback");
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int query(int n) {
+    svScope caller = svGetScope();
+    if (!caller || caller != svGetScopeFromName(n == 11 ? "top.first" : "top.second"))
+        return -1;
+    svScope worker = svGetScopeFromName(n == 11 ? "top.first.worker" : "top.second.worker");
+    if (!worker || svSetScope(worker) != caller) return -2;
+    int value = add(n);
+    if (svSetScope(caller) != worker) return -3;
+    return value;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_explicit_nested_program_has_no_implicit_sibling() {
         let sv = r#"module top;
     program service;

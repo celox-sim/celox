@@ -3833,6 +3833,21 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "Unsupported: program decls within module decls",
                         ),
+                        ("icarus", "program::program_ports_in_an_interface_follow_net_updates") => {
+                            (
+                                "compile_error",
+                                "compile",
+                                "Module instantiations are not allowed in interfaces.",
+                            )
+                        }
+                        (
+                            "verilator",
+                            "program::program_ports_in_an_interface_follow_net_updates",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "Unsupported: program decls within interface decls",
+                        ),
                         ("icarus", "system_functions::coverage_selectors_and_database_names") => {
                             ("compile_error", "compile", "macro SV_COV_TOGGLE undefined")
                         }

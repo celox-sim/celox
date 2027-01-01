@@ -83,7 +83,7 @@ impl ModuleBinding<'_> {
                 )));
             }
         }
-        let module = Module::from_selected_scope(
+        let mut module = Module::from_selected_scope(
             tree,
             session,
             &self.name,
@@ -93,6 +93,10 @@ impl ModuleBinding<'_> {
             self.bindings.export_symbols,
             Some(&self.view_ports),
         )?;
+        if !self.parameter_paths.is_empty() {
+            Arc::make_mut(&mut module.generated_parameters).interface_parameters =
+                self.parameter_paths;
+        }
         let mut names = HashSet::default();
         for name in module
             .ports
@@ -176,19 +180,24 @@ impl ModuleBinding<'_> {
             // The actual by the module's name for it, resolved
             // through the generate scopes around the instance as
             // the connection is.
-            if let Some(item) = item {
-                if port.array_rank == 0 {
-                    if let Some(actual) = item.interface_handle(&actuals.elements[0]) {
-                        interface_actuals.scalar.push((port.name.clone(), actual));
-                    }
-                } else if let Some(elements) = actuals
-                    .elements
-                    .iter()
-                    .map(|element| item.interface_handle(element))
-                    .collect::<Option<Vec<_>>>()
-                {
-                    interface_actuals.arrays.push((port.name.clone(), elements));
+            let qualified = |element: &String| match item {
+                Some(item) => item.interface_handle(element),
+                None => active_scope
+                    .interface_types
+                    .contains_key(element)
+                    .then(|| element.clone()),
+            };
+            if port.array_rank == 0 {
+                if let Some(actual) = qualified(&actuals.elements[0]) {
+                    interface_actuals.scalar.push((port.name.clone(), actual));
                 }
+            } else if let Some(elements) = actuals
+                .elements
+                .iter()
+                .map(qualified)
+                .collect::<Option<Vec<_>>>()
+            {
+                interface_actuals.arrays.push((port.name.clone(), elements));
             }
             for (dimension, size) in actuals.shape.iter().enumerate() {
                 parameters.push(ParameterOverride::new(
@@ -197,7 +206,7 @@ impl ModuleBinding<'_> {
                 ));
             }
             let handle = &actuals.elements[0];
-            let qualified = item.and_then(|item| item.interface_handle(handle));
+            let qualified = qualified(handle);
             if let Some(inherited) = active_scope
                 .interface_port_parameters
                 .get(qualified.as_ref().unwrap_or(handle))
