@@ -63,7 +63,10 @@ pub(super) fn body(
                 // The handle is fixed even if the variable used at new
                 // changes. Watch the properties of that object directly.
                 let local = builder.declare(&formal.name, formal.r#type.clone());
-                branch.push(assign(&local, classes::object_call(ObjectOp::Load(field), vec![cg.clone()])));
+                branch.push(assign(
+                    &local,
+                    classes::object_call(ObjectOp::Load(field), vec![cg.clone()]),
+                ));
                 continue;
             }
             // Value inputs can be read straight from the instance.
@@ -82,11 +85,6 @@ pub(super) fn body(
         builder.pop_scope();
         let mut stmts = result?;
         scoped.substitute_owner_stmts(builder, &mut stmts);
-        if reads_through_handle(&stmts) {
-            return Err(unsupported(
-                "covergroup sampling event on a member of an object that a handle property holds (IEEE 1800-2023 9.4.2, 19.3)",
-            ));
-        }
         for stmt in &mut stmts {
             super::super::covergroup_sites::substitute_event_references(
                 scoped.tree,
@@ -199,35 +197,4 @@ pub(super) fn listed(
     let mut body = list.add(&cg);
     body.push(assign(&result, cg));
     (result, body)
-}
-
-/// Whether an event control of `wait`, or its `iff`, reads a property of an
-/// object through the read of another property.
-fn reads_through_handle(wait: &[Stmt]) -> bool {
-    use crate::ast::const_functions::{CallArguments, visit_expr_calls};
-    let load =
-        |callee: &Callee| matches!(callee, Callee::Object(op) if matches!(**op, ObjectOp::Load(_)));
-    let mut found = false;
-    for stmt in wait {
-        let Stmt::WaitEvent(items) = stmt else {
-            continue;
-        };
-        for expr in items
-            .iter()
-            .flat_map(|item| std::iter::once(&item.expr).chain(&item.iff))
-        {
-            visit_expr_calls(expr, &mut |callee, args| {
-                if !load(callee) {
-                    return;
-                }
-                let CallArguments::Expressions(args) = args else {
-                    return;
-                };
-                for handle in args.iter().flatten() {
-                    visit_expr_calls(handle, &mut |inner, _| found |= load(inner));
-                }
-            });
-        }
-    }
-    found
 }
