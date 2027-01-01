@@ -78,6 +78,26 @@ pub(super) fn enter(
         values.push(value);
         return Ok(());
     }
+    // An array input provides the assignment context for an unpacked
+    // array concatenation (10.10, 13.5.1). Its record elements are not
+    // operands of the integral concatenation operator.
+    if let ExprKind::Concatenation(_) = native.expression(id).kind
+        && std::ptr::eq(native, tree.declarations())
+        && let Some(destination) = target.as_ref()
+        && let Some(value) =
+            containers::record_concatenation(id, tree, session, dimensions, destination)?
+    {
+        if destination
+            .argument
+            .is_some_and(|(_, direction)| direction.is_written())
+        {
+            return Err(unsupported(
+                "unpacked record array concatenation as a writable argument",
+            ));
+        }
+        values.push(value);
+        return Ok(());
+    }
     unpacked_structs::check_operands(id, native, tree, session, dimensions)?;
     check_received(id, root, &target, native, tree, session, dimensions)?;
     // A container formal passed by value receives a copy of a

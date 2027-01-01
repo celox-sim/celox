@@ -8046,6 +8046,60 @@ void fill(const svOpenArrayHandle row) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_concatenated_records_keep_order_and_dynamic_lengths() {
+        let sv = r#"module top;
+    typedef struct { int n; real scale; } item_t;
+    typedef struct { item_t row[5:4]; } batch_t;
+    import "DPI-C" context function int read_pair(input item_t a[7:8]);
+    import "DPI-C" function int direct_pair(input item_t a[7:8]);
+    batch_t b;
+    item_t q[$], tail[1];
+    initial begin
+        b.row[5] = '{2, 1.5};
+        b.row[4] = '{3, 2.5};
+        tail[0] = b.row[4];
+        q.push_back(b.row[5]);
+        if (read_pair({q, tail}) != 23 || direct_pair({b.row}) != 23)
+            $fatal(1, "record array order");
+        if (direct_pair({b.row[5], tail[0]}) != 23 || read_pair({b.row[5:5], tail}) != 23)
+            $fatal(1, "record array elements");
+        $display("PASS");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int read_pair(const item_t *a) {
+    return a[0].scale == 1.5 && a[1].scale == 2.5 ? 10 * a[0].n + a[1].n : -1;
+}
+int direct_pair(const item_t *a) { return read_pair(a); }"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_concatenated_records_check_the_complete_argument() {
+        let sv = r#"module top;
+    typedef struct { int n; real scale; } item_t;
+    import "DPI-C" function void accept_pair(input item_t a[2]);
+    item_t tail[1], q[$];
+    initial accept_pair({q, tail});
+endmodule"#;
+        let c = r#"typedef struct { int n; double scale; } item_t;
+void accept_pair(const item_t *a) { (void)a; }"#;
+        let error = run_dpi(&sv.replace("{q, tail}", "{tail}"), c, false).unwrap_err();
+        assert!(error.contains("concatenation of 1 element"), "{error}");
+        let error = run_dpi(
+            &sv.replace("input", "output"),
+            &c.replace("const ", ""),
+            false,
+        )
+        .unwrap_err();
+        assert!(error.contains("writable argument"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_fixed_record_expressions_evaluate_only_the_selected_array() {
         let sv = r#"module top;
     typedef struct { int n; real scale = 1.25; } item_t;

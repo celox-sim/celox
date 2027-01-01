@@ -2022,6 +2022,10 @@
     "sv_class_fixed_record_array_copy": {
       "title": "Copying a fixed array of unpacked records into a class property leaves the elements at their defaults",
       "standard": "IEEE 1800-2023 7.6, 8.4, 13.4.1"
+    },
+    "sv_record_array_member_concatenation": {
+      "title": "An unpacked concatenation loses the records contributed by a fixed array member or its slice",
+      "standard": "IEEE 1800-2023 7.4.5, 10.10, 13.5.1"
     }
   },
   "cases": [
@@ -9207,6 +9211,14 @@
       "classification": "xezim_bug",
       "bug": "sv_class_fixed_record_array_copy",
       "note": "The source members are 13, 27 and 1.25 immediately before assignment. xezim 0.11.7 reads 0, 0 and 0.0 from the class property immediately afterwards, including with a constant selector or matching array bounds. The selector function runs 30 times. Assigning the two records separately copies their values. Verilator 5.052 and 5.054 copy the complete array and evaluate the selector once."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::concatenate_record_array_arguments",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_record_array_member_concatenation",
+      "note": "xezim 0.11.7 returns 29 for the one-element member slice followed by a scalar and 0 for the complete member. Both selectors execute once. Constant selectors give the same values. Moving the same records into a stand-alone array produces the expected 329 and 322. A single record selected from the member followed by a stand-alone array yields 729 in both versions of the case."
     }
   ]
 }
