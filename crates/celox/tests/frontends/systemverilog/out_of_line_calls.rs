@@ -1993,6 +1993,55 @@ endmodule
 }
 
 #[test]
+fn recursive_virtual_driver_writes_through_an_input_modport_alias() {
+    let source = r#"`timescale 1ns/1ns
+interface Bus(input bit clk);
+    int data;
+    modport reader(input data);
+endinterface
+module Sink(Bus.reader port, output int result);
+    always_comb result = port.data;
+endmodule
+class Driver;
+    virtual Bus vif;
+    virtual task drive(int n);
+        if (n > 0) begin
+            drive(n - 1);
+            vif.data = n;
+            @(posedge vif.clk);
+        end
+    endtask
+endclass
+module Top(output int result, output int total);
+    bit clk;
+    Bus bus(clk);
+    Sink sink(bus, result);
+    Driver d;
+    always #5 clk = !clk;
+    initial begin
+        d = new;
+        d.vif = bus;
+        d.drive(2);
+    end
+    initial begin
+        #2 total = result;
+        #6 total += result;
+    end
+endmodule
+"#;
+    assert!(function_units(source, false) > 0);
+    for four_state in [false, true] {
+        for backend in backends() {
+            assert_eq!(
+                simulate(source, four_state, false, backend, 16, &["result", "total"]),
+                Ok(vec![value(2), value(3)]),
+                "{backend}, four-state {four_state}"
+            );
+        }
+    }
+}
+
+#[test]
 fn recursive_methods_of_every_result_type() {
     // A recursive call types its result by the method it calls, not by the
     // result variable its name also is (IEEE 1800-2023 13.4.1), for every
