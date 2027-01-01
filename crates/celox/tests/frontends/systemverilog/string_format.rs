@@ -150,6 +150,43 @@ sv_backends! {
         ]);
     }
 
+    fn pattern_format_runtime_real_arguments_preserve_the_fraction(sim) {
+        @setup {
+            let source = r#"
+                `timescale 1ns/1ns
+                module Top;
+                    string fmt, s, word;
+                    real x;
+                    shortreal y;
+                    initial begin
+                        x = -3.25;
+                        y = 1.5;
+                        word = "text";
+                        fmt = "%p/%0P/%p/%p";
+                        s = $sformatf(fmt, x, y, word, 7);
+                        $display("%s", s);
+                        $display("%p/%0P/%p/%p", x, y, word, 7);
+                        fmt = "%p";
+                        #1 x = 0.0000125;
+                        $sformat(s, fmt, x);
+                        $display("%s", s);
+                        $display("%p", x);
+                    end
+                endmodule
+            "#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("real_pattern.sv"))], "Top");
+        sim.run_until(1).unwrap();
+        let fixed=br#"-3.25000/1.50000/"text"/7"#;
+        let exponent=b"1.25000e-05";
+        assert_eq!(sim.drain_runtime_events(), vec![
+            celox::RuntimeEvent::Display { message: fixed.to_vec() },
+            celox::RuntimeEvent::Display { message: fixed.to_vec() },
+            celox::RuntimeEvent::Display { message: exponent.to_vec() },
+            celox::RuntimeEvent::Display { message: exponent.to_vec() },
+        ]);
+    }
+
     // A string literal operand leaves a conditional integral (5.9): `%p`
     // prints it unformatted, not in quotes.
     fn pattern_format_conditional_string_literal(sim) {

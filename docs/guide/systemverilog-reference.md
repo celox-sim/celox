@@ -298,10 +298,8 @@ These accepted IEEE 1800-2023 constructs deliberately behave differently from th
   delayed nonblocking assignment, or a hierarchical name in another module)
   is overridden in the time step it happens rather than suppressed, so a
   process waiting on the variable can observe the written value.
-- **Run-time `%p` format strings simplify non-string values.** When a `%p`
-  conversion comes from a format string evaluated at run time rather than a
-  compile-time literal, Celox prints `string` values in quotes and any other
-  value as `%0d`.
+- **Run-time `%p` (21.2.1.6)** falls back to `%0d` even for enums and
+  aggregates. Only `string`, `real` and `shortreal` avoid this fallback.
 - **Clocked covergroups (19.3).** Even with `type_option.strobe = 0`,
   several events before the sampler runs can produce one sample.
   In `clk = 1; d = 5;` a rising-edge sample may see the new `d`.
