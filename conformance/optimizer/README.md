@@ -229,6 +229,7 @@ Some modules also contain executable examples checked by the kernel.
 | [Global value numbering](SirGvn.lean) | Require dominance and a matching expression key. Commutative opcodes still need identical semantics under the operand extensions selected by the current widths and signedness. |
 | [Predicates and case threading](SirCaseThread.lean) | Track facts established on the selected edge, distinguish the unknown edge, and check later occurrences of the same case constant. A case comparison can narrow an operand. |
 | [Jump bypass](SirBypass.lean) | Substitute block arguments in parallel, preserve their types and keep control-flow cycles observable. Prove a decreasing measure for repeated bypass. |
+| [Facts at joins](SirJoin.lean) | Solve edge polarity and predicate agreement to a fixed point before replacing a choice. The result covers different worklist orders and masked inputs. |
 
 ### Connection to the Rust implementation
 
