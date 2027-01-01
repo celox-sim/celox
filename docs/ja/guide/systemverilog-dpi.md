@@ -135,6 +135,14 @@ program、interface、generate ブロックを検索できます。通常の Sys
 あっても、`word_t` の幅は親の `W` で決まります。同じ C 名を使う
 インスタンス間では、コールバックのデータ配置が一致する必要があります。
 
+interface 内の program からは、親の interface で import した関数やタスクを
+名前で呼び出せます。別のモジュールや program からは階層名でインスタンスを
+指定できます。たとえば `channel` が interface の配列で、
+`$root.top.channel[1].query(17, result)` と呼び出すと、`context` タスク
+`query` は `top.channel[1]` のスコープで実行されます。この間、
+`svGetScope()` はその要素のハンドルを返すため、C からスコープを
+切り替えずにこの要素の export を呼び出せます。
+
 ポートのない入れ子のモジュールを明示的にインスタンス化していない場合、
 宣言名がインスタンス名になります。たとえば `top.u` の中で宣言した `worker` の
 スコープは `svGetScopeFromName("top.u.worker")` で取得できます。

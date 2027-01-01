@@ -329,15 +329,17 @@ impl From<sv::AnalyzerError> for ResolutionError {
 
 /// Resolve a name the analysis needs. The initial lexical scan only
 /// collects candidates, which include names in inactive generate blocks.
+/// `enclosing` counts leading generate scopes supplied by lexical lookup.
 pub(super) fn bind(
     hierarchy: &Hierarchy<'_>,
     module: ModuleId,
     components: &[String],
+    enclosing: usize,
     references: &mut Vec<HierarchicalReference>,
     calls: &mut Vec<HierarchicalCall>,
 ) -> Result<bool, ResolutionError> {
     Ok(resolve_name(hierarchy, module, components, references)?
-        || resolve_call(hierarchy, module, components, calls)?)
+        || resolve_call(hierarchy, module, components, enclosing, calls)?)
 }
 
 /// Instances sharing a binding use one specialization, keeping the
@@ -588,13 +590,15 @@ impl<'a> Hierarchy<'a> {
     /// Follow `components[at..]` down from an instance of `module`: the
     /// longest instance name at each level, which may carry generate scope
     /// prefixes (`g[1].u`) or an array index (`u[3]`), then the longest
-    /// signal name of the last instance.
+    /// signal name of the last instance. The first `enclosing` components
+    /// are scopes surrounding the caller (23.8, 27.6).
     fn walk(
         &self,
         mut module: ModuleId,
         components: &[String],
         mut at: usize,
         lookup: Lookup,
+        enclosing: usize,
     ) -> Result<Option<Found>, sv::AnalyzerError> {
         let mut path = Vec::new();
         'instances: while at < components.len() {
@@ -602,6 +606,19 @@ impl<'a> Hierarchy<'a> {
             for end in (at + 1..components.len()).rev() {
                 let name = instance_spelling(&components[at..end]);
                 if let Some((segment, child)) = find_instance(elaborated, &name) {
+                    // Only the prefix supplied by lexical lookup can
+                    // enter an unnamed generate block (23.6, 27.6).
+                    if lookup == Lookup::Subroutine && child.unnamed_scope_len != 0 {
+                        let visible: usize = components
+                            .get(at..enclosing)
+                            .unwrap_or_default()
+                            .iter()
+                            .map(|part| part.len() + 1)
+                            .sum();
+                        if child.unnamed_scope_len >= visible {
+                            return Ok(None);
+                        }
+                    }
                     module = *self
                         .module_ids
                         .get(&LoweredSvModuleKey::instance_key(child))
@@ -761,15 +778,15 @@ impl<'a> Hierarchy<'a> {
         let elaborated = &self.elaborated[&module];
         if lookup == Lookup::Subroutine && components.len() == 1 {
             // Check each ancestor itself, nearest first (23.8.1).
-            return self.walk(module, components, 0, lookup);
+            return self.walk(module, components, 0, lookup, 0);
         }
         if starts_at_instance(elaborated, components) {
             return Ok(self
-                .walk(module, components, 0, lookup)?
+                .walk(module, components, 0, lookup, 0)?
                 .filter(|found| !found.path.is_empty()));
         }
         if elaborated.generated(components, lookup) {
-            return self.walk(module, components, 0, lookup);
+            return self.walk(module, components, 0, lookup, 0);
         }
         // Interface instances are flattened into the module's signals, rather
         // than retained as child modules. Their scopes still participate in
@@ -779,10 +796,10 @@ impl<'a> Hierarchy<'a> {
                 .interface_scopes
                 .contains(&components[..end].join("."))
         }) {
-            return self.walk(module, components, 0, lookup);
+            return self.walk(module, components, 0, lookup, 0);
         }
         if components[0] == self.authored_name(module) {
-            return self.walk(module, components, 1, lookup);
+            return self.walk(module, components, 1, lookup, 0);
         }
         Ok(None)
     }
@@ -827,14 +844,20 @@ impl<'a> Hierarchy<'a> {
                     }
                     // The block prefix belongs to the path of the instance,
                     // but is not part of the name written by the caller.
-                    self.walk(parent.id, path, 0, Lookup::Subroutine)
-                        .map(|found| {
-                            found.map(|f| Found {
-                                length: components.len(),
-                                ..f
-                            })
+                    self.walk(
+                        parent.id,
+                        path,
+                        0,
+                        Lookup::Subroutine,
+                        path.len() - components.len(),
+                    )
+                    .map(|found| {
+                        found.map(|f| Found {
+                            length: components.len(),
+                            ..f
                         })
-                        .transpose()
+                    })
+                    .transpose()
                 })
                 .transpose()
         };
@@ -1288,8 +1311,16 @@ pub(super) fn resolve(
     let mut references = Vec::new();
     let mut calls = Vec::new();
     // The lexical scan loses the boundary between an escaped identifier
-    // and a following index. Let the typed call supply those paths.
-    let precise = |components: &[String]| !components.iter().any(|part| part.starts_with('\\'));
+    // and a following index. It also cannot distinguish a module's
+    // interface from a same-named instance in a generate block. Let the
+    // typed call supply those paths in the scope of the call site (23.8).
+    let interfaces = &hierarchy.elaborated[&module].interface_scopes;
+    let precise = |components: &[String]| {
+        !components.iter().any(|part| part.starts_with('\\'))
+            && !components
+                .first()
+                .is_some_and(|name| interfaces.contains(name))
+    };
     for components in analyzed
         .parsed()
         .hierarchical_names(&analyzed.name, &analyzed.packages)
@@ -1336,7 +1367,7 @@ pub(super) fn resolve(
             Ok(true)
         ) && precise(&components)
         {
-            let _ = resolve_call(hierarchy, module, &components, &mut calls);
+            let _ = resolve_call(hierarchy, module, &components, 0, &mut calls);
         }
     }
     // A name indexed by a genvar, which analysis evaluates per element,
@@ -1352,7 +1383,7 @@ pub(super) fn resolve(
                 Ok(true)
             ) && precise(&components)
             {
-                let _ = resolve_call(hierarchy, module, &components, &mut calls);
+                let _ = resolve_call(hierarchy, module, &components, 0, &mut calls);
             }
         }
     }
@@ -1481,7 +1512,7 @@ fn root_name(
         return Ok(None);
     };
     Ok(hierarchy
-        .walk(hierarchy.root, components, start, lookup)?
+        .walk(hierarchy.root, components, start, lookup, 0)?
         .map(|found| (HierarchicalStart::Root, found)))
 }
 
@@ -1638,7 +1669,13 @@ pub(super) fn interface_call(
                 return None;
             }
             hierarchy
-                .walk(module, path, 0, Lookup::Subroutine)
+                .walk(
+                    module,
+                    path,
+                    0,
+                    Lookup::Subroutine,
+                    path.len() - components.len(),
+                )
                 .map(|found| found.map(|_| InterfaceCall::Sibling(path.to_vec())))
                 .transpose()
         })
@@ -1792,9 +1829,17 @@ fn resolve_call(
     hierarchy: &Hierarchy<'_>,
     module: ModuleId,
     components: &[String],
+    enclosing: usize,
     calls: &mut Vec<HierarchicalCall>,
 ) -> Result<bool, ResolutionError> {
-    let Some((start, found)) = follow(hierarchy, module, components, Lookup::Subroutine)? else {
+    let target = if enclosing == 0 {
+        follow(hierarchy, module, components, Lookup::Subroutine)?
+    } else {
+        hierarchy
+            .walk(module, components, 0, Lookup::Subroutine, enclosing)?
+            .map(|found| (HierarchicalStart::Ancestor(0), found))
+    };
+    let Some((start, found)) = target else {
         return Ok(false);
     };
     found.check_program_access(hierarchy, module, components)?;
