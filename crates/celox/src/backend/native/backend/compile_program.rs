@@ -1923,6 +1923,7 @@ fn assemble_program_image(
             });
         }
     };
+    #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
     let mut comb_jit = comb_jit;
     let mut callee_jits = callee_jits;
     let mut comb_chunk_jits = comb_chunk_jits;
@@ -2139,7 +2140,7 @@ fn assemble_program_image(
         (None, 0, None)
     };
     #[cfg(not(all(target_arch = "x86_64", not(feature = "arm64-codegen"))))]
-    let (pgo_archive, pgo_counter_bytes, pgo_in_memory) = (None, 0, None);
+    let (pgo_archive, pgo_counter_bytes) = (None, 0);
 
     Ok((
         NativeProgramImage {
@@ -2172,6 +2173,7 @@ fn assemble_program_image(
             lanes: lane_image,
             pgo_archive,
             pgo_counter_bytes,
+            #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
             pgo_in_memory,
             rtl_dispatch_slots,
             comb_chunk_slots,

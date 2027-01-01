@@ -292,6 +292,7 @@ pub struct SharedNativeCode {
     speculative_source: Option<Arc<super::speculative_2s::Speculative2sSource>>,
     /// Online JIT-PGO blueprint source (in-memory for fresh compilations, or
     /// lazily decoded bytes for cached `NativeProgramImage` loads).
+    #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
     pgo_source: Option<super::online_pgo::PgoSource>,
     /// Counter buffer bytes required during the online PGO sampling window.
     pgo_counter_bytes: usize,
@@ -756,7 +757,7 @@ impl SharedNativeCode {
             (None, 0)
         };
         #[cfg(not(all(target_arch = "x86_64", not(feature = "arm64-codegen"))))]
-        let (pgo_source, pgo_counter_bytes) = (None, 0);
+        let pgo_counter_bytes = 0;
         Ok(Self {
             comb_func,
             clock_alias_funcs,
@@ -783,6 +784,7 @@ impl SharedNativeCode {
             comb_chunk_slots,
             scheduler_callee_arena_ceiling,
             speculative_source: None,
+            #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
             pgo_source,
             pgo_counter_bytes,
             #[cfg(lazy_native_functions)]
