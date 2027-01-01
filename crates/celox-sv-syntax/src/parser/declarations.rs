@@ -1375,9 +1375,8 @@ impl Parser<'_> {
                 | "noshowcancelled" => self
                     .pulse_control()
                     .map(|control| block.pulse_controls.push(control)),
-                "$setup" | "$hold" | "$setuphold" | "$recovery" | "$removal" | "$recrem" => {
-                    self.timing_check(&mut block.setup_checks)
-                }
+                "$setup" | "$hold" | "$setuphold" | "$recovery" | "$removal" | "$recrem"
+                | "$skew" | "$period" | "$width" => self.timing_check(&mut block.setup_checks),
                 token if token.starts_with('$') => {
                     Err(self.unsupported("specify block with a system timing check"))
                 }

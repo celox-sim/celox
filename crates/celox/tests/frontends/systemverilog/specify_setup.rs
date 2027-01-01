@@ -1,5 +1,5 @@
 //! Check both the runtime reports and the observable notifier transitions
-//! for IEEE 1800-2023 31.3 and 31.5 through 31.8.
+//! for IEEE 1800-2023 31.3 through 31.8.
 use celox::{RuntimeEvent, Severity, Simulation};
 use std::path::Path;
 
@@ -371,6 +371,150 @@ sv_backends! {
                     let text = format!("{check} violation: {detail}");
                     assert!(messages.iter().any(|m| m.contains(&text)), "{messages:?}");
                 }
+            }
+        }
+    }
+
+    fn skew_restarts_on_reference_and_reports_every_late_data_event(sim) {
+        @setup {
+            let source = r#"
+                `timescale 1ns/1ns
+                module Check(input wire clk, d, en, output bit late, zero);
+                    specify
+                        $skew(posedge clk, posedge d &&& en, 3, late);
+                        $skew(posedge clk, posedge d &&& en, 0, zero);
+                    endspecify
+                endmodule
+                module Top(output wire late, zero);
+                    bit d, clk, en;
+                    Check dut(clk, d, en, late, zero);
+                    initial begin
+                        en=1;
+                        #1 d=1; #1 d=0;             // No reference yet.
+                        #1 clk=1; #1 clk=0;
+                        #6 clk=1; #1 clk=0;          // Replace the stamp at 3.
+                        #2 d=1; #1 d=0;
+                        #1 d=1; #1 d=0;
+                        #1 d=1; #1 d=0;
+                        #2 {clk,d}=3; #1 {clk,d}=0;  // Simultaneous.
+                        #4 en=0; d=1;
+                    end
+                endmodule"#;
+        }
+        @build Simulation::from_sv_sources(vec![(source, Path::new("skew.sv"))], "Top");
+        for (tick, late, zero, elapsed) in [
+            (1, 0u8, 0u8, None),
+            (9, 0, 0, None),
+            (13, 0, 1, Some(3)),
+            (15, 1, 0, Some(5)),
+            (17, 0, 1, Some(7)),
+            (20, 0, 1, None),
+            (25, 0, 1, None),
+        ] {
+            sim.run_until(tick).unwrap();
+            assert_eq!(sim.get(sim.signal("late")), late.into(), "late at {tick}");
+            assert_eq!(sim.get(sim.signal("zero")), zero.into(), "zero at {tick}");
+            let messages = warnings(sim.drain_runtime_events());
+            let count = match elapsed { None => 0, Some(3) => 1, _ => 2 };
+            assert_eq!(messages.len(), count, "tick {tick}: {messages:?}");
+            if let Some(delta) = elapsed {
+                let text = format!("$skew violation: {delta} ticks after reference");
+                assert!(messages.iter().all(|m| m.contains(&text)), "{messages:?}");
+            }
+        }
+    }
+
+    fn period_checks_the_preceding_qualified_edge_before_restarting(sim) {
+        @setup {
+            let source = r#"
+                `timescale 1ns/1ns
+                module Check(input wire [1:0] clk, input wire en, output bit note, off);
+                    specify
+                        specparam T = 5;
+                        $period(posedge clk &&& en, T, note);
+                        $period(posedge clk, 0, off);
+                    endspecify
+                endmodule
+                module Top(output wire note, off);
+                    bit [1:0] clk;
+                    bit en;
+                    Check dut(clk, en, note, off);
+                    initial begin
+                        en=1;
+                        #1 clk=3; #1 clk=0;
+                        #1 en=0; clk=1; #1 clk=0;
+                        #2 en=1; clk=2; #1 clk=0;
+                        #3 clk=3; #1 clk=0;
+                        #2 clk=1; #1 clk=0;
+                        #4 clk=3;
+                    end
+                endmodule"#;
+        }
+        @build Simulation::from_sv_sources(vec![(source, Path::new("period.sv"))], "Top");
+        for (tick, state, elapsed) in [
+            (1, 0u8, None),
+            (3, 0, None),
+            (6, 0, None),
+            (10, 1, Some(4)),
+            (13, 0, Some(3)),
+            (18, 0, None),
+        ] {
+            sim.run_until(tick).unwrap();
+            assert_eq!(sim.get(sim.signal("note")), state.into(), "note at {tick}");
+            assert_eq!(sim.get(sim.signal("off")), 0u8.into());
+            let messages = warnings(sim.drain_runtime_events());
+            assert_eq!(messages.len(), usize::from(elapsed.is_some()), "tick {tick}: {messages:?}");
+            if let Some(delta) = elapsed {
+                let text = format!("$period violation: {delta} ticks since previous edge, required 5");
+                assert!(messages[0].contains(&text), "{messages:?}");
+            }
+        }
+    }
+
+    fn width_checks_only_pulses_strictly_between_threshold_and_limit(sim) {
+        @setup {
+            let source = r#"
+                `timescale 1ns/1ns
+                module Check(input wire clk, en, output bit high_note, low_note);
+                    specify
+                        specparam T = 5, IGNORE = 2;
+                        $width(posedge clk &&& en, T, IGNORE, high_note);
+                        $width(negedge clk &&& en, 3, 0, low_note);
+                    endspecify
+                endmodule
+                module Top(output wire high_note, low_note);
+                    bit clk, en;
+                    Check dut(clk, en, high_note, low_note);
+                    initial begin
+                        en=1;
+                        #2 clk=1; #1 clk=0;
+                        #3 clk=1; #2 clk=0;
+                        #2 clk=1; #3 clk=0;
+                        #4 clk=1; #5 clk=0;
+                        #1 clk=1; #4 clk=0;
+                        #4 en=0; clk=1; #3 clk=0;
+                    end
+                endmodule"#;
+        }
+        @build Simulation::from_sv_sources(vec![(source, Path::new("width.sv"))], "Top");
+        for (tick, high, low, expected) in [
+            (3, 0u8, 0u8, None),
+            (8, 0, 0, None),
+            (10, 0, 1, Some((2, 3))),
+            (13, 1, 1, Some((3, 5))),
+            (22, 1, 1, None),
+            (23, 1, 0, Some((1, 3))),
+            (27, 0, 0, Some((4, 5))),
+            (34, 0, 0, None),
+        ] {
+            sim.run_until(tick).unwrap();
+            assert_eq!(sim.get(sim.signal("high_note")), high.into(), "high at {tick}");
+            assert_eq!(sim.get(sim.signal("low_note")), low.into(), "low at {tick}");
+            let messages = warnings(sim.drain_runtime_events());
+            assert_eq!(messages.len(), usize::from(expected.is_some()), "tick {tick}: {messages:?}");
+            if let Some((delta, limit)) = expected {
+                let text = format!("$width violation: {delta} ticks after reference, required {limit}");
+                assert!(messages[0].contains(&text), "{messages:?}");
             }
         }
     }
