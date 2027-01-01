@@ -20,6 +20,7 @@ import dce_rules
 import fold_rules
 import forwarding_rules
 import gvn_rules
+import hoist_rules
 import if_rules
 import local_rules
 import logic_rules
@@ -366,6 +367,8 @@ def _parts(root, mir=None):
     yield read(round_rules, SIR, memory / "pass_eliminate_working_round_trip.rs")
     yield read(outcome_rules, SIR, passes / "control_flow/pass_phi_outcome_compression.rs")
     yield read(segment_rules, SIR, memory / "commit_ops.rs")
+
+    yield read(hoist_rules, SIR, passes / "analysis/shared.rs")
 
 
 def from_source(root: Path) -> str:
