@@ -78,7 +78,7 @@ MODULES = {
         "concat_source", "alias_eq", "seal_eq", "coalescible_eq", "barrier_eq", "access_overlaps",
         "store_reads", "store_keep", "can_redirect", "copy_removed", "phi_control", "phi_eligible",
         "phi_width", "phi_sense", "phi_member", "phi_combine", "segment_write", "segment_read",
-        "segment_clip",
+        "segment_clip", "hoist_targets", "hoist_shared", "hoist_pair", "hoist_barrier", "hoist_remove",
     ],
     "SirEquivalence": [
         "projected_parity", "valid_optimize", "bypass_empty_jump", "optimizer_correct", "divergence",
@@ -424,6 +424,21 @@ MODULES = {
         "checked", "prepared", "supports_iff", "check_sound", "raw_control", "event_reads_mask", "aliased",
         "caller", "accepted", "all_values", "uses_ports",
     ],
+    "SirHoistSite": [
+        "separate", "advance", "run", "cached_reg", "incoming", "reg_retained", "fixed_param", "well_formed",
+        "edges_eq", "placed", "unique", "tail_scope", "not_before", "not_redefined", "stable", "input_ok",
+        "renamed", "scope", "valid",
+    ],
+    "SirHoistTrace": [
+        "peel", "added", "absorb", "append_match", "produces", "run", "pass", "finish", "sound", "total",
+        "decreases", "only_pred", "ready",
+    ],
+    "SirHoist": [
+        "compose_inst", "compose_block", "removal", "commutes", "postpone", "once", "sound", "transitive",
+        "resolved", "flushed", "flush_eq", "smaller", "correct", "unique", "budget", "decreases", "result",
+        "all_inputs", "chain", "invalidated", "argument", "preserved", "collision", "host_effect",
+        "adjacent",
+    ],
     "SvLowerNBA": [
         "source_to_pipeline", "source_to_optimizer", "normalize_sound", "view_memory", "source_to_optimized",
         "shared_z_observable", "capture_sound", "publish_sound", "slot_sound", "valid_program",
@@ -442,6 +457,8 @@ SCCP = "celox-sir-opt/src/optimizer/passes/control_flow/pass_control_flow_simpli
 CASE_PRED = "pass_control_flow_simplify::exact_equality_predicate"
 GVN = "celox-sir-opt/src/optimizer/passes/dataflow/pass_gvn.rs"
 MASK_ANALYSIS = "celox-sir-opt/src/optimizer/passes/analysis/sir_analysis.rs"
+SHARED_LOAD = "celox-sir-opt/src/optimizer/passes/analysis/shared.rs"
+HOIST_NAME = "hoist_common_branch_loads"
 IF_CONVERSION = "celox-sir-opt/src/optimizer/passes/control_flow/pass_if_conversion.rs"
 SWAP_ALTERNATIVES = (r", copy (_\d+), copy (_\d+)\);", r"\1, copy \3, copy \2);")
 BYPASS = "celox-sir-opt/src/optimizer/passes/control_flow/pass_branchify_mux/cleanup.rs"
@@ -689,6 +706,28 @@ MUTATIONS = [
         "if_values", IF_CONVERSION, "Mux(value, cond, then_value, else_value)",
         "Mux(value, cond, else_value, then_value)", "apply",
         r"(::Mux\(copy _\d+, copy _\d+)" + SWAP_ALTERNATIVES[0], SWAP_ALTERNATIVES[1],
+    ),
+    (
+        "hoist_targets", SHARED_LOAD, "true_block.0 == false_block.0", "true_block.0 != false_block.0",
+        HOIST_NAME, r"(?s)\A(.*?as Branch\)\.1:.*?as PartialEq>::)eq", r"\1ne",
+    ),
+    (
+        "hoist_shared", SHARED_LOAD, ".as_slice() != [cfg.index[&bid]]", ".as_slice() == [cfg.index[&bid]]",
+        HOIST_NAME + "::{closure#1}", r"as PartialEq<\[usize; 1\]>>::ne", "as PartialEq<[usize; 1]>>::eq",
+    ),
+    (
+        "hoist_pair", SHARED_LOAD, "addr_t == addr_f", "addr_t != addr_f",
+        HOIST_NAME, r"(<&RegionedAbsoluteAddrBase<StateObjectId> as PartialEq>::)eq", r"\1ne",
+    ),
+    (
+        "hoist_barrier", SHARED_LOAD, "if inst.is_host_interaction()", "if !inst.is_host_interaction()",
+        HOIST_NAME + "::{closure#2}",
+        r"(?s)\A(.*?::is_host_interaction\(.*?switchInt\(move _\d+\) -> \[0: )(bb\d+)(, otherwise: )(bb\d+)",
+        r"\g<1>\4\3\2",
+    ),
+    (
+        "hoist_remove", SHARED_LOAD, "t_block.instructions.remove(0)", "t_block.instructions.remove(1)",
+        HOIST_NAME, r"(?s)\A(.*?::remove\(move _\d+, const )0_usize", r"\g<1>1_usize",
     ),
     (
         "wide_load", MASK_ANALYSIS, "65..) | SIRInstruction::Call", "66..) | SIRInstruction::Call",

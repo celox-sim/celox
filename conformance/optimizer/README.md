@@ -235,6 +235,7 @@ Some modules also contain executable examples checked by the kernel.
 | [Concatenation](SirPack.lean) | Combine adjacent slices and loads, check element and machine-width bounds and preserve payload and mask. The proof includes replaying uses of each fresh temporary. |
 | [Local Mux expansion](SirLatePass.lean) | Split a selected Mux into blocks, route the chosen arm and resume at the suffix. Prove a decreasing measure for the pending sites and preserve the original SSA uses. |
 | [Boolean phi compression](SirOutcomeSSA.lean) | Encode incoming edges as one tag. Derive each predicate from a literal or a branch fact. Require a clear mask for data uses and distinguish two ports with the same target. The selector width, comparisons, and disjunction reconstruct the predicates while preserving SSA. |
+| [Common loads](SirHoist.lean) | Check incoming edges and matching static loads. A cached predecessor load must survive later writes. Prove transitive renaming agrees with each edit, and that each successful batch strictly decreases the instruction count. |
 
 ### Connection to the Rust implementation
 
