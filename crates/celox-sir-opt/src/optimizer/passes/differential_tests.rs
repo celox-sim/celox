@@ -2421,3 +2421,95 @@ fn block_forwarding_cannot_commit_a_payload_only_load() {
         }
     }
 }
+
+#[test]
+fn parallel_publication_waits_for_fallible_units() {
+    let stable = object(STABLE_REGION);
+    let working = object(WORKING_REGION);
+    let event = stable.absolute_addr();
+    let mut eval = SIRBuilder::new();
+    let value = eval.alloc_logic(8);
+    eval.emit(SIRInstruction::Imm(value, SIRValue::new(42u8)));
+    eval.emit(SIRInstruction::Store(
+        working,
+        SIROffset::Static(0),
+        8,
+        value,
+        vec![],
+        vec![],
+    ));
+    let mut apply = SIRBuilder::new();
+    apply.emit(SIRInstruction::Commit(
+        working,
+        stable,
+        SIROffset::Static(0),
+        8,
+        vec![],
+    ));
+    let mut fail = finish(SIRBuilder::new());
+    fail.blocks.get_mut(&BlockId(0)).unwrap().terminator = SIRTerminator::Error(17);
+    let empty = finish(SIRBuilder::new());
+    let eval = finish(eval);
+    let apply = finish(apply);
+    for (evaluations, applications) in [
+        ([eval.clone(), fail.clone()], [apply.clone(), empty.clone()]),
+        ([empty, eval], [fail, apply]),
+    ] {
+        let lanes = |units: [Unit; 2]| {
+            let [first, second] = units;
+            vec![LaneUnit::new(0, first), LaneUnit::new(1, second)]
+        };
+        let kernel = ParallelEventKernel {
+            evaluations: lanes(evaluations),
+            applications: lanes(applications),
+        };
+        // Run evaluations, then applications in the order required by
+        // ParallelEventKernel. A failed unit ends the event.
+        let execute = |kernel: &ParallelEventKernel<Addr>, four| {
+            let mut m = Machine::default();
+            let status = kernel.units().try_for_each(|lane| {
+                lane.unit.verify_result().unwrap();
+                execute_unit(&lane.unit, &mut m, &[], four).map(|_| ())
+            });
+            (status, m.read(&stable, 0, 8))
+        };
+        for four in [false, true] {
+            let expected = execute(&kernel, four);
+            assert_eq!(expected, (Err(InterpError::Fatal(17)), SIRValue::new(0u8)));
+            let mut update = EventUpdate::default();
+            update.set(
+                UpdateEntry::Transition,
+                kernel.units().map(|lane| lane.unit.clone()).collect(),
+            );
+            let mut sir = SirProgram {
+                updates: StateUpdates {
+                    events: [(event, update)].into_iter().collect(),
+                    ..Default::default()
+                },
+                parallel: Some(ParallelSirProgram {
+                    lanes: 2,
+                    observe: vec![],
+                    events: [(event, kernel.clone())].into_iter().collect(),
+                }),
+                processes: vec![],
+                functions: vec![],
+            };
+            crate::optimizer::run(
+                &mut crate::OptimizationContext {
+                    sir: &mut sir,
+                    design: &Default::default(),
+                    runtime_schema: &Default::default(),
+                    layout_requirements: &mut Default::default(),
+                },
+                &PassOptions {
+                    four_state: four,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(
+                execute(&sir.parallel.unwrap().events[&event], four),
+                expected
+            );
+        }
+    }
+}

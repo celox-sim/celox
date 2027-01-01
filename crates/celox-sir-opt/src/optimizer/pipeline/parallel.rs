@@ -63,11 +63,11 @@ pub(super) fn optimize_parallel_units(
 /// A target may instead be written to STABLE by its evaluation when the
 /// evaluation followed by its application passes the sequential
 /// round-trip elimination, which proves that the part itself never observes
-/// the old value after writing the new one, and no later unit of the kernel
-/// in sequential order (a later evaluation or another application) accesses
-/// the target, and no other unit touches its staged storage. Earlier readers in other lanes stay correct because task
-/// ordering is derived from the final memory effects, which now include the
-/// evaluation's STABLE write.
+/// the old value after writing the new one. No intervening unit may fail,
+/// no later evaluation or other application may access the target, and
+/// no other unit may touch its staged storage. Earlier readers in other
+/// lanes stay correct because task ordering is derived from the final
+/// memory effects, which now include the evaluation's STABLE write.
 pub(super) fn publish_parallel_ff_directly(program: &mut OptimizationContext<'_>) {
     let Some(parallel) = program.sir.parallel.as_mut() else {
         return;
@@ -81,6 +81,24 @@ fn publish_kernel_directly(kernel: &mut celox_sir::ParallelEventKernel<RegionedA
     use crate::optimizer::pass_eliminate_working_round_trip::eliminate_working_round_trip;
 
     if kernel.evaluations.len() != kernel.applications.len() {
+        return;
+    }
+    // Pair i crosses every later evaluation and every earlier application.
+    // Any of them can end the event before i publishes, even without touching
+    // its target. The sequential elimination checks the two endpoints itself.
+    let can_fail = |lane: &LaneUnit<RegionedAbsoluteAddr>| {
+        lane.unit.blocks.values().any(|block| {
+            matches!(block.terminator, SIRTerminator::Error(_))
+                || block.instructions.iter().any(SIRInstruction::may_fail)
+        })
+    };
+    let first = kernel.evaluations.iter().rposition(can_fail).unwrap_or(0);
+    let end = kernel
+        .applications
+        .iter()
+        .position(can_fail)
+        .map_or(kernel.applications.len(), |index| index + 1);
+    if first >= end {
         return;
     }
     // A native kernel may access any state, so no unit's accesses are known.
@@ -184,7 +202,7 @@ fn publish_kernel_directly(kernel: &mut celox_sir::ParallelEventKernel<RegionedA
         }
     }
 
-    for index in 0..kernel.evaluations.len() {
+    for index in first..end {
         let evaluation = &kernel.evaluations[index].unit;
         let application = &kernel.applications[index].unit;
         // Staged targets published by this application whose only later
@@ -466,6 +484,47 @@ mod tests {
             [load(STABLE_REGION, 0), store(STABLE_REGION, 1)]
         );
         assert!(instructions(&kernel.applications[1]).is_empty());
+    }
+
+    #[test]
+    fn only_pairs_crossing_a_fallible_call_stay_staged() {
+        let call = SIRInstruction::Call {
+            function: celox_sir::FunctionId(0),
+            frame: RegisterId(0),
+            args: Vec::new(),
+            outputs: Vec::new(),
+            dst: None,
+            effects: std::sync::Arc::new(celox_sir::CallEffects {
+                may_fail: true,
+                ..Default::default()
+            }),
+        };
+        let mut k = kernel(false);
+        k.evaluations[1]
+            .unit
+            .blocks
+            .get_mut(&BlockId(0))
+            .unwrap()
+            .instructions
+            .insert(0, call.clone());
+        publish_kernel_directly(&mut k);
+        assert_eq!(instructions(&k.applications[0]).len(), 1);
+        assert!(instructions(&k.applications[1]).is_empty());
+
+        let mut k = kernel(false);
+        k.applications[0]
+            .unit
+            .blocks
+            .get_mut(&BlockId(0))
+            .unwrap()
+            .instructions
+            .push(call);
+        publish_kernel_directly(&mut k);
+        assert!(matches!(
+            instructions(&k.applications[0]),
+            [SIRInstruction::Call { .. }]
+        ));
+        assert_eq!(instructions(&k.applications[1]).len(), 1);
     }
 
     /// A call touching a target's staged storage keeps accessing it in its
