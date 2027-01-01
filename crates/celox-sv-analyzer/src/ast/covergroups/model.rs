@@ -519,15 +519,19 @@ pub(in crate::ast) fn build(
     let mut rejection = None;
     for formal in &mut model.new_formals {
         let ty = &formal.r#type;
-        let fixed = ty.container().is_none() && !ty.is_unpacked_struct_in(&session.types);
-        let integral = matches!(
-            ty.kind(),
-            TypeKind::Bit | TypeKind::Logic | TypeKind::Reg | TypeKind::Implicit
-        );
         match formal.direction {
             ParamDirection::Input => {
                 // A numeric array has fixed storage with no heap references.
-                let numeric = integral || matches!(ty.kind(), TypeKind::Real | TypeKind::Shortreal);
+                let fixed = ty.container().is_none() && !ty.is_unpacked_struct_in(&session.types);
+                let numeric = matches!(
+                    ty.kind(),
+                    TypeKind::Bit
+                        | TypeKind::Logic
+                        | TypeKind::Reg
+                        | TypeKind::Implicit
+                        | TypeKind::Real
+                        | TypeKind::Shortreal
+                );
                 if !fixed || (!ty.unpacked_ranges.is_empty() && !numeric) {
                     rejection.get_or_insert_with(|| {
                         unsupported("covergroup input of a dynamic container, unpacked structure or nonnumeric array type (IEEE 1800-2023 19.3)")
@@ -550,13 +554,13 @@ pub(in crate::ast) fn build(
                 if model.owner.is_some() {
                     rejection.get_or_insert_with(outside_a_site);
                 }
-                // An integral variable or a fixed-size array of them, which
-                // `N::$sample` reads as any subroutine reads a `const ref`
-                // formal of its type.
-                if !fixed || !integral {
+                // Each sample passes the original variable to a const ref
+                // formal. A whole unpacked record would need the separate
+                // arguments for its members as well.
+                if ty.is_unpacked_struct_in(&session.types) {
                     rejection.get_or_insert_with(|| {
                         unsupported(
-                            "covergroup ref argument of a type that is neither integral nor a fixed-size array of an integral type (IEEE 1800-2023 19.3)",
+                            "covergroup ref argument of unpacked structure type (IEEE 1800-2023 19.3)",
                         )
                     });
                 }

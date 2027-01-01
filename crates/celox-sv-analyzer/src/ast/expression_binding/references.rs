@@ -183,15 +183,17 @@ pub(in crate::ast) fn check_actual(
         .subroutine_param_shapes
         .get(name)
         .and_then(|shapes| shapes.get(position));
-    // Bounded and unbounded queues are equivalent (6.22.2), but a formal's
-    // operations would apply its own bound to the actual.
-    if let (Some(formal), Some(actual)) = (
-        formal.and_then(|formal| formal.container().map(|c| &**c)),
-        shape.container().map(|c| &**c),
-    ) && let (
-        system_functions::ContainerKind::Queue { capacity: bound },
-        system_functions::ContainerKind::Queue { capacity },
-    ) = (formal.layout.kind, actual.layout.kind)
+    // A const ref reads the actual queue as-is (6.22.2, 13.5.2). Only
+    // mutations through a writable formal could apply its own bound.
+    if direction == ParamDirection::Ref
+        && let (Some(formal), Some(actual)) = (
+            formal.and_then(|formal| formal.container().map(|c| &**c)),
+            shape.container().map(|c| &**c),
+        )
+        && let (
+            system_functions::ContainerKind::Queue { capacity: bound },
+            system_functions::ContainerKind::Queue { capacity },
+        ) = (formal.layout.kind, actual.layout.kind)
         && bound != capacity
     {
         return Err(unsupported(format!(
