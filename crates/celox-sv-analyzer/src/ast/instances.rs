@@ -31,8 +31,39 @@ pub(super) fn instances_from_scope(
 ) -> Result<Vec<Instance>, AnalyzerError> {
     // The types of the scope with its constants: a variable of a generate
     // block may have a type whose shape a parameter gives.
-    let type_aliases = packed_dimensions.type_aliases.clone();
-    let active = generate::items(syntax_tree, session, const_env, &type_aliases)?;
+    let active = generate::items(
+        syntax_tree,
+        session,
+        const_env,
+        &packed_dimensions.type_aliases,
+    )?;
+    instances_from_items(
+        syntax_tree,
+        session,
+        packed_dimensions,
+        interfaces,
+        &active,
+        InstanceBinding::Full,
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum InstanceBinding {
+    Full,
+    /// Only the paths to a DPI declaration have interfaces at this stage.
+    /// Bind their parameter values before the model and its ports exist.
+    DpiLayout,
+}
+
+pub(super) fn instances_from_items(
+    syntax_tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    packed_dimensions: &PackedDimensions,
+    interfaces: &InterfaceLookup<'_>,
+    active: &[generate::Item],
+    binding: InstanceBinding,
+) -> Converted<Vec<Instance>> {
+    let type_aliases = &packed_dimensions.type_aliases;
     let mut instances = Vec::new();
     // An uninstantiated portless nested module or program has
     // one instance with its own name (23.4, 24.3).
@@ -62,7 +93,8 @@ pub(super) fn instances_from_scope(
     let mut views = generate::ScopeViews::new(packed_dimensions);
     let mut defparams = Vec::new();
     let mut configured_values = HashMap::default();
-    for item in active.iter() {
+    let mut selected = Vec::new();
+    for item in active {
         if let celox_sv_syntax::BodyItemKind::Defparam(assignments) =
             &syntax_tree.declarations().body_item(item.id).kind
         {
@@ -84,11 +116,12 @@ pub(super) fn instances_from_scope(
         let native = syntax_tree.declarations().instantiation(native);
         let syntax_tree = &item.enter(syntax_tree);
         let start = instances.len();
+        selected.clear();
         let dimensions = views.dimensions(item);
         instances_from_native_declaration(
             item.id,
             native,
-            None,
+            (binding == InstanceBinding::DpiLayout).then_some(&mut selected),
             syntax_tree,
             session,
             &item.env,
@@ -97,6 +130,9 @@ pub(super) fn instances_from_scope(
             &mut instances,
         )?;
         for (index, instance) in instances[start..].iter_mut().enumerate() {
+            // Siblings of one declaration can bind to different cells. Keep
+            // the authored ordinal when layout discovery skips a sibling.
+            let index = selected.get(index).copied().unwrap_or(index);
             instance.name = item.instance_name(&instance.name);
             if item.unnamed_scope_len != 0 {
                 instance.defparams.get_or_insert_default().unnamed_scope_len =
@@ -157,6 +193,7 @@ pub(super) fn instances_from_scope(
             session,
             &mut views,
             &mut instances,
+            binding,
         )?;
     }
     // At the same hierarchy level a configuration takes precedence over
@@ -183,6 +220,7 @@ fn apply_defparam<'a>(
     session: &mut Session,
     views: &mut generate::ScopeViews<'a>,
     instances: &mut [Instance],
+    binding: InstanceBinding,
 ) -> Converted<()> {
     let scoped = item.scoped(syntax_tree);
     let tree = &item.enter(&scoped);
@@ -274,6 +312,11 @@ fn apply_defparam<'a>(
         target = find("", &components[1..])?;
     }
     let Some((index, target)) = target else {
+        // An unrelated subtree is omitted during layout discovery. The
+        // regular pass still validates every target against the full design.
+        if binding == InstanceBinding::DpiLayout {
+            return Ok(());
+        }
         return Err(unsupported(format!(
             "defparam of `{}`, which names no module instance of this module",
             spelled()
@@ -380,7 +423,7 @@ pub(super) fn resolve_override(
 fn instances_from_native_declaration(
     id: celox_sv_syntax::BodyItemId,
     native: &celox_sv_syntax::Instantiation,
-    condition: Option<ConstExpr>,
+    mut selected: Option<&mut Vec<usize>>,
     syntax_tree: &AnalysisContext<'_>,
     session: &mut Session,
     const_env: &ConstEnv,
@@ -390,8 +433,6 @@ fn instances_from_native_declaration(
 ) -> Result<(), AnalyzerError> {
     validate_native_instances(native)?;
     let authored_module = syntax_tree.instantiated_key(native).to_owned();
-    let condition =
-        condition.map(|condition| substitute_const_expr_constants(condition, const_env));
     let mut last_parameters = None;
     for (index, authored) in native.instances.iter().enumerate() {
         let configured = interfaces
@@ -399,6 +440,12 @@ fn instances_from_native_declaration(
             .and_then(|(plan, parent)| plan.configured_children.get(parent)?.get(&(id, index)));
         let module_name = configured.unwrap_or(&authored_module);
         let interface = interfaces.get(module_name);
+        if let Some(selected) = selected.as_mut() {
+            if interface.is_none() {
+                continue;
+            }
+            selected.push(index);
+        }
         let mut parameter_overrides = if let Some((previous, overrides)) = &last_parameters
             && previous == module_name
         {
@@ -431,14 +478,18 @@ fn instances_from_native_declaration(
             .map(|parameter| parameter.name().to_string())
             .collect();
         let name = normalize_identifier(&authored.name.spelling);
-        let mut port_connections = port_connections(
-            (id, index),
-            authored,
-            syntax_tree,
-            session,
-            packed_dimensions,
-            interface,
-        )?;
+        let mut port_connections = if selected.is_some() {
+            Vec::new()
+        } else {
+            port_connections(
+                (id, index),
+                authored,
+                syntax_tree,
+                session,
+                packed_dimensions,
+                interface,
+            )?
+        };
         for connection in &mut port_connections {
             connection.map_expressions(|expr| {
                 substitute_expr_constants_with_parameter_literals(
@@ -502,7 +553,7 @@ fn instances_from_native_declaration(
                 name,
                 parameter_names,
                 parameter_overrides,
-                condition.clone(),
+                None,
                 port_names,
                 port_connections,
                 array_range,
