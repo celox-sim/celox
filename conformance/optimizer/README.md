@@ -277,6 +277,7 @@ on source expressions and scheduling described above.
 | [Count idioms](SirCount.lean) | Replace the last accumulator in a population count or a leading or trailing zero count. Check all four orders of the mux tests, the no-match sentinel and the counter width. Dead definition removal preserves other uses. |
 | [Masked array reduction](SirArrayScan.lean) | Compare an eager reduction with an actual search loop over the set bits of the active mask. [Clearing a bit](SirArraySearch.lean) strictly advances the search. Every key uses the same narrow element and memory version. |
 | [Circular priority](SirCircularRun.lean) | Compare the five-block loop with the [selected and empty arms](SirCircularTarget.lean) via the same minimum-age specification. [Rotation and CTZ](SirCircularAge.lean) return the smallest modular distance from the head or the empty result. |
+| [Pass builders](SirBuilder.lean) | Expand every task in projected order and compose arbitrary invocations of all nine entry points. The options can enable every pass at once. |
 
 [Cofactor.Plan.refines](SirCofactorPlan.lean) handles a group of
 Mux, one-bit AND and logical AND instructions controlled by the same
@@ -293,6 +294,57 @@ at the start of the false arm. Planning the segment and proving that
 arbitrary common instructions can move ahead of it are separate
 obligations. The liveness check in the proof covers code outside the
 segment, including the original terminator and loop re-entry.
+
+
+`Builder.all_inputs` applies to each SSA program, mode and option
+combination. It also covers the combinational and fused entry points
+with all passes enabled. `Builder.arbitrary` composes finite sequences
+of these schedules. Each invocation may select new options.
+
+A recovery action receives a structurally typed site. The site supplies
+the source instructions, operands and freshness constraints. The action
+proves equivalence, checks the replacement graph and can decline the edit.
+[SirSubgraph.lean](SirSubgraph.lean) accounts for the prefix, the continuation
+and the new local registers. The premise about the old graph is checkable
+in the examples. It does not assume equality of observations.
+
+The masked search models its eager expression as a pure operation with
+explicit two-state inputs and array elements up to 64 bits. The circular
+scan takes a normalized packed predicate and head. It covers the counted
+minimum-age loop. The alternate bitmap and payload recognizers require
+their own arguments. Guarded regions include parallel groups of choices
+and the edge-local copies described above. Alternate value recipes for
+indexed writes remain outside those sites.
+
+These theorems use the modeled actions for each task. The readers check
+builder order, constructor choices, cache guards and selected data flow.
+Candidate selection, the representation of helper instructions, the
+pass manager's skip decisions and how the Rust analysis populates every
+layout remain separate correspondence obligations. A block scan models
+load aliases with identity instructions followed by copy propagation.
+The extra SSA check during load grouping rejects invalid temporary plans.
+
+| Scheduled source | Obligation |
+| --- | --- |
+| [Activations](SvActivations.lean) | Apply input writes and sample every right-hand side before publishing. Compare all observations and the final result. |
+| [Operators](SvIntegral.lean) | Decode the four-state word operations at the common operand width. |
+| [Expression lowering](SvIntegralEmit.lean) | Allocate disjoint SSA ranges and preserve values across evaluation of later operands. |
+| [Integral expressions](SvIntegralProgram.lean) | Compile each ordered batch to typed SSA. Prove the source observations after constant propagation or value numbering followed by any builder schedule. |
+
+`SV.NBA.Integral.source_to_builder` starts from lists of assignments
+indexed by transition. For each finite input sequence, the optimized
+program gives the same snapshots and completion status as `simulate`.
+This includes repeated writes to an address within a batch and arbitrary
+four-state inputs. The compiler derives SSA validity and constructs the
+typed layout for the optional first pass from the source expressions.
+
+The source has delay-free, ordered nonblocking assignments to static
+whole variables. Operands have a common elaborated integral width. The
+source makes any conversions to two states and extensions of one-bit
+results explicit in the semantics. Its expressions can nest reads,
+literals, unary and binary operations, and conditionals. The driver
+receives the ordering of activations. Elaboration, event-region
+scheduling and the Rust frontend are outside this theorem.
 
 ### Connection to the Rust implementation
 

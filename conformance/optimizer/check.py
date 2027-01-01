@@ -15,6 +15,7 @@ from store_rules import overlap_predicate, state_reads_name
 from gvn_rules import commutative
 from typed_rules import body, compile_mir
 import process_rules
+import builder_rules
 import cofactor_rules
 import array_search_rules
 import block_rules
@@ -84,12 +85,15 @@ MODULES = {
         "store_reads", "store_keep", "can_redirect", "copy_removed", "phi_control", "phi_eligible",
         "phi_width", "phi_sense", "phi_member", "phi_combine", "segment_write", "segment_read",
         "segment_clip", "process_order", "cfg_order", "cfg_again", "cfg_finish", "hoist_targets",
-        "hoist_shared", "hoist_pair", "hoist_barrier", "hoist_remove", "block_local_order", "cache_origin",
-        "cache_load", "cache_commit", "cache_slice", "block_order", "split_target", "split_source",
-        "split_size", "split_new", "split_barrier", "split_lo", "split_hi", "split_next", "indexed_domain",
-        "indexed_bound", "indexed_lane", "indexed_element", "indexed_exit", "region_arms", "region_targets",
-        "case_stage", "case_omit", "case_limit", "case_domain", "case_default", "count_minimum",
-        "count_width", "count_rows", "array_size", "array_lane", "array_scan", "array_next",
+        "hoist_shared", "hoist_pair", "hoist_barrier", "hoist_remove", "add_initial_simplification_order",
+        "add_if_conversion_order", "add_memory_lowering_order", "add_packed_recovery_order",
+        "fused_ff_order", "fused_comb_ff_order", "fused_comb_ff_late_order", "fused_ff_post_order",
+        "eval_only_order", "apply_only_order", "function_order", "combinational_order", "block_local_order",
+        "cache_origin", "cache_load", "cache_commit", "cache_slice", "block_order", "split_target",
+        "split_source", "split_size", "split_new", "split_barrier", "split_lo", "split_hi", "split_next",
+        "indexed_domain", "indexed_bound", "indexed_lane", "indexed_element", "indexed_exit", "region_arms",
+        "region_targets", "case_stage", "case_omit", "case_limit", "case_domain", "case_default",
+        "count_minimum", "count_width", "count_rows", "array_size", "array_lane", "array_scan", "array_next",
         "array_decrement", "array_answer", "circular_allowed", "circular_mask", "circular_shift",
         "circular_extract", "circular_first", "circular_narrow", "circular_found", "circular_empty",
         "selected_arm", "selected_value", "selected_input", "clone_binding", "shared_zero",
@@ -543,6 +547,24 @@ MODULES = {
         "block_eq", "locate", "choose_arm", "execute_arm", "refines", "apply", "action", "committed",
         "shared", "signed_guard",
     ],
+    "SirBuilder": [
+        "trans", "step_correct", "all_stages", "expand", "tasks", "all_inputs", "arbitrary", "applied",
+        "retained", "enabled", "replay",
+    ],
+    "SvActivations": [
+        "assignments", "store_word", "drive", "start", "activate", "complete", "before_stop", "exact_trace",
+        "all_inputs", "source_to_builder",
+    ],
+    "SvIntegral": ["extended", "binary", "unary", "available", "empty", "append", "single"],
+    "SvIntegralEmit": [
+        "result", "prior", "emitExpr", "read", "literal_value", "bin", "un", "un_value", "chooseWord",
+        "normalize", "produce", "readAt", "constant", "one", "two", "select", "compile",
+    ],
+    "SvIntegralProgram": [
+        "capture", "store_defs", "stores_defined", "store_run", "allocated", "declared", "valid",
+        "capture_slot", "batch", "layoutOf", "outcome", "equivalent", "source_to_builder", "source_defs",
+        "wrapped_add", "folded_add", "reused_literals",
+    ],
 }
 ALLOWED = {"propext", "Classical.choice", "Quot.sound"}
 
@@ -555,6 +577,7 @@ FAILURE_EDGE = (
 SPLIT_STORE = "celox-sir-opt/src/optimizer/passes/memory/pass_split_coalesced_stores.rs"
 BLOCK_OPT = "celox-sir-opt/src/optimizer/passes/memory/block_opt.rs"
 OPTIMIZE_BLOCKS = "celox-sir-opt/src/optimizer/passes/control_flow/pass_optimize_blocks.rs"
+BUILDER = "celox-sir-opt/src/optimizer/pipeline/builder.rs"
 PROCESS_START = (
     "fn process(&self) -> ExecutionUnitPassManager {\n        let mut passes = self.manager();\n"
     "        if self.on(SirPass::"
@@ -1003,6 +1026,51 @@ MUTATIONS = [
     (
         "hoist_remove", SHARED_LOAD, "t_block.instructions.remove(0)", "t_block.instructions.remove(1)",
         HOIST_NAME, r"(?s)\A(.*?::remove\(move _\d+, const )0_usize", r"\g<1>1_usize",
+    ),
+    (
+        "add_initial_simplification_order", BUILDER,
+        "partial_forwarding && self.on(SirPass::PartialForward)",
+        "partial_forwarding && self.on(SirPass::Gvn)",
+        builder_rules.method(builder_rules.INITIAL), "policy::SirPass::PartialForward", "policy::SirPass::Gvn",
+    ),
+    (
+        "add_initial_simplification_order", BUILDER,
+        "AfterGvn::PostCleanup => passes.add_pass(PostGvnCfgCleanupPass)",
+        "AfterGvn::PostCleanup => passes.add_pass(ControlFlowSimplifyPass)",
+        builder_rules.method(builder_rules.INITIAL),
+        r"PostGvnCfgCleanupPass>\(copy _2, const pass_control_flow_simplify::PostGvnCfgCleanupPass",
+        "ControlFlowSimplifyPass>(copy _2, const pass_control_flow_simplify::ControlFlowSimplifyPass",
+    ),
+    (
+        "combinational_order", BUILDER,
+        "program, true, false, AfterGvn::Simplify", "program, true, false, AfterGvn::PostCleanup",
+        builder_rules.method("combinational"), "AfterGvn::Simplify", "AfterGvn::PostCleanup",
+    ),
+    (
+        "combinational_order", BUILDER,
+        "skip_final_schedule: false,", "skip_final_schedule: true,",
+        builder_rules.method("combinational"), "skip_final_schedule: const false", "skip_final_schedule: const true",
+    ),
+    (
+        "combinational_order", BUILDER,
+        "IfConversionPass::GuardedSelect", "IfConversionPass::General",
+        builder_rules.method("combinational"), "IfConversionPass::GuardedSelect", "IfConversionPass::General",
+    ),
+    (
+        "apply_only_order", BUILDER,
+        "if self.on(SirPass::CommitSinking)", "if self.on(SirPass::SplitWideCommits)",
+        builder_rules.method("apply_only"), "policy::SirPass::CommitSinking", "policy::SirPass::SplitWideCommits",
+    ),
+    (
+        "fused_ff_post_order", BUILDER,
+        "if self.on(SirPass::SplitCoalescedStores)", "if self.on(SirPass::CoalesceStores)",
+        builder_rules.method("fused_ff_post"), "policy::SirPass::SplitCoalescedStores", "policy::SirPass::CoalesceStores",
+    ),
+    (
+        "fused_comb_ff_late_order", BUILDER,
+        "if self.on(SirPass::SparseCaseDispatch)", "if self.on(SirPass::ControlFlowSimplify)",
+        builder_rules.method("fused_comb_ff_late"), "policy::SirPass::SparseCaseDispatch",
+        "policy::SirPass::ControlFlowSimplify",
     ),
     (
         "cache_origin", BLOCK_OPT,
