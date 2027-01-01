@@ -288,7 +288,8 @@ impl Ff<'_, '_> {
             self.assign(&sv::ir::LValue::Ident(name.clone()), read)?;
             return Ok(sv::ir::Expr::Ident(name));
         }
-        self.heap_operand(read, Some((ty.width(), ty.is_signed())), None)
+        // Capture the same assignment-sized bits as the register path.
+        self.heap_operand(read, Some((ty.width(), self.expr_signed(read))), None)
     }
 
     /// Encode a by-value argument or a pointer into a 64-bit word. The
