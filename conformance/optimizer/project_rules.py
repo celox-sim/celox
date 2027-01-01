@@ -11,6 +11,7 @@ from pathlib import Path
 
 import algebraic_rules
 import alias_rules
+import bypass_rules
 import case_rules
 import commit_rules
 import dce_rules
@@ -331,6 +332,9 @@ def _parts(root, mir=None):
     yield read(gvn_rules, None, passes / "dataflow/pass_gvn.rs", crates / "celox-design/src/lib.rs")
     yield read(plane_rules, SIR, passes / "analysis/sir_analysis.rs")
     yield read(case_rules, SIR, sir)
+
+
+    yield read(bypass_rules, SIR, passes / "control_flow/pass_branchify_mux/cleanup.rs")
 
 
     yield read(dce_rules, None, arm, x86.with_suffix("") / "algebraic.rs", sir)

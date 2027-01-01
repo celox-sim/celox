@@ -228,6 +228,7 @@ Some modules also contain executable examples checked by the kernel.
 | [Sparse conditional constant propagation](SirSccp.lean) | Propagate masks and constants only through active edges, including backedges. Entry values come from the caller. A finite progress argument bounds the queue and the rewrite preserves SSA. |
 | [Global value numbering](SirGvn.lean) | Require dominance and a matching expression key. Commutative opcodes still need identical semantics under the operand extensions selected by the current widths and signedness. |
 | [Predicates and case threading](SirCaseThread.lean) | Track facts established on the selected edge, distinguish the unknown edge, and check later occurrences of the same case constant. A case comparison can narrow an operand. |
+| [Jump bypass](SirBypass.lean) | Substitute block arguments in parallel, preserve their types and keep control-flow cycles observable. Prove a decreasing measure for repeated bypass. |
 
 ### Connection to the Rust implementation
 
