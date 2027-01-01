@@ -254,3 +254,33 @@ endmodule
   (top Top) (run_until 0)
   (assert_eq whole 75) (assert_eq field 71)
   (assert_eq vector_width 90) (assert_eq kept 1))
+
+(case numeric_array_concatenation
+  (source "numeric_array_concatenation.sv" #"
+    module Top(output int size, output bit integer_ok, real_ok, rounded);
+        bit signed [80:0] values[];
+        bit [96:0] words[];
+        bit signed [96:0] numbers[$];
+        real samples[5:4], result[];
+        initial begin
+            values = new[2];
+            values[0] = -2;
+            values[1] = 81'd1 << 78;
+            words = {values};
+            size = words.size();
+            integer_ok = words[0] == -97'd2 && words[1] == (97'd1 << 78);
+            result = {values};
+            real_ok = result[0] == -2.0 && result[1] == 302231454903657293676544.0;
+            samples[5] = -3.5;
+            samples[4] = 302231454903657293676544.0;
+            numbers = {samples};
+            rounded = numbers[0] == -97'sd4 && numbers[1] == (97'sd1 << 78);
+        end
+    endmodule
+  "#)
+  (top Top)
+  (run_until 1)
+  (assert_eq size 2)
+  (assert_eq integer_ok 1)
+  (assert_eq real_ok 1)
+  (assert_eq rounded 1))

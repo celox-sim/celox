@@ -143,47 +143,6 @@ fn truncate_direct(mut value: SIRValue, width: usize) -> SIRValue {
     value
 }
 
-// Keep every significant bit through rounding. The ordinary floating
-// point ALU accepts and returns only a single machine word.
-fn wide_real(
-    value: SIRValue,
-    op: celox_design::FloatUnaryOp,
-    precision: celox_design::FloatPrecision,
-) -> SIRValue {
-    use celox_design::{FloatPrecision as P, FloatUnaryOp as U};
-    use num_bigint::BigInt;
-    use num_traits::FromPrimitive;
-    let known = &value.payload ^ (&value.payload & value.mask);
-    match op {
-        U::FromSigned { width } | U::FromUnsigned { width } => {
-            let negative = matches!(op, U::FromSigned { .. }) && known.bit(width as u64 - 1);
-            let mut integer = BigInt::from(known);
-            if negative {
-                integer -= BigInt::from(1u8) << width;
-            }
-            // num-bigint handles midpoint ties and overflow to infinity.
-            // Convert directly to the requested precision to avoid double rounding.
-            match precision {
-                P::F32 => SIRValue::new(integer.to_f32().unwrap().to_bits()),
-                P::F64 => SIRValue::new(integer.to_f64().unwrap().to_bits()),
-            }
-        }
-        U::ToSigned { width, round } | U::ToUnsigned { width, round } => {
-            let bits = known.iter_u64_digits().next().unwrap_or_default();
-            let real = match precision {
-                P::F32 => f64::from(f32::from_bits(bits as u32)),
-                P::F64 => f64::from_bits(bits),
-            };
-            let rounded = if round { real.round() } else { real.trunc() };
-            let integer = BigInt::from_f64(rounded).unwrap_or_default();
-            // Mask after rounding so negatives wrap at the destination width.
-            let bits = integer & BigInt::from(low_mask(width));
-            SIRValue::new(bits.into_parts().1)
-        }
-        _ => unreachable!("only integer conversions have a wide floating point operand"),
-    }
-}
-
 /// Retain the range of possible levels on either side of a bidirectional
 /// switch whose strength is at least the other side's weakest drive.
 fn resolve_channel(a: (u8, u8), b: (u8, u8)) -> (u8, u8) {
@@ -2804,7 +2763,9 @@ impl Eval<'_> {
                 resize_direct(self.operand(a, keep_unknown)?, a.width, e)
             }
             Op::Unary(UnaryOp::Float { op, precision }, a) if a.width > 64 || w > 64 => {
-                wide_real(self.operand(a, keep_unknown)?, *op, *precision)
+                let value = self.operand(a, keep_unknown)?;
+                let known = &value.payload ^ (&value.payload & value.mask);
+                SIRValue::new(celox_design::eval_wide_float_unary(*op, *precision, known))
             }
             Op::Unary(op, a) => {
                 alu_unary(op, &self.operand(a, keep_unknown)?, a.width, a.signed, w)

@@ -1249,3 +1249,6 @@ add = ["interpreter"]
 
 [sv.cases."wide_container_elements::bits_of_popped_record_and_vector"]
 add = ["interpreter", "tiered"]
+
+[sv.cases."wide_container_elements::numeric_array_concatenation"]
+add = ["interpreter", "tiered"]

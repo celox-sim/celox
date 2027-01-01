@@ -1649,6 +1649,9 @@ pub enum ContainerOp {
     /// Assign each numeric element of a concatenation item (10.10).
     ConvertElements {
         signed: bool,
+        /// Packed width and four-state storage for an element held in a record.
+        wide_source: Option<(u32, bool)>,
+        wide_target: Option<(u32, bool)>,
     },
     /// A new sequence of the elements of the sequence in the first argument
     /// and then those of the one in the second.

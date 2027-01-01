@@ -12,6 +12,7 @@ rust-version.workspace = true
 [dependencies]
 fxhash = { workspace = true }
 num-bigint = { workspace = true }
+num-traits = { workspace = true }
 serde = { workspace = true }
 
 [lints]

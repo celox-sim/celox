@@ -77,6 +77,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Verilator build exit status: 2; see <case>/build.log\nVdut___024root__0__Slow.cpp:144:56: error: cannot convert ‘VlQueue<VlWide<3> >’ to ‘const VlQueue<VlWide<4> >&’\nVdut___024root__0__Slow.cpp:159:60: error: cannot convert ‘VlQueue<VlWide<3> >’ to ‘IData’ {aka ‘unsigned int’}\nVdut___024root__0__Slow.cpp:166:47: error: cannot convert ‘VlUnpacked<double, 2>’ to ‘double’",
+      "expectation": "Simulation",
+      "name": "wide_container_elements::numeric_array_concatenation",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }
