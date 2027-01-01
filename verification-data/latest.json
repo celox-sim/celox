@@ -10,12 +10,12 @@
   "groups": {
     "imported": {
       "2state": {
-        "passed": 3434,
-        "failed": 15,
+        "passed": 3433,
+        "failed": 16,
         "skipped": 0,
         "executed": 3449,
         "upstream_input_issues": 0,
-        "pass_percent": 99.57,
+        "pass_percent": 99.54,
         "tags_passed": 7,
         "tags_tested": 8,
         "skipped_by_tag": {},
@@ -37,7 +37,7 @@
             "executed": 138
           },
           "ivtest": {
-            "passed": 2544,
+            "passed": 2543,
             "executed": 2559
           },
           "projf-explore": {
@@ -61,24 +61,24 @@
             "pass": 314
           },
           "simulation": {
-            "pass": 2544,
-            "fail": 15
+            "pass": 2543,
+            "fail": 16
           }
         },
         "by_failure_category": {
           "compile_error": 1,
           "runtime_error": 1,
-          "unclassified": 8,
+          "unclassified": 9,
           "unexpected_success": 5
         }
       },
       "4state": {
-        "passed": 3434,
-        "failed": 15,
+        "passed": 3433,
+        "failed": 16,
         "skipped": 0,
         "executed": 3449,
         "upstream_input_issues": 0,
-        "pass_percent": 99.57,
+        "pass_percent": 99.54,
         "tags_passed": 7,
         "tags_tested": 8,
         "skipped_by_tag": {},
@@ -100,7 +100,7 @@
             "executed": 138
           },
           "ivtest": {
-            "passed": 2544,
+            "passed": 2543,
             "executed": 2559
           },
           "projf-explore": {
@@ -124,14 +124,14 @@
             "pass": 314
           },
           "simulation": {
-            "pass": 2544,
-            "fail": 15
+            "pass": 2543,
+            "fail": 16
           }
         },
         "by_failure_category": {
           "compile_error": 1,
           "runtime_error": 1,
-          "unclassified": 8,
+          "unclassified": 9,
           "unexpected_success": 5
         }
       }
@@ -139,7 +139,7 @@
   },
   "cases": [],
   "driver_profile": "release",
-  "measured_at": "2026-12-31T13:03:41.888152+00:00",
-  "celox_revision": "65dd37cab0e3ba2d429fa69c1b2d9175ee5fe608",
-  "run_url": "https://github.com/celox-sim/celox/actions/runs/52965078944"
+  "measured_at": "2027-01-01T13:28:45.413162+00:00",
+  "celox_revision": "7b6ce7fbd03d611f86941760eae65848b29bbccf",
+  "run_url": "https://github.com/celox-sim/celox/actions/runs/53141770968"
 }

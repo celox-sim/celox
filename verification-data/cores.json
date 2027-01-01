@@ -10,13 +10,13 @@
   "groups": {
     "cores": {
       "2state": {
-        "passed": 12,
-        "failed": 8,
+        "passed": 13,
+        "failed": 7,
         "skipped": 0,
         "executed": 20,
         "upstream_input_issues": 0,
-        "pass_percent": 60.0,
-        "tags_passed": 6,
+        "pass_percent": 65.0,
+        "tags_passed": 7,
         "tags_tested": 11,
         "skipped_by_tag": {},
         "by_tag": {
@@ -25,7 +25,7 @@
             "executed": 1
           },
           "TNoC": {
-            "passed": 0,
+            "passed": 1,
             "executed": 1
           },
           "ariane": {
@@ -67,24 +67,23 @@
         },
         "by_execution_mode": {
           "elaboration": {
-            "fail": 8,
-            "pass": 12
+            "fail": 7,
+            "pass": 13
           }
         },
         "by_failure_category": {
           "compile_error": 6,
-          "timeout": 1,
           "unclassified": 1
         }
       },
       "4state": {
-        "passed": 12,
-        "failed": 8,
+        "passed": 13,
+        "failed": 7,
         "skipped": 0,
         "executed": 20,
         "upstream_input_issues": 0,
-        "pass_percent": 60.0,
-        "tags_passed": 6,
+        "pass_percent": 65.0,
+        "tags_passed": 7,
         "tags_tested": 11,
         "skipped_by_tag": {},
         "by_tag": {
@@ -93,7 +92,7 @@
             "executed": 1
           },
           "TNoC": {
-            "passed": 0,
+            "passed": 1,
             "executed": 1
           },
           "ariane": {
@@ -135,13 +134,12 @@
         },
         "by_execution_mode": {
           "elaboration": {
-            "fail": 8,
-            "pass": 12
+            "fail": 7,
+            "pass": 13
           }
         },
         "by_failure_category": {
           "compile_error": 6,
-          "timeout": 1,
           "unclassified": 1
         }
       }
@@ -491,21 +489,21 @@
     {
       "test": "generated/tnoc/tnoc.sv",
       "state_mode": "2state",
-      "result": "fail",
+      "result": "pass",
       "mode": "elaboration",
       "tags": "TNoC",
-      "failure_category": "timeout",
-      "diagnostic": "runner_timeout",
+      "failure_category": "",
+      "diagnostic": "",
       "input_issue": ""
     },
     {
       "test": "generated/tnoc/tnoc.sv",
       "state_mode": "4state",
-      "result": "fail",
+      "result": "pass",
       "mode": "elaboration",
       "tags": "TNoC",
-      "failure_category": "timeout",
-      "diagnostic": "runner_timeout",
+      "failure_category": "",
+      "diagnostic": "",
       "input_issue": ""
     },
     {
@@ -550,7 +548,7 @@
     }
   ],
   "driver_profile": "release",
-  "measured_at": "2026-12-31T13:02:18.537589+00:00",
-  "celox_revision": "65dd37cab0e3ba2d429fa69c1b2d9175ee5fe608",
-  "run_url": "https://github.com/celox-sim/celox/actions/runs/52965078944"
+  "measured_at": "2027-01-01T13:29:16.964052+00:00",
+  "celox_revision": "7b6ce7fbd03d611f86941760eae65848b29bbccf",
+  "run_url": "https://github.com/celox-sim/celox/actions/runs/53141770968"
 }
