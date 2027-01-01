@@ -90,8 +90,9 @@ MODULES = {
         "indexed_bound", "indexed_lane", "indexed_element", "indexed_exit", "region_arms", "region_targets",
         "case_stage", "case_omit", "case_limit", "case_domain", "case_default", "count_minimum",
         "count_width", "count_rows", "array_size", "array_lane", "array_scan", "array_next",
-        "array_decrement", "array_answer", "selected_arm", "selected_value", "selected_input",
-        "clone_binding", "shared_zero",
+        "array_decrement", "array_answer", "circular_allowed", "circular_mask", "circular_shift",
+        "circular_extract", "circular_first", "circular_narrow", "circular_found", "circular_empty",
+        "selected_arm", "selected_value", "selected_input", "clone_binding", "shared_zero",
     ],
     "SirEquivalence": [
         "projected_parity", "valid_optimize", "bypass_empty_jump", "optimizer_correct", "divergence",
@@ -518,6 +519,21 @@ MODULES = {
         "probe", "equal", "decrement", "advance_run", "current", "later", "walk", "compare_run", "header",
         "iterations", "visible", "setup_run", "enters", "routes", "apply", "action", "fires",
     ],
+    "SirCircularAge": [
+        "age_eq", "index_lt", "index_age", "age_index", "rotated", "tagged", "scanned", "complete", "has",
+        "keep", "private_set", "send", "init", "send_cons", "computes", "visible", "mask", "head",
+    ],
+    "SirCircularTarget": [
+        "select_block", "miss_block", "prepare", "exit", "empty_run", "selected_run", "routes",
+    ],
+    "SirCircularLoop": [
+        "get", "quiet", "intact", "send", "init", "better", "down", "up", "at_head", "at_test", "at_skip",
+        "at_update", "at_latch", "save", "start", "header_run", "candidate_body",
+    ],
+    "SirCircularRun": [
+        "forward", "paths", "more", "latch_body", "taken", "walk", "routes", "signature_eq", "all_inputs",
+        "before", "apply", "action", "replaced", "wraparound",
+    ],
     "SirCofactor": [
         "hit", "miss", "stable", "original", "inputs", "fixed", "skip", "emit", "bind", "promote", "use",
         "run", "same", "clone", "gate_clear", "eval", "zero_use",
@@ -564,6 +580,8 @@ REGION_EDGE = "celox-sir-opt/src/optimizer/passes/control_flow/pass_guarded_regi
 CASE_EDGE = "celox-sir-opt/src/optimizer/passes/control_flow/pass_sparse_case_dispatch.rs"
 COUNT_LOOP = "celox-sir-opt/src/optimizer/passes/dataflow/pass_loop_idiom.rs"
 ARRAY_SEARCH = "celox-sir-opt/src/optimizer/passes/dataflow/pass_masked_array_any.rs"
+CIRCULAR_LOOP = "celox-sir-opt/src/optimizer/passes/dataflow/pass_circular_priority/recognize_loops.rs"
+CIRCULAR_APPLY = "celox-sir-opt/src/optimizer/passes/dataflow/pass_circular_priority/apply.rs"
 REGION_ROOT = "celox-sir-opt/src/optimizer/passes/control_flow/pass_guarded_region_sinking.rs"
 MUTATIONS = [
     (
@@ -593,6 +611,43 @@ MUTATIONS = [
     (
         "shared_zero", REGION_EDGE, "SIRValue::new(0u8)", "SIRValue::new(1u8)",
         "build_same_predicate_arm::{closure#0}", "const 0_u8", "const 1_u8",
+    ),
+    (
+        "circular_allowed", CIRCULAR_LOOP, "!(4..=32).contains(&lanes)", "!(4..=64).contains(&lanes)",
+        "recognize_loops::recognize_loop::promoted[0]", "const 32_usize", "const 64_usize",
+    ),
+    (
+        "circular_mask", CIRCULAR_LOOP, "let mask = u64::try_from(lanes - 1)",
+        "let mask = u64::try_from(lanes - 2)", "match_circular_age",
+        r"SubWithOverflow\(copy _5, const 1_usize\)", "SubWithOverflow(copy _5, const 2_usize)",
+    ),
+    (
+        "circular_shift", CIRCULAR_APPLY, "doubled,\n        BinaryOp::Shr,",
+        "doubled,\n        BinaryOp::Shl,", "apply::apply_plan",
+        "celox_design::BinaryOp::Shr;", "celox_design::BinaryOp::Shl;",
+    ),
+    (
+        "circular_extract", CIRCULAR_APPLY, "Slice(rotated, shifted, 0,", "Slice(rotated, shifted, 1,",
+        "apply::apply_plan", r"(?s)\A(.*?::Slice\(copy _\d+, copy _\d+, const )0_usize", r"\g<1>1_usize",
+    ),
+    (
+        "circular_first", CIRCULAR_APPLY, "Unary(count, UnaryOp::CountTrailingZeros, rotated)",
+        "Unary(count, UnaryOp::CountLeadingZeros, rotated)", "apply::apply_plan",
+        r"(?s)\A(.*CountTrailingZeros;.*?)CountTrailingZeros;", r"\1CountLeadingZeros;",
+    ),
+    (
+        "circular_narrow", CIRCULAR_APPLY, "Slice(selected_age, count, 0,", "Slice(selected_age, count, 1,",
+        "apply::apply_plan", r"(?s)\A(.*::Slice\(copy _\d+, copy _\d+, const )0_usize", r"\g<1>1_usize",
+    ),
+    (
+        "circular_found", CIRCULAR_APPLY, "Imm(not_found, SIRValue::new(0u8))",
+        "Imm(not_found, SIRValue::new(1u8))", "apply::apply_plan",
+        r"(?s)\A(.*?SIRValue::new::<u8>\(const )0_u8", r"\g<1>1_u8",
+    ),
+    (
+        "circular_empty", CIRCULAR_APPLY, "Imm(no_age, SIRValue::new(0u8))",
+        "Imm(no_age, SIRValue::new(2u8))", "apply::apply_plan",
+        r"(?s)\A(.*SIRValue::new::<u8>\(const )0_u8", r"\g<1>2_u8",
     ),
     (
         "array_size", ARRAY_SEARCH, "key_count.saturating_add(8)", "key_count.saturating_add(9)",

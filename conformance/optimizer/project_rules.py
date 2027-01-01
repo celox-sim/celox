@@ -15,6 +15,7 @@ import array_search_rules
 import block_rules
 import bypass_rules
 import case_rules
+import circular_rules
 import cofactor_rules
 import commit_rules
 import concat_merge_rules
@@ -385,6 +386,8 @@ def _parts(root, mir=None):
     yield read(fan_rules, SIR, passes / "control_flow/pass_guarded_region_sinking/same_predicate.rs", passes / "control_flow/pass_sparse_case_dispatch.rs")
     yield read(count_rules, SIR, passes / "dataflow/pass_loop_idiom.rs")
     yield read(array_search_rules, SIR, passes / "dataflow/pass_masked_array_any.rs")
+    yield read(circular_rules, SIR, passes / "dataflow/pass_circular_priority/recognize_loops.rs",
+               passes / "dataflow/pass_circular_priority/apply.rs")
 
 
     yield read(cofactor_rules, SIR, passes / "control_flow/pass_guarded_region_sinking.rs", passes / "control_flow/pass_guarded_region_sinking/same_predicate.rs")
