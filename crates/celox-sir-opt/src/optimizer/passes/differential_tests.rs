@@ -2422,6 +2422,44 @@ fn block_forwarding_cannot_commit_a_payload_only_load() {
     }
 }
 
+fn optimize_kernel(
+    event: AbsoluteAddr,
+    kernel: &ParallelEventKernel<Addr>,
+    four: bool,
+) -> ParallelEventKernel<Addr> {
+    let mut update = EventUpdate::default();
+    update.set(
+        UpdateEntry::Transition,
+        kernel.units().map(|lane| lane.unit.clone()).collect(),
+    );
+    let mut sir = SirProgram {
+        updates: StateUpdates {
+            events: [(event, update)].into_iter().collect(),
+            ..Default::default()
+        },
+        parallel: Some(ParallelSirProgram {
+            lanes: 2,
+            observe: vec![],
+            events: [(event, kernel.clone())].into_iter().collect(),
+        }),
+        processes: vec![],
+        functions: vec![],
+    };
+    crate::optimizer::run(
+        &mut crate::OptimizationContext {
+            sir: &mut sir,
+            design: &Default::default(),
+            runtime_schema: &Default::default(),
+            layout_requirements: &mut Default::default(),
+        },
+        &PassOptions {
+            four_state: four,
+            ..Default::default()
+        },
+    );
+    sir.parallel.unwrap().events.remove(&event).unwrap()
+}
+
 #[test]
 fn parallel_publication_waits_for_fallible_units() {
     let stable = object(STABLE_REGION);
@@ -2476,40 +2514,92 @@ fn parallel_publication_waits_for_fallible_units() {
         for four in [false, true] {
             let expected = execute(&kernel, four);
             assert_eq!(expected, (Err(InterpError::Fatal(17)), SIRValue::new(0u8)));
-            let mut update = EventUpdate::default();
-            update.set(
-                UpdateEntry::Transition,
-                kernel.units().map(|lane| lane.unit.clone()).collect(),
-            );
-            let mut sir = SirProgram {
-                updates: StateUpdates {
-                    events: [(event, update)].into_iter().collect(),
-                    ..Default::default()
-                },
-                parallel: Some(ParallelSirProgram {
-                    lanes: 2,
-                    observe: vec![],
-                    events: [(event, kernel.clone())].into_iter().collect(),
-                }),
-                processes: vec![],
-                functions: vec![],
-            };
-            crate::optimizer::run(
-                &mut crate::OptimizationContext {
-                    sir: &mut sir,
-                    design: &Default::default(),
-                    runtime_schema: &Default::default(),
-                    layout_requirements: &mut Default::default(),
-                },
-                &PassOptions {
-                    four_state: four,
-                    ..Default::default()
-                },
-            );
             assert_eq!(
-                execute(&sir.parallel.unwrap().events[&event], four),
+                execute(&optimize_kernel(event, &kernel, four), four),
                 expected
             );
+        }
+    }
+}
+
+#[test]
+fn sparse_publication_keeps_updates_from_other_pairs() {
+    let stable = object(STABLE_REGION);
+    let sparse = object(SPARSE_WORKING_REGION);
+    let event = stable.absolute_addr();
+    let emit = |b: &mut SIRBuilder<Addr>, off, byte| {
+        let r = b.alloc_logic(8);
+        b.emit(SIRInstruction::Imm(r, SIRValue::new(byte)));
+        b.emit(SIRInstruction::Store(
+            sparse,
+            SIROffset::Static(off),
+            8,
+            r,
+            vec![],
+            vec![],
+        ));
+    };
+    let mut earlier = SIRBuilder::new();
+    emit(&mut earlier, 0, 0x2au8);
+    // The last evaluation reads only STABLE. Its application also
+    // publishes the low byte staged by the first evaluation.
+    let mut reader = SIRBuilder::new();
+    let r = reader.alloc_logic(8);
+    reader.emit(SIRInstruction::Load(r, stable, SIROffset::Static(0), 8));
+    reader.emit(SIRInstruction::RuntimeEvent {
+        site_id: 0,
+        args: vec![r],
+    });
+    let mut apply = SIRBuilder::new();
+    emit(&mut apply, 64, 0x15u8);
+    apply.emit(SIRInstruction::Commit(
+        sparse,
+        stable,
+        SIROffset::Static(0),
+        72,
+        vec![],
+    ));
+    let kernel = ParallelEventKernel {
+        evaluations: vec![
+            LaneUnit::new(0, finish(earlier)),
+            LaneUnit::new(1, finish(reader)),
+        ],
+        applications: vec![
+            LaneUnit::new(0, finish(SIRBuilder::new())),
+            LaneUnit::new(1, finish(apply)),
+        ],
+    };
+    let execute = |kernel: &ParallelEventKernel<Addr>, four| {
+        // Both stable and backing storage start at zero. The full commit
+        // has the same result as copying the two dirty chunks.
+        let mut m = Machine::default();
+        for lane in kernel.units() {
+            lane.unit.verify_result().unwrap();
+            assert_eq!(
+                execute_unit(&lane.unit, &mut m, &[], four),
+                Ok(UnitExit::Return)
+            );
+        }
+        (m.read(&stable, 0, 72), m.events)
+    };
+    // Swapping evaluations puts both writers in the publishing pair.
+    // Their two units must then count once and remain optimizable.
+    let mut local = kernel.clone();
+    local.evaluations.swap(0, 1);
+    for four in [false, true] {
+        let expected = execute(&kernel, four);
+        assert_eq!(expected.0, SIRValue::new((0x15u128 << 64) | 0x2a));
+        for (source, shared) in [(&kernel, true), (&local, false)] {
+            let optimized = optimize_kernel(event, source, four);
+            assert_eq!(execute(&optimized, four), expected);
+            let commits = optimized.units().any(|lane| {
+                lane.unit.blocks.values().any(|block| {
+                    block.instructions.iter().any(
+                        |inst| matches!(inst, SIRInstruction::Commit(src, ..) if *src == sparse),
+                    )
+                })
+            });
+            assert_eq!(commits, shared);
         }
     }
 }
