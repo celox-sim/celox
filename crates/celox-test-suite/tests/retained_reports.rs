@@ -2799,6 +2799,14 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "execute",
                             "reads observed with unknown bits in a two-state run",
                         ),
+                        (
+                            "icarus",
+                            "hierarchy::interface_port_calls_reach_the_selected_instance",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:9: Errors in port declarations.",
+                        ),
                         ("icarus", "hierarchy::large_array_parameter_elements_are_constants") => {
                             ("compile_error", "compile", "Invalid module item.")
                         }

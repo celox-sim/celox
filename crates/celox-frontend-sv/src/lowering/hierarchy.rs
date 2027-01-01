@@ -396,6 +396,9 @@ struct Found {
     /// A class method has a receiver. A generate block also qualifies
     /// its subroutines but contributes no argument to a call.
     receiver: Option<String>,
+    /// A call entering an interface port follows the connection to
+    /// its owner. Until then, target is the subroutine's declared name.
+    call_port: Option<String>,
     target: String,
     r#type: sv::ast::Type,
     is_net: bool,
@@ -462,6 +465,7 @@ impl Found {
             length,
             selects: false,
             constant: None,
+            call_port: None,
             receiver,
             target,
             r#type: subroutine_placeholder_type(),
@@ -523,6 +527,7 @@ impl Found {
             self.selects,
             &self.constant,
             &self.receiver,
+            &self.call_port,
             &self.target,
             &self.r#type,
             self.is_net,
@@ -534,6 +539,7 @@ impl Found {
             other.selects,
             &other.constant,
             &other.receiver,
+            &other.call_port,
             &other.target,
             &other.r#type,
             other.is_net,
@@ -601,6 +607,7 @@ impl<'a> Hierarchy<'a> {
         enclosing: usize,
     ) -> Result<Option<Found>, sv::AnalyzerError> {
         let mut path = Vec::new();
+        let mut parents = Vec::new();
         'instances: while at < components.len() {
             let elaborated = &self.elaborated[&module];
             for end in (at + 1..components.len()).rev() {
@@ -618,6 +625,9 @@ impl<'a> Hierarchy<'a> {
                         if child.unnamed_scope_len >= visible {
                             return Ok(None);
                         }
+                    }
+                    if lookup == Lookup::Subroutine {
+                        parents.push((module, child));
                     }
                     module = *self
                         .module_ids
@@ -640,6 +650,26 @@ impl<'a> Hierarchy<'a> {
             let analyzed = &self.analyzed[&elaborated.name];
             // A function or task of the module's own scope (23.8).
             let member = &components[at..];
+            if let Some(port) = elaborated.generated_parameters.call_port(member) {
+                let mut found = Found::subroutine(
+                    module,
+                    path,
+                    components.len(),
+                    member.last().unwrap().clone(),
+                    None,
+                );
+                found.call_port = Some(port.to_owned());
+                for (parent, instance) in parents.into_iter().rev() {
+                    if found.call_port.is_none() {
+                        break;
+                    }
+                    if self.connect_call(&mut found, parent, instance).is_none() {
+                        return Ok(None);
+                    }
+                    found.path.pop();
+                }
+                return Ok(Some(found));
+            }
             let (target, receiver) =
                 if let Some(target) = elaborated.generated_parameters.subroutine(member) {
                     (target.to_owned(), None)
@@ -676,6 +706,118 @@ impl<'a> Hierarchy<'a> {
             )));
         }
         self.walk_signal(module, components, at, path, None)
+    }
+
+    /// A port runs the subroutine of the connected instance. Array
+    /// declarations can use different bounds on the two sides (25.3).
+    fn connect_call(
+        &self,
+        found: &mut Found,
+        parent: ModuleId,
+        instance: &LoweredSvInstance,
+    ) -> Option<()> {
+        let actual = super::virtual_interfaces::connected_handle(
+            &self.elaborated[&found.modules[0]],
+            instance,
+            found.call_port.as_deref()?,
+        )?;
+        let enclosing = &self.elaborated[&parent];
+        if enclosing
+            .home_handles
+            .iter()
+            .any(|h| h.port && h.handle == *actual)
+        {
+            // A forwarding port can itself select a modport.
+            let path = [
+                instance_spelling(std::slice::from_ref(actual)),
+                found.target.clone(),
+            ];
+            let port = enclosing.generated_parameters.call_port(&path)?;
+            found.call_port = Some(port.to_owned());
+        } else {
+            let target = enclosing.home_handles.iter().find_map(|handle| {
+                // A program bound out of an interface can connect to an
+                // instance nested under that interface (24.3).
+                let field = if handle.handle == *actual {
+                    &found.target
+                } else {
+                    let tail = actual.strip_prefix(&handle.handle)?.strip_prefix('.')?;
+                    &format!("{tail}.{}", found.target)
+                };
+                handle
+                    .members
+                    .iter()
+                    .find(|(name, _)| name == field)
+                    .map(|(_, target)| target)
+            })?;
+            found.target.clone_from(target);
+            found.call_port = None;
+        }
+        found.modules[0] = parent;
+        Some(())
+    }
+
+    /// A relative name can stop below the interface that owns the call.
+    /// Split the specialization when the same port reaches different
+    /// instances, just as for upward subroutine references (23.8).
+    fn follow_port(
+        &self,
+        start: &mut HierarchicalStart,
+        found: &mut Found,
+    ) -> Result<bool, ResolutionError> {
+        let mut visited = HashSet::default();
+        while let Some(port) = &found.call_port {
+            let HierarchicalStart::Ancestor(n) = start else {
+                return Ok(false);
+            };
+            let child = found.modules[0];
+            if !visited.insert(child) {
+                return Ok(false);
+            }
+            let Some(parents) = self
+                .parents
+                .get(&child)
+                .filter(|parents| !parents.is_empty())
+            else {
+                return Ok(false);
+            };
+            let [parent] = parents.as_slice() else {
+                return Err(ResolutionError::Specialize {
+                    child,
+                    groups: parents.clone(),
+                });
+            };
+            let instances = &self.elaborated[&parent.id].instances;
+            let mut bindings = HashMap::<_, Vec<usize>>::default();
+            for &index in &parent.indices {
+                let handle = super::virtual_interfaces::connected_handle(
+                    &self.elaborated[&child],
+                    &instances[index],
+                    port,
+                );
+                bindings.entry(handle).or_default().push(index);
+            }
+            if bindings.len() > 1 {
+                return Err(ResolutionError::Specialize {
+                    child,
+                    groups: bindings
+                        .into_values()
+                        .map(|indices| Parent {
+                            id: parent.id,
+                            indices,
+                        })
+                        .collect(),
+                });
+            }
+            if self
+                .connect_call(found, parent.id, &instances[parent.indices[0]])
+                .is_none()
+            {
+                return Ok(false);
+            }
+            *n += 1;
+        }
+        Ok(true)
     }
 
     /// Match the longest signal prefix before applying element and field
@@ -725,6 +867,7 @@ impl<'a> Hierarchy<'a> {
                         length: end,
                         selects: false,
                         constant: Some(constant),
+                        call_port: None,
                         receiver: None,
                         target: components[at].clone(),
                         r#type,
@@ -759,6 +902,7 @@ impl<'a> Hierarchy<'a> {
             length,
             selects,
             constant: None,
+            call_port: None,
             receiver: None,
             target,
             r#type,
@@ -783,7 +927,7 @@ impl<'a> Hierarchy<'a> {
         if starts_at_instance(elaborated, components) {
             return Ok(self
                 .walk(module, components, 0, lookup, 0)?
-                .filter(|found| !found.path.is_empty()));
+                .filter(|found| !found.path.is_empty() || lookup == Lookup::Subroutine));
         }
         if elaborated.generated(components, lookup) {
             return self.walk(module, components, 0, lookup, 0);
@@ -868,7 +1012,7 @@ impl<'a> Hierarchy<'a> {
             }
             let mut groups = HashMap::default();
             for &index in &parent.indices {
-                let key = target(index)?.map(|f| (f.path, f.target, f.receiver));
+                let key = target(index)?.map(|f| (f.path, f.target, f.receiver, f.call_port));
                 groups.entry(key).or_insert_with(Vec::new).push(index);
             }
             return Err(ResolutionError::Specialize {
@@ -941,7 +1085,8 @@ impl<'a> Hierarchy<'a> {
                 Some(first)
                     if (lookup == Lookup::Subroutine
                         && (first.modules != from_parent.modules
-                            || first.target != from_parent.target))
+                            || first.target != from_parent.target
+                            || first.call_port != from_parent.call_port))
                         || (first.constant.is_some()
                             && from_parent.constant.is_some()
                             && !first.same_object(&from_parent)) =>
@@ -1839,9 +1984,12 @@ fn resolve_call(
             .walk(module, components, 0, Lookup::Subroutine, enclosing)?
             .map(|found| (HierarchicalStart::Ancestor(0), found))
     };
-    let Some((start, found)) = target else {
+    let Some((mut start, mut found)) = target else {
         return Ok(false);
     };
+    if !hierarchy.follow_port(&mut start, &mut found)? {
+        return Ok(false);
+    }
     found.check_program_access(hierarchy, module, components)?;
     let written = components.join(".");
     if calls.iter().any(|call| call.written == written) {

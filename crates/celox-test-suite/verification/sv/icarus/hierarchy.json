@@ -726,6 +726,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus build exit status: 4; see <case>/build.log\n<case>/source_0.sv:9: syntax error\n<case>/source_0.sv:9: Errors in port declarations.\n<case>/source_0.sv:11: syntax error\n<case>/source_0.sv:11: Errors in port declarations.\n",
+      "expectation": "Simulation",
+      "name": "hierarchy::interface_port_calls_reach_the_selected_instance",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

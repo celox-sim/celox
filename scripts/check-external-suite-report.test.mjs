@@ -596,6 +596,7 @@ test("every retained baseline accepts only its existing failures", () => {
                 "hierarchy::hierarchical_shortreal_parameters",
                 "hierarchy::implicit_nested_module_instance",
                 "hierarchy::imported_array_constants_in_generate_conditions",
+                "hierarchy::interface_port_calls_reach_the_selected_instance",
                 "hierarchy::large_array_parameter_elements_are_constants",
                 "hierarchy::large_module_instance_array",
                 "hierarchy::nested_module_enclosing_typedef",
