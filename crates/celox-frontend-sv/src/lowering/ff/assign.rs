@@ -791,7 +791,7 @@ impl Ff<'_, '_> {
         })
     }
 
-    /// Write one element (or a part of it) of an unpacked array at a run-time
+    /// Write one element (or a part of it) of an array at a run-time
     /// index. An unknown or out-of-range index writes nothing.
     pub(super) fn write_element(
         &mut self,
@@ -839,13 +839,31 @@ impl Ff<'_, '_> {
         let element_count = self.m.var(id).width / element_width.max(1);
         let (index, valid) = dynamic_array_index_guard_slt(arena, index, element_count)
             .ok_or_else(|| unsupported("dynamic assignment index"))?;
-        let packed_element_width = unpacked_element_width(self.m.var(id))
-            .or_else(|| packed_array_element_width(self.m.var(id)))
-            .ok_or_else(|| unsupported("dynamic assignment"))?;
+        let unpacked = unpacked_element_width(self.m.var(id));
+        // Packed rows share a single bit vector. Keep the narrow indexed
+        // store, but address it in bits, as for an indexed packed read.
+        let index = if unpacked.is_none() {
+            let stride = slt_constant(arena, BigUint::from(element_width), 64, false)?;
+            let base = arena
+                .alloc(SLTNode::Binary(index, BinaryOp::Mul, stride))
+                .map_err(slt_error)?;
+            if access.lsb == 0 {
+                base
+            } else {
+                let bit = slt_constant(arena, BigUint::from(access.lsb), 64, false)?;
+                arena
+                    .alloc(SLTNode::Binary(base, BinaryOp::Add, bit))
+                    .map_err(slt_error)?
+            }
+        } else {
+            index
+        };
         let index = self.lower_slt(arena, index)?;
         let valid = self.lower_slt(arena, valid)?;
         let value = self.lower_slt(arena, node)?;
-        if element_width != packed_element_width {
+        if let Some(packed_element_width) = unpacked
+            && element_width != packed_element_width
+        {
             // Index by full rows, but consume only the selected columns
             // from the source, beginning at its least significant bit.
             let first = access.lsb / packed_element_width;
@@ -916,11 +934,14 @@ impl Ff<'_, '_> {
             }
             return Ok(());
         }
-        let offset = SIROffset::Element {
-            index,
-            element_width,
-            bit_offset: access.lsb,
-            dynamic_bit_offset: None,
+        let offset = match unpacked {
+            Some(_) => SIROffset::Element {
+                index,
+                element_width,
+                bit_offset: access.lsb,
+                dynamic_bit_offset: None,
+            },
+            None => SIROffset::Dynamic(index),
         };
         if self.writes.sparse_memories.contains(&id) {
             return self.when(valid, |this| {

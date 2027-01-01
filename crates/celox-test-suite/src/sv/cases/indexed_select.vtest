@@ -2579,3 +2579,27 @@ endmodule
   (top Top)
   (run_until 0)
   (assert_eq good 7))
+
+(case wide_packed_row_write
+  (source "wide_packed_row.sv" #"
+module Top(output bit ok);
+    bit clk;
+    logic [2:0][21:0] q;
+    logic [1:0] idx;
+    logic [21:0] data;
+    always_ff @(posedge clk) q[idx] <= data;
+    task automatic write_row(input logic [1:0] i, input logic [21:0] d);
+        idx = i; data = d;
+        #1 clk = 1; #1 clk = 0;
+    endtask
+    initial begin
+        write_row(0, 22'h12345);
+        write_row(1, 22'h2aaaaa);
+        write_row(2, 22'h155555);
+        write_row(1, 22'h300001);
+        write_row(3, 22'h000000);
+        ok = q === {22'h155555, 22'h300001, 22'h12345};
+    end
+endmodule
+"#)
+  (top Top) (run_until 12) (assert_eq ok 1))
