@@ -59,6 +59,10 @@ fn queue_index(expr: &Expr) -> bool {
 
 impl Eval<'_> {
     fn with_source(&mut self, source: u64, expr: &Expr) -> Exec<SIRValue> {
+        self.with_array_source(SIRValue::new(source), expr)
+    }
+
+    fn with_array_source(&mut self, source: SIRValue, expr: &Expr) -> Exec<SIRValue> {
         let previous = self.fixed_source.replace(source);
         let value = self.expr(expr);
         self.fixed_source = previous;
@@ -419,6 +423,12 @@ impl Eval<'_> {
             }
             _ => {}
         }
+        if matches!(method, ContainerMethod::Convert)
+            && let [source, elements] = args
+        {
+            let bits = self.expr(source)?;
+            return self.with_array_source(bits, elements);
+        }
         if let ContainerMethod::Fixed(count) = method {
             let handle = self.expr(&args[0])?;
             let handle = (&handle.payload ^ (&handle.payload & handle.mask))
@@ -438,9 +448,10 @@ impl Eval<'_> {
             return self.expr(&args[0]);
         }
         if matches!(method, ContainerMethod::FixedSource) {
-            return Ok(SIRValue::new(
-                self.fixed_source.ok_or(SimulatorErrorCode::InternalError)?,
-            ));
+            return self
+                .fixed_source
+                .clone()
+                .ok_or(SimulatorErrorCode::InternalError);
         }
         if let ContainerMethod::Position { left, right } = method {
             let index = self.expr(&args[0])?;
