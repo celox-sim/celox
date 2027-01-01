@@ -175,7 +175,8 @@ impl ProcModule<'_> {
     /// combinational processes. A function unit's store into the target of
     /// a nonblocking assignment makes the site queue its value, as a
     /// process's store does. So a function unit stores into none of the
-    /// `excluded` storage: the writes of flip-flops and `foreign`;
+    /// `excluded` storage: the writes of flip-flops and foreign storage
+    /// other than virtual interface aliases;
     /// and a combinational process calls no function unit that stores into
     /// `observed` storage, module state included. Assembly rejects a
     /// function unit that a combinational or flip-flop unit calls and that
@@ -278,6 +279,17 @@ impl ProcModule<'_> {
             foreign
                 .iter()
                 .map(String::as_str)
+                // A ref port (including an input modport) can put a
+                // virtual interface alias in the same group as its owner.
+                // The alias remains observed, but it owns no pending slots.
+                // Assembly checks the bound address against the owner's
+                // excluded storage, just as for aliases without a ref port.
+                .filter(|name| {
+                    !matches!(
+                        sv::VirtualInterfaceSignal::of(name),
+                        Some(sv::VirtualInterfaceSignal::Member { .. })
+                    )
+                })
                 .chain(hard_names.iter().map(String::as_str))
                 .filter_map(|name| self.id(name)),
         );
