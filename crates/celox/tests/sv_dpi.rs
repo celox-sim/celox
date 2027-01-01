@@ -650,9 +650,9 @@ fn links_functions_from_a_shared_library() {
     assert_eq!(sim.get(y), BigUint::from(12u32));
 }
 
-/// C code that uses a facility of context imports Celox does not provide
-/// (IEEE 1800-2023 35.5.3), here `svGetScope`, is rejected when its library
-/// loads, naming the symbol, not at the first call.
+/// Direct registration with `dpi_library` skips the prepared model's
+/// context runtime (IEEE 1800-2023 35.5.3). Loading a library that needs
+/// `svGetScope` should name the unresolved symbol before the first call.
 #[cfg(target_os = "linux")]
 #[test]
 fn libraries_that_need_the_scope_api_fail_to_load() {

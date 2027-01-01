@@ -89,14 +89,33 @@ argument of `svPutPartSelectBit` always passes by value.
 
 ## Callback scopes and tasks {#callbacks}
 
-For tasks and callbacks from Rust, pass preprocessed SV sources to
-`DpiSources::prepare`. It inserts wrappers into those sources and compiles
-the C code. Use the updated sources to build the simulation.
+In Rust, `dpi_library` loads a library directly. For tasks, calls to
+exported SV code or scope lookups such as `svGetScope`, pass preprocessed
+SV sources to `DpiSources::prepare`. It adds wrappers to the SV sources and
+compiles the native code. On Linux you can also pass precompiled libraries
+as its fourth argument. Build the simulation from the updated SV sources
+and attach the prepared model with `dpi_sources`.
+
+For a SystemVerilog design, `celox run --top Top -GN=3` uses the instances
+under `Top` with `N` set to 3 when generating the C header. Repeat `--top`
+to select several modules. Parameter overrides require a single top.
+Instances that use the same C function must agree on its signature.
+
+In Rust, pass the same tops and parameter literals to
+`DpiSources::prepare_with_options` and to the simulation builder.
+An empty `tops` list keeps all roots, as in `DpiSources::prepare`.
 
 ```rust
-let model = celox::DpiSources::prepare(&mut sources, &[model_c], &[], &[])?;
+let options = celox::DpiSourceOptions {
+    tops: vec!["Top".into()],
+    parameters: [("N".into(), "3".into())].into(),
+    ..Default::default()
+};
+let model = celox::DpiSources::prepare_with_options(
+    &mut sources, &[model_c], &[], &[], &options,
+)?;
 let files = sources.iter().map(|(sv, path)| (sv.as_str(), path.as_path())).collect();
-let builder = celox::Simulation::from_sv_sources(files, "Top");
+let builder = celox::Simulation::from_sv_sources(files, "Top").param_literal("N", "3");
 // SAFETY: model_c is trusted and matches the prepared SV declarations.
 let mut sim = unsafe { builder.dpi_sources(&model)? }.build()?;
 ```

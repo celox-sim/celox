@@ -787,7 +787,12 @@ impl<'a, Target> SimulatorBuilder<'a, Target> {
         Ok(self)
     }
 
-    /// Link DPI-C imports to the C functions of a shared library.
+    /// Link DPI-C imports directly to C functions in a shared library.
+    ///
+    /// This method does not install the runtime for tasks or callbacks.
+    /// On Linux, pass libraries that use `svGetScope` or call exported SV
+    /// code to [`crate::DpiSources::prepare`] and link the prepared model
+    /// with [`Self::dpi_sources`].
     ///
     /// Libraries are searched in the order they are added, after the
     /// functions registered with [`Self::dpi_function`]. A library stays
