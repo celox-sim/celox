@@ -183,8 +183,17 @@ impl Ff<'_, '_> {
                         self.m
                             .dpi_sequence_layouts
                             .contains_key(&self.m.declared(id))
+                            || param.r#type.container().is_some()
+                                && !self.m.var(id).unpacked_ranges.is_empty()
                     }),
-                    _ => param.direction.is_written(),
+                    _ => {
+                        param.direction.is_written()
+                            || param.r#type.container().is_some()
+                                && matches!(
+                                    dpi_arrays::array_payload(expr).0,
+                                    sv::ir::Expr::Select { .. }
+                                )
+                    }
                 }
             {
                 param.direction = if param.direction.is_written() {
@@ -806,7 +815,11 @@ impl Ff<'_, '_> {
             (expr.clone(), None)
         };
         self.record_array_read(expr, &mut read)?;
-        let value = self.selected_dpi_array_value(rank, expr, &read, sized)?;
+        // A stored formal is only a handle. The selected bits need
+        // the actual's dimensions until the helper applies the fixed
+        // bounds from its own signature (7.7, H.7.6).
+        let flat = sized.filter(|_| param.r#type.container().is_none());
+        let value = self.selected_dpi_array_value(rank, expr, &read, flat)?;
         let Expr::Ident(temp) = &value else {
             unreachable!()
         };
