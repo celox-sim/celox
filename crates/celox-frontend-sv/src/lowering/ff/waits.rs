@@ -281,9 +281,14 @@ fn collect_callee_reads<'a>(
         let Some(subroutine) = subroutine(&name) else {
             continue;
         };
+        // A callee's automatic storage is private to the invocation
+        // evaluating the predicate. Watching those writes would suspend
+        // an otherwise pure function while sampling the event. Keep the
+        // caller's reads (including actuals) separate, even on recursion.
+        let mut reads = HashSet::default();
         for param in &subroutine.params {
             if let Some(default) = &param.default {
-                expr_idents(default, names);
+                expr_idents(default, &mut reads);
                 collect_call_names(default, &mut pending);
             }
         }
@@ -291,7 +296,7 @@ fn collect_callee_reads<'a>(
             let mut stmt = stmt.clone();
             stmt.visit_mut(
                 &mut |expr| {
-                    expr_idents(expr, names);
+                    expr_idents(expr, &mut reads);
                     collect_call_names(expr, &mut pending);
                 },
                 &mut |_| {},
@@ -303,6 +308,10 @@ fn collect_callee_reads<'a>(
                 }
             });
         }
+        for local in out_of_line::automatic_names(subroutine) {
+            reads.remove(local);
+        }
+        names.extend(reads);
     }
 }
 
