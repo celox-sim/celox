@@ -233,6 +233,7 @@ Some modules also contain executable examples checked by the kernel.
 | [Motion across predecessors](SirMotion.lean) | Move eligible computations only with valid operands at the new site. For loads, show the same object and bit range are read without an intervening write. |
 | [If conversion](SirDiamond.lean) | Check the two arms, speculation, paired stores and target arguments before collapsing a diamond. The proof includes the construction and naming of the replacement instructions. |
 | [Concatenation](SirPack.lean) | Combine adjacent slices and loads, check element and machine-width bounds and preserve payload and mask. The proof includes replaying uses of each fresh temporary. |
+| [Local Mux expansion](SirLatePass.lean) | Split a selected Mux into blocks, route the chosen arm and resume at the suffix. Prove a decreasing measure for the pending sites and preserve the original SSA uses. |
 
 ### Connection to the Rust implementation
 
