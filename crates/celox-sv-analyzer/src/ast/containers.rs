@@ -525,10 +525,6 @@ impl ContainerType {
             )
     }
 
-    pub(super) fn is_record_sequence(&self, table: &semantic_types::TyTable) -> bool {
-        self.is_dynamic_sequence() && self.element_is_unpacked_struct(table)
-    }
-
     /// Whether the container's elements are of an unpacked structure type
     /// (7.2), from their semantic type.
     pub(super) fn element_is_unpacked_struct(&self, table: &semantic_types::TyTable) -> bool {
@@ -779,7 +775,7 @@ pub(super) fn native_type(
     if let ExprKind::Cast { target, .. } = native.expression(ungrouped).kind
         && let Some(shape) = expression_binding::cast_shape(target, native, tree, session, dims)?
         && let Some(storage) = shape.container()
-        && storage.is_record_sequence(&session.types)
+        && storage.is_dynamic_sequence()
     {
         return Ok(Some(storage.clone()));
     }
@@ -1359,6 +1355,14 @@ pub(super) fn assignment_value(
                 // from the surrounding concatenation (10.10).
                 expression_types::type_of(tree, session, id, native, dims)?;
             }
+            if concatenation
+                && target.layout.handle.is_none()
+                && let Some(part) = numeric_array_item(id, tree, session, dims, target)?
+            {
+                parts.push(Some(target.layout.clone()));
+                values.push(part);
+                continue;
+            }
             match native_type(id, native, tree, session, dims)? {
                 // An item that is itself an array of the target's elements
                 // contributes them; of a target whose elements are
@@ -1418,6 +1422,87 @@ pub(super) fn assignment_value(
         sequence_value(root, tree, session, dims, target)?,
         target,
     ))
+}
+
+/// An array in an unpacked concatenation contributes its elements as
+/// individual assignments (10.10). Whole-array assignment (7.6) requires
+/// equivalent elements and does not perform these numeric conversions.
+fn numeric_array_item(
+    id: ExprId,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dims: &PackedDimensions,
+    target: &ContainerType,
+) -> Converted<Option<Expr>> {
+    use semantic_types::{ArrayKind, TyData};
+
+    let native = tree.declarations();
+    let Ok(source) = expression_types::type_of(tree, session, id, native, dims) else {
+        return Ok(None);
+    };
+    let TyData::Array {
+        kind: ArrayKind::Fixed(_) | ArrayKind::Dynamic | ArrayKind::Queue { .. },
+        element,
+    } = *session.types.data(source)
+    else {
+        return Ok(None);
+    };
+    let Some(destination) = semantic_types::of_type(
+        &mut session.types,
+        &tree.functions,
+        &target.element,
+        &dims.const_env,
+    ) else {
+        return Ok(None);
+    };
+    if !session.types.data(element).is_numeric()
+        || !session.types.data(destination).is_numeric()
+        || session.types.equivalent(element, destination)
+    {
+        return Ok(None);
+    }
+    session
+        .types
+        .assignable(element, destination)
+        .map_err(|_| {
+            unsupported("incompatible numeric element of an unpacked array concatenation")
+        })?;
+    let (layout, value) = if let Some(item) = native_type(id, native, tree, session, dims)? {
+        (
+            item.layout.clone(),
+            expression_binding::array_value(id, native, tree, session, dims)?,
+        )
+    } else {
+        let Some(shape) = array_variable_name(id, tree).and_then(|name| dims.get(&name)) else {
+            return Ok(None);
+        };
+        let declared = type_names::declared_type(shape)
+            .ok_or_else(|| unsupported("type of a fixed array concatenation item"))?;
+        let item = fixed_storage(
+            declared,
+            &session.types,
+            tree,
+            dims,
+            "numeric concatenation item",
+        )?;
+        let value = fixed_array_literal(id, tree, &session.types, dims, &item)?;
+        (item.layout.clone(), value)
+    };
+    if layout.handle.is_some() {
+        return Err(unsupported(
+            "wide element conversion in an unpacked array concatenation",
+        ));
+    }
+    Ok(Some(call(
+        ContainerOp::ConvertElements {
+            signed: layout.signed,
+        },
+        ContainerLayout {
+            kind: ContainerKind::Dynamic,
+            ..target.layout.clone()
+        },
+        vec![value],
+    )))
 }
 
 /// Read a sequence once for assignment or as the initializer of new[].

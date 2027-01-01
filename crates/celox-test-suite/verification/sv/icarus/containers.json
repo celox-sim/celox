@@ -1030,6 +1030,28 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 139; see <case>/build.log\n<case>/source_0.sv:16: error: Array pair needs an array index here.\nSegmentation fault (core dumped)\n",
+      "expectation": "Simulation",
+      "name": "containers::cast_to_dynamic_array",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 5; see <case>/build.log\n<case>/source_0.sv:11: sorry: Net samples expects 1, but got 0.\n<case>/source_0.sv:11: error: the type of the variable 'tail' doesn't match the context type.\n<case>/source_0.sv:11:      : variable type=queue of real\n<case>/source_0.sv:11:      : context type=netvector_t:bool signed[31:0]\n<case>/source_0.sv:16: error: the type of the variable 'neg' doesn't match the context type.\n<case>/source_0.sv:16:      : variable type=dynamic array of netvector_t:bool signed[7:0]\n<case>/source_0.sv:16:      : context type=netvector_t:bool signed[31:0]\n<case>/source_0.sv:16: error: the type of the variable 'pos' doesn't match the context type.\n<case>/source_0.sv:16:      : variable type=queue of netvector_t:bool unsigned[15:0]\n<case>/source_0.sv:16:      : context type=netvector_t:bool signed[31:0]\n<case>/source_0.sv:18: error: the type of the variable 'values' doesn't match the context type.\n<case>/source_0.sv:18:      : variable type=dynamic array of netvector_t:bool signed[31:0]\n<case>/source_0.sv:18:      : context type=real\n5 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "containers::numeric_array_concatenation",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

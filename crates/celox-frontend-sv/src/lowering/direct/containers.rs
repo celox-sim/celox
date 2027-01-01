@@ -305,6 +305,7 @@ impl Context<'_> {
             }),
             Convert if associative => Method::Call(heap::REF_VALUE),
             Convert => Method::Convert,
+            ConvertElements { .. } => Method::Call(heap::CONVERT_ELEMENTS),
             Literal => Method::Literal,
             WithDefault => Method::Keyed { default: true },
             Keyed { default } => Method::Keyed { default },
@@ -445,6 +446,9 @@ impl Context<'_> {
             } => {
                 values.push(constant(depth.into()));
                 values.push(constant(element_bits.map_or(heap::STRING_BITS, u64::from)));
+            }
+            ConvertElements { signed } => {
+                values.push(constant(u64::from(signed)));
             }
             Bound { depth } => values.push(constant(depth.into())),
             IndexedSlice { span, .. } => values.push(constant(span as u64)),

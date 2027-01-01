@@ -4005,3 +4005,65 @@ endmodule
   (top Top)
   (run_until 0)
   (assert_eq good 127))
+
+(case cast_to_dynamic_array
+  (source "cast_to_dynamic_array.sv" #"
+    module Top(output int length, value, tail, calls);
+        typedef int list_t[];
+        typedef int queue_t[$];
+        int pair[7:6];
+        list_t data;
+        queue_t q;
+        function automatic int pick();
+            ++calls;
+            return 7;
+        endfunction
+        initial begin
+            calls = 0;
+            pair[7] = 5;
+            pair[6] = -3;
+            data = list_t'(pair);
+            pair[7] = 8;
+            length = data.size();
+            value = 10 * data[0] + data[1];
+            q = queue_t'({pair[pick()], data});
+            tail = 1000 * q.size() + 100 * q[0] + 10 * q[1] + q[2];
+        end
+    endmodule
+  "#)
+  (top Top)
+  (run_until 1)
+  (assert_eq length 2)
+  (assert_eq value 47)
+  (assert_eq tail 3847)
+  (assert_eq calls 1))
+
+(case numeric_array_concatenation
+  (source "numeric_array_concatenation.sv" #"
+    module Top(output int rounded, widened, converted);
+        real samples[7:6], tail[$], measured[];
+        int values[];
+        byte signed neg[];
+        shortint unsigned pos[$];
+        initial begin
+            samples[7] = 1.5;
+            samples[6] = -2.5;
+            tail.push_back(3.75);
+            values = {samples, tail};
+            rounded = 100 * values[0] + 10 * values[1] + values[2];
+            neg = new[1];
+            neg[0] = -2;
+            pos.push_back(16'hfffe);
+            values = {neg, pos};
+            widened = values[0] + values[1];
+            measured = {values, 0.5};
+            converted = measured.size() == 3 && measured[0] == -2.0 &&
+                        measured[1] == 65534.0 && measured[2] == 0.5;
+        end
+    endmodule
+  "#)
+  (top Top)
+  (run_until 1)
+  (assert_eq rounded 174)
+  (assert_eq widened 65532)
+  (assert_eq converted 1))
