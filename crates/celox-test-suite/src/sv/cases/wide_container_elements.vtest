@@ -321,3 +321,35 @@ endmodule
   (assert_eq calls 1)
   (assert_eq integers_ok 1)
   (assert_eq real_ok 1))
+
+(case constant_concatenation_casts
+  (source "constant_concatenation_casts.sv" #"
+    module Top(output bit widened, sliced, once, output int calls);
+        typedef bit signed [96:0] pair_t[4:3];
+        typedef byte source_t[2:1];
+        localparam source_t S = '{-2, 40};
+        localparam pair_t P = pair_t'({S});
+        localparam pair_t Q = pair_t'({S[2:2], S[1:1]});
+        bit [P[3]-1:0] word;
+        source_t sample;
+        pair_t value;
+        function automatic source_t sample_once();
+            calls++;
+            return sample;
+        endfunction
+        initial begin
+            widened = P[4] == -97'sd2 && $bits(word) == 40;
+            sliced = Q[4] == P[4] && Q[3] == P[3];
+            calls = 0;
+            sample = '{-3, 9};
+            value = pair_t'({sample_once()});
+            once = value[4] == -97'sd3 && value[3] == 9;
+        end
+    endmodule
+  "#)
+  (top Top)
+  (run_until 1)
+  (assert_eq widened 1)
+  (assert_eq sliced 1)
+  (assert_eq calls 1)
+  (assert_eq once 1))

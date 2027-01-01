@@ -4900,6 +4900,17 @@ int invoke(const item_t *v, item_t *result) { return plus(v, result); }"#;
         run_dpi(&bits, c, true).unwrap();
         let narrow = cast.replace("row_t'(S)", "row_t'({4'd8,6'd40})");
         run_dpi(&narrow, c, true).unwrap();
+        for value in ["{S}", "{S[2:2], S[1]}", "{row_t'{8,40}}"] {
+            let array = cast.replace("row_t'(S)", &format!("row_t'({value})"));
+            run_dpi(&array, c, true).unwrap();
+        }
+        let bytes = cast
+            .replace(
+                "localparam int S[2:1] = '{8,40}",
+                "localparam byte S[2:1] = '{8,40}",
+            )
+            .replace("row_t'(S)", "row_t'({S})");
+        run_dpi(&bytes, c, true).unwrap();
         run_dpi(sv, c, true).unwrap();
     }
 
