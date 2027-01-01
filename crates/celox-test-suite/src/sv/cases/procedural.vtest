@@ -2701,3 +2701,31 @@ endmodule
     endmodule
   "#)
   (four_state) (top Top) (run_until 0) (assert_eq checks 15))
+
+; A function returning a fixed array can be indexed using the declared
+; bounds of its implicit result variable (IEEE 1800-2023 13.4.1).
+(case select_fixed_array_results
+  (source "array_selections.sv" #"
+    module Top(output int first, second, element, calls);
+      typedef int row_t[-1:-2];
+      typedef row_t table_t[4:5];
+      function automatic table_t make(input int n);
+        calls++;
+        make[5][-1] = n;
+        make[5][-2] = n + 9;
+      endfunction
+      initial begin
+        int i;
+        row_t row;
+        calls = 0;
+        i = 5;
+        row = make(23)[i];
+        first = row[-1];
+        second = row[-2];
+        element = make(-5)[5][-2];
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0)
+  (assert_eq first 23) (assert_eq second 32)
+  (assert_eq element 4) (assert_eq calls 2))

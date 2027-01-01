@@ -970,15 +970,6 @@ pub(in crate::ast) fn lower_subroutine(
             "unpacked structure member initial values in subroutine interfaces",
         ));
     }
-    if return_type
-        .as_ref()
-        .and_then(|ty| ty.unpacked_struct_in(&session.types))
-        .is_some_and(|aggregate| aggregate.has_array_members())
-    {
-        return Err(unsupported(
-            "unpacked structure array members in subroutine interfaces",
-        ));
-    }
     if class.is_some()
         && return_type
             .as_ref()

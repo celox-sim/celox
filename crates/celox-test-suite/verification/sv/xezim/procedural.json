@@ -1099,6 +1099,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "ControlFlow",
+      "detail": "procedural::select_fixed_array_results at 2730:3: assert_eq first: expected 0x17, got 0x0",
+      "expectation": "Simulation",
+      "name": "procedural::select_fixed_array_results",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

@@ -239,7 +239,10 @@ fn selection_in(
         packed_structs::member_guards(&parts, value, &scope)?
             .map(|(guards, ty)| (guards, scalar_kind(&ty)))
             .unwrap_or_default()
-    } else if ty.kind() == TypeKind::String {
+    } else if ty.kind() == TypeKind::String
+        || !ty.unpacked_ranges().is_empty()
+            && matches!(ty.kind(), TypeKind::Real | TypeKind::Shortreal)
+    {
         (Vec::new(), scalar_kind(ty))
     } else {
         (Vec::new(), None)
@@ -315,12 +318,10 @@ pub(in crate::ast) fn read(
         dimensions,
         true,
     )?;
-    // An invalid index into a string array reads the empty string. Apply
+    // An invalid array index reads an empty string or real zero. Apply
     // the conversion to the read only. A write into a typed string local
     // must keep its string type through assignment sizing.
-    if selection.member_kind == Some(TypeKind::String) {
-        member_state(&mut selection.lvalue, selection.member_kind);
-    }
+    member_state(&mut selection.lvalue, selection.member_kind);
     // An unguarded member needs no saved receiver. Give the selection
     // its original source so an out-of-bounds read that folds to a
     // default still evaluates the receiver once (e.g. q.pop_front()).

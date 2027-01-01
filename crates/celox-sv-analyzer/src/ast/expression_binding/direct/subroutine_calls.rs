@@ -1286,7 +1286,12 @@ pub(super) fn finish_subroutine_call(
         });
         let output_slice =
             written && slice && formal.is_some_and(|shape| !shape.unpacked.is_empty());
+        // A selection of a function result already reads the returned
+        // value. Its type supplies the array bounds for C.
+        let returned_array =
+            array && !written && id.is_some_and(|id| selected_call(id, native).is_some());
         if let Some(id) = id
+            && !returned_array
             && (array || output_slice)
             && let Some(selected) =
                 array_member_select(id, written, native, tree, session, dimensions)?
@@ -1333,12 +1338,13 @@ pub(super) fn finish_subroutine_call(
             }
             if let Some(open) = formal.dpi.open
                 && (pattern
+                    || returned_array
                     || !written
                         && matches!(kind, ExprKind::Conditional { .. } | ExprKind::Cast { .. }))
                 && let Some(actual) = value.take()
             {
                 value = Some(preserve_dpi_array_type(
-                    actual, id, open, tree, session, dimensions,
+                    actual, id, open, slice, tree, session, dimensions,
                 )?);
             }
         }
@@ -1354,6 +1360,7 @@ fn preserve_dpi_array_type(
     value: Expr,
     id: ExprId,
     open: dpi::OpenArray,
+    slice: bool,
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     dimensions: &PackedDimensions,
@@ -1410,6 +1417,13 @@ fn preserve_dpi_array_type(
         };
         bounds.push((range.left, range.right));
         ty = *element;
+    }
+    // A slice has an anonymous outer dimension. Keep the trailing
+    // bounds of a row even when the source is a function result.
+    if slice && let Some((left, right)) = bounds.first_mut() {
+        *right = i128::try_from(left.abs_diff(*right))
+            .map_err(|_| unsupported("DPI-C array slice width"))?;
+        *left = 0;
     }
     // An array-valued function can lack a scalar return width. Compute
     // the layout from the checked element and all of its dimensions.
