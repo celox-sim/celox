@@ -3842,7 +3842,8 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         }
                         (
                             "verilator",
-                            "program::program_ports_in_an_interface_follow_net_updates",
+                            "program::program_calls_use_the_interface_parameter_bounds"
+                            | "program::program_ports_in_an_interface_follow_net_updates",
                         ) => (
                             "compile_error",
                             "compile",
