@@ -321,20 +321,6 @@ impl Ff<'_, '_> {
         narrowed
     }
 
-    /// `value` of `width` bits, at most `to`, zero-extended to `to` bits.
-    fn zero_extended(&mut self, value: RegisterId, width: usize, to: usize) -> RegisterId {
-        if width == to {
-            return value;
-        }
-        let zero = self.b.alloc_bit(to - width, false);
-        self.b
-            .emit(SIRInstruction::Imm(zero, SIRValue::new(BigUint::zero())));
-        let extended = self.b.alloc_bit(to, false);
-        self.b
-            .emit(SIRInstruction::Concat(extended, vec![zero, value]));
-        extended
-    }
-
     /// Bits `lsb +: bits` of two-state `value`, zero-extended to `to` bits.
     fn area_field(&mut self, value: RegisterId, lsb: usize, bits: usize, to: usize) -> RegisterId {
         let field = self.b.alloc_bit(bits, false);

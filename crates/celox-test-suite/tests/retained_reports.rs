@@ -1805,6 +1805,21 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "source_0.sv:6: error: Malformed statement",
                         ),
+                        ("icarus", "streaming::wide_sequence_stream_destination") => (
+                            "compile_error",
+                            "compile",
+                            "sorry: Streaming concatenation not supported.",
+                        ),
+                        ("verilator", "streaming::wide_sequence_stream_destination") => (
+                            "compile_error",
+                            "compile",
+                            "Unsupported: static cast to 'bit[80:0]$[]' from 'bit[161:0]'",
+                        ),
+                        ("xezim", "streaming::wide_sequence_stream_destination") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq padded: expected 0x1, got 0x0",
+                        ),
                         ("icarus", "string::fixed_array_bit_stream_size") => (
                             "mismatch",
                             "execute",

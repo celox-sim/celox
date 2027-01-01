@@ -139,6 +139,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error-UNSUPPORTED: <case>/source_0.sv:10:27: Unsupported: static cast to 'bit[80:0]$[]' from 'bit[161:0]'\n                                            : ... note: In instance 'celox_suite_tb.dut'\n   10 |             data = words_t'(packet);\n      |                           ^\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.052\n%Warning-WIDTHEXPAND: <case>/source_0.sv:12:19: Operator ASSIGN expects 32 bits on the Assign RHS, but Assign RHS's SEL generates 17 bits.\n                                              : ... note: In instance 'celox_suite_tb.dut'\n   12 |             first = data[0][80:64];\n      |                   ^\n                      ... For warning description see https://verilator.org/warn/WIDTHEXPAND?v=5.052\n                      ... Use \"/* verilator lint_off WIDTHEXPAND */\" and lint_on around source to disable this message.\n%Warning-WIDTHEXPAND: <case>/source_0.sv:15:20: Operator ASSIGN expects 32 bits on the Assign RHS, but Assign RHS's LOGAND generates 1 bits.\n                                              : ... note: In instance 'celox_suite_tb.dut'\n   15 |             padded = q.size() == 3 && q[2] == (81'd5 << 78);\n      |                    ^\n%Error: Exiting due to 1 error(s)\n",
+      "expectation": "Simulation",
+      "name": "streaming::wide_sequence_stream_destination",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

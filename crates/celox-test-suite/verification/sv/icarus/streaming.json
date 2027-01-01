@@ -252,6 +252,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "Icarus build exit status: 1; see <case>/build.log\n<case>/source_0.sv:14: sorry: Streaming concatenation not supported.\n",
+      "expectation": "Simulation",
+      "name": "streaming::wide_sequence_stream_destination",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

@@ -14,6 +14,18 @@ pub(in crate::lowering) fn range_form(form: StreamRange) -> u64 {
 }
 
 impl Ff<'_, '_> {
+    /// Check a conversion before its result can reach the next operand
+    /// or a foreign call. A later heap fault check cannot undo C effects.
+    fn checked_stream(&mut self, stream: RegisterId, width: u64, kind: u64) -> RegisterId {
+        let op = encode(heap::CHECK, heap::check_parameter(width, kind));
+        let checked = self.heap_call(op, &[stream]);
+        let fault = self.heap_call(celox_heap::ops::HAS_FAULT, &[]);
+        let failed = self.b.alloc_bit(1, false);
+        self.b.emit(SIRInstruction::Slice(failed, fault, 0, 1));
+        self.fail_if(failed, celox_heap::ops::FAULT_MESSAGE.into());
+        checked
+    }
+
     /// The value of heap stream operation `op`, as a temporary.
     pub(super) fn stream_call(
         &mut self,
@@ -112,10 +124,7 @@ impl Ff<'_, '_> {
                     StreamSize::Cast => heap::CAST,
                     StreamSize::Assignment => heap::ASSIGNMENT,
                 };
-                let stream = self.heap_call(
-                    encode(heap::CHECK, heap::check_parameter(*width as u64, check)),
-                    &[stream],
-                );
+                let stream = self.checked_stream(stream, *width as u64, check);
                 let zero = self.constant64(0);
                 let value = self.peek_stream(stream, zero, *width);
                 self.heap_call(heap::FREE, &[stream]);
@@ -126,6 +135,26 @@ impl Ff<'_, '_> {
                 let skip = self.integer_of_width(&args[1], 64, false)?;
                 let value = self.peek_stream(stream, skip, *width);
                 return Ok(self.stream_temp(value, *width));
+            }
+            StreamOp::CheckElements(width) => {
+                let stream = self.integer_of_width(&args[0], 32, false)?;
+                let checked = self.checked_stream(stream, u64::from(*width), heap::WHOLE_ELEMENTS);
+                (checked, 32, None)
+            }
+            StreamOp::ToWideContainer {
+                layout,
+                width,
+                four_state,
+            } => {
+                let stream = self.integer_of_width(&args[0], 32, false)?;
+                let field = self.constant64(heap::wide_destination(
+                    *width,
+                    *four_state,
+                    self.m.four_state,
+                ));
+                let op = encode(heap::TO_WIDE_CONTAINER, self.container_parameter(layout));
+                let container = self.heap_call(op, &[stream, field]);
+                (container, 32, Some(celox_design::ValueKind::ObjRef))
             }
             StreamOp::ToContainer(layout) => {
                 let stream = self.integer_of_width(&args[0], 32, false)?;

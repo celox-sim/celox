@@ -5,6 +5,25 @@
 use super::*;
 
 impl Ff<'_, '_> {
+    /// `value` of `width` bits, at most `to`, zero-extended to `to` bits.
+    pub(super) fn zero_extended(
+        &mut self,
+        value: RegisterId,
+        width: usize,
+        to: usize,
+    ) -> RegisterId {
+        if width == to {
+            return value;
+        }
+        let zero = self.b.alloc_bit(to - width, false);
+        self.b
+            .emit(SIRInstruction::Imm(zero, SIRValue::new(BigUint::zero())));
+        let extended = self.b.alloc_bit(to, false);
+        self.b
+            .emit(SIRInstruction::Concat(extended, vec![zero, value]));
+        extended
+    }
+
     pub(super) fn lower_slt(
         &mut self,
         arena: &SLTNodeArena<SourceVarId>,

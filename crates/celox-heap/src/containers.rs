@@ -183,7 +183,7 @@ pub const SET_KNOWN: u64 = 192;
 /// In a WRITE_SLICE parameter, the low 32 bits are the distance from
 /// the base down to the lowest index. This bit reverses the value order.
 pub const REVERSE_SLICE_ORDER: u64 = 1 << 32;
-const MAX_SEQUENCE_LENGTH: u64 = 1 << 24;
+pub(crate) const MAX_SEQUENCE_LENGTH: u64 = 1 << 24;
 pub const STRING_BITS: u64 = u64::MAX;
 
 /// The [`EQUAL`] argument of containers whose elements, or those of their
