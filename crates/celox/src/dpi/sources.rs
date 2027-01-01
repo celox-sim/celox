@@ -1611,7 +1611,8 @@ pub enum DpiLogicPartSelectAbi {
 pub struct DpiSourceOptions {
     /// The ABI for the second argument of `svPutPartSelectLogic`.
     pub logic_part_select: DpiLogicPartSelectAbi,
-    /// Explicit SystemVerilog tops. An empty list includes all source roots.
+    /// SystemVerilog top modules or one configuration (e.g. `Run:config`).
+    /// An empty list includes all source roots.
     pub tops: Vec<String>,
     /// Overrides for a single top, using the SV literals accepted by
     /// [`crate::SimulatorBuilder::param_literal`].

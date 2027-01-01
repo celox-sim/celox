@@ -1302,7 +1302,23 @@ module top #(parameter int N = 2, parameter int OFFSET = 0);
     if (N > 2) begin: selected
         Child #(.W(N + OFFSET)) u();
     end
-endmodule"#,
+endmodule
+module Other #(parameter int N = 8);
+    Child #(N + 1) other();
+endmodule
+config Run;
+    design top;
+    instance top use #(.N(4), .OFFSET(-1));
+endconfig
+config Override;
+    design top;
+    instance top use #(.N(5), .OFFSET(-1));
+endconfig
+config Both;
+    design top Other;
+    instance top use #(.N(3));
+    instance Other use #(.N(2));
+endconfig"#,
     )
     .unwrap();
     fs::write(
@@ -1312,23 +1328,96 @@ _Static_assert(sizeof(payload_t) == 3*sizeof(int), "expected three lanes");
 int inspect(const payload_t *value) { return value->lanes[2]; }"#,
     )
     .unwrap();
-    for overrides in [["-GN=4", "-GOFFSET=-1"], ["-GN=5", "-GOFFSET=4'she"]] {
-        let output = invoke(
-            root,
-            &[
-                "run",
-                "top.sv",
-                "--top",
-                "top",
-                "--dpi-source",
-                "model.c",
-                overrides[0],
-                overrides[1],
-            ],
-        );
+    for (top, overrides, calls) in [
+        ("top", &["-GN=4", "-GOFFSET=-1"][..], 1),
+        ("top", &["-GN=5", "-GOFFSET=4'she"], 1),
+        ("Run:config", &[], 1),
+        ("work.Override:config", &["-GN=4"], 1),
+        ("Both:config", &[], 2),
+    ] {
+        let mut args = vec!["run", "top.sv", "--top", top, "--dpi-source", "model.c"];
+        args.extend_from_slice(overrides);
+        let output = invoke(root, &args);
         success(&output);
-        assert!(String::from_utf8_lossy(&output.stdout).contains("PASS"));
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout)
+                .matches("PASS")
+                .count(),
+            calls,
+            "{top}"
+        );
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn dpi_callback_layout_tracks_configured_children() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    fs::write(
+        root.join("top.sv"),
+        r#"module Source #(parameter int W = 2);
+    import "DPI-C" function shortint inspect(input shortint v);
+    initial $fatal(1, "Source should have been replaced");
+endmodule
+module Empty #(parameter int W = 2);
+endmodule
+module Model #(parameter int W = 2);
+    typedef struct { int lanes[W]; } payload_t;
+    import "DPI-C" context function int inspect(input payload_t p);
+    payload_t data;
+    initial begin
+        data.lanes[2] = 42;
+        if (inspect(data) != 42) $fatal(1, "layout");
+        $display("PASS");
+    end
+endmodule
+module Pair #(parameter int N = 2);
+    Source #(N) first(), second();
+endmodule
+module top;
+    Pair a(), b();
+endmodule
+config Run;
+    design top;
+    cell Source use Empty;
+    instance top.b.second use Model #(.W(N+1));
+endconfig
+config Conflict;
+    design top;
+    cell Source use Model #(.W(3));
+    instance top.a.second use Model #(.W(4));
+endconfig"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("model.c"),
+        r#"#include "sv_dpi.h"
+_Static_assert(sizeof(payload_t) == 3*sizeof(int), "expected three lanes");
+int inspect(const payload_t *p) { return p->lanes[2]; }"#,
+    )
+    .unwrap();
+    let run = |top: &str| {
+        invoke(
+            root,
+            &["run", "top.sv", "--top", top, "--dpi-source", "model.c"],
+        )
+    };
+    let output = run("Run:config");
+    success(&output);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout)
+            .matches("PASS")
+            .count(),
+        1
+    );
+    let bad = run("Conflict:config");
+    assert!(!bad.status.success());
+    let stderr = String::from_utf8_lossy(&bad.stderr);
+    assert!(
+        stderr.contains("incompatible DPI-C callback layouts"),
+        "{stderr}"
+    );
 }
 
 #[cfg(target_os = "linux")]
