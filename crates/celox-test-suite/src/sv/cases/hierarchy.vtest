@@ -2678,3 +2678,36 @@ endmodule
   (top Top)
   (run_to_finish)
   (assert_eq observed 27))
+
+; Follow array elements by declaration order at both interface ports (23.8, 25.3).
+(case interface_port_calls_reach_the_selected_instance
+  (source "interface_port_calls.sv" #"
+    interface Counter;
+        int count = 0;
+        function automatic int advance(input int n);
+            count += n;
+            return count;
+        endfunction
+    endinterface
+    module Sink(Counter tap[2:3]);
+    endmodule
+    module Relay(Counter channel[8:7]);
+        Sink link(channel);
+    endmodule
+    module Reader(output int result);
+        initial begin
+            result = Top.relay.link.tap[2].advance(3);
+            result += Top.relay.link.tap[3].advance(5);
+            result += Top.bank[4].advance(2);
+            #1 $finish;
+        end
+    endmodule
+    module Top(output int observed);
+        Counter bank[4:3]();
+        Relay relay(bank);
+        Reader r(observed);
+    endmodule
+  "#)
+  (top Top)
+  (run_to_finish)
+  (assert_eq observed 13))

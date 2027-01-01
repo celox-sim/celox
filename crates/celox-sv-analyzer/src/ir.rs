@@ -228,6 +228,7 @@ pub type GeneratedParameterLiterals = Arc<GenerateScopes>;
 pub struct GenerateScopes {
     /// Authored paths to the value parameters of bound interface instances.
     pub(crate) interface_parameters: crate::HashMap<String, String>,
+    pub(crate) port_calls: crate::HashMap<Vec<String>, String>,
     pub(crate) parameters: crate::HashMap<Vec<String>, GeneratedParameter>,
     pub(crate) floating: crate::HashMap<Vec<String>, FloatingParameter>,
     /// Elaborated name and the length in bytes of the innermost
@@ -291,6 +292,12 @@ impl PackedParameterLayout {
 }
 
 impl GenerateScopes {
+    /// Interface port element a hierarchical call passes through (25.3,
+    /// 25.7). The caller must follow the connection to find its owner.
+    pub fn call_port(&self, path: &[String]) -> Option<&str> {
+        self.port_calls.get(path).map(String::as_str)
+    }
+
     /// Each interface parameter's qualified path and local name in its host.
     pub fn interface_parameters(&self) -> &crate::HashMap<String, String> {
         &self.interface_parameters

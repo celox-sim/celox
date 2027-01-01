@@ -97,6 +97,9 @@ impl ModuleBinding<'_> {
             Arc::make_mut(&mut module.generated_parameters).interface_parameters =
                 self.parameter_paths;
         }
+        if !self.port_calls.is_empty() {
+            Arc::make_mut(&mut module.generated_parameters).port_calls = self.port_calls;
+        }
         let mut names = HashSet::default();
         for name in module
             .ports

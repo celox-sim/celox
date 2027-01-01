@@ -178,6 +178,34 @@ fn interface_calls_respect_unnamed_generate_scopes() {
 }
 
 #[test]
+fn hierarchical_calls_respect_interface_modport_imports() {
+    let source = r#"
+        interface Bus;
+            function automatic int allowed();
+                return hidden();
+            endfunction
+            function automatic int hidden();
+                return 37;
+            endfunction
+            modport View(import allowed);
+        endinterface
+        module Sink(Bus.View port);
+            initial $display("%0d", port.allowed());
+        endmodule
+        module Top;
+            Bus b();
+            Sink s(b);
+            initial $display("%0d", s.port.hidden());
+        endmodule
+    "#;
+    let error = build_error(source);
+    assert!(
+        error.contains("unresolved hierarchical reference `s.port.hidden`"),
+        "{error}"
+    );
+}
+
+#[test]
 fn generated_tasks_do_not_leak_names_or_expose_automatic_locals() {
     let source = r#"
         module Top;

@@ -50,6 +50,18 @@ impl ModuleBinding<'_> {
                 .get(&port.interface)
                 .ok_or_else(|| unsupported(format!("interface `{}`", port.interface)))?;
             let prefix = format!("{}$", port.name);
+            // The port's local function bodies cover only calls in this
+            // module. A hierarchical caller uses the connected instance.
+            let mut callable = subroutine_owners::module_subroutine_names(definition_tree);
+            if let Some(view) = &port.modport {
+                let imports = self
+                    .packages
+                    .interface_plan
+                    .modport_imports
+                    .get(&port.interface)
+                    .and_then(|views| views.get(view));
+                callable.retain(|name| imports.is_some_and(|names| names.contains(name)));
+            }
             let values = self
                 .supplied
                 .iter()
@@ -119,6 +131,12 @@ impl ModuleBinding<'_> {
             let arguments =
                 virtual_interfaces::instance_arguments(session, &port.interface, &values)?;
             for (ordinal, handle) in array.elements.iter().enumerate() {
+                for name in &callable {
+                    self.port_calls.insert(
+                        vec![generate::scope_component(handle), name.clone()],
+                        handle.clone(),
+                    );
+                }
                 if !inherited.is_empty() {
                     self.imported
                         .interface_port_parameters
