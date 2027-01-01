@@ -228,7 +228,7 @@ pub type GeneratedParameterLiterals = Arc<GenerateScopes>;
 pub struct GenerateScopes {
     /// Authored paths to the value parameters of bound interface instances.
     pub(crate) interface_parameters: crate::HashMap<String, String>,
-    pub(crate) port_calls: crate::HashMap<Vec<String>, String>,
+    pub(crate) port_calls: crate::HashMap<Vec<String>, (String, usize)>,
     pub(crate) parameters: crate::HashMap<Vec<String>, GeneratedParameter>,
     pub(crate) floating: crate::HashMap<Vec<String>, FloatingParameter>,
     /// Elaborated name and the length in bytes of the innermost
@@ -295,7 +295,21 @@ impl GenerateScopes {
     /// Interface port element a hierarchical call passes through (25.3,
     /// 25.7). The caller must follow the connection to find its owner.
     pub fn call_port(&self, path: &[String]) -> Option<&str> {
-        self.port_calls.get(path).map(String::as_str)
+        self.call_port_from(path, 0)
+    }
+
+    /// As for [`Self::call_port`], but the first `enclosing` components
+    /// belong to the caller's enclosing scope. Only those components
+    /// may include an unnamed generate block (27.6).
+    pub fn call_port_from(&self, path: &[String], enclosing: usize) -> Option<&str> {
+        let (port, hidden) = self.port_calls.get(path)?;
+        if *hidden > 0 {
+            let visible: usize = path.iter().take(enclosing).map(|part| part.len() + 1).sum();
+            if *hidden >= visible {
+                return None;
+            }
+        }
+        Some(port)
     }
 
     /// Each interface parameter's qualified path and local name in its host.

@@ -261,7 +261,7 @@ struct ModuleBinding<'a> {
     /// The paths to value parameters of the module's interface instances.
     parameter_paths: HashMap<String, String>,
     /// Paths to subroutines that run in the instance connected to a port.
-    port_calls: HashMap<Vec<String>, String>,
+    port_calls: HashMap<Vec<String>, (String, usize)>,
     /// The declaring instance of each handle with local enumeration types.
     /// Two ports can denote the same instance, even after forwarding (6.22).
     enum_instances: HashMap<String, Arc<str>>,
@@ -966,6 +966,19 @@ fn binding_names(
     // it under their own instance names, `handle.inner.member` (IEEE
     // 1800-2023 23.6, 25.3).
     for (path, target) in &symbols.interface_members {
+        // A port's local subroutine names include helpers outside the
+        // modport. Publish only the authored calls that bind_port_calls
+        // resolves to a connected instance, never the flattened aliases.
+        if symbols.subroutine_params.contains_key(target)
+            && path
+                .match_indices('.')
+                .any(|(i, _)| symbols.interface_port_handles.contains(&path[..i]))
+        {
+            imported
+                .interface_members
+                .remove(&format!("{handle}.{target}"));
+            continue;
+        }
         if let Some(bound) = names.get(target) {
             let nested = format!("{handle}.{path}");
             if imported

@@ -808,14 +808,25 @@ pub(super) fn subroutine_locals(subroutine: &Subroutine) -> Vec<String> {
         .chain(subroutine.automatic_locals.iter().cloned())
         .chain(subroutine.persistent_locals.iter().cloned())
         .collect();
-    for stmt in &subroutine.body {
+    declared_locals(&subroutine.body, &mut names);
+    names
+}
+
+fn declared_locals(body: &[Stmt], names: &mut impl Extend<String>) {
+    for stmt in body {
         stmt.walk(&mut |stmt| {
             if let crate::procedural::StmtBase::Local { name, .. } = stmt {
-                names.push(name.clone());
+                names.extend([name.clone()]);
             }
         });
     }
-    names
+}
+
+/// A bound interface contributes processes as well as subroutines.
+/// Lowering initializes each block local, even if no expression reads it.
+pub(super) fn process_names(body: &[Stmt], names: &mut HashSet<String>) {
+    declared_locals(body, names);
+    body_names(body, names);
 }
 
 /// Add to `names` every name the body of `subroutine` reads, writes or
@@ -842,7 +853,7 @@ pub(super) fn expression_names(expr: &Expr, names: &mut HashSet<String>) {
 }
 
 /// Add to `names` every name the statements `body` read, write or call.
-pub(super) fn body_names(body: &[Stmt], names: &mut HashSet<String>) {
+fn body_names(body: &[Stmt], names: &mut HashSet<String>) {
     for stmt in body {
         let mut exprs = Vec::new();
         let mut written = Vec::new();
