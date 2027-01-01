@@ -463,13 +463,32 @@ fn run_sv(
         if native_image.is_none() {
             raw_sources = arguments.design.sv_sources()?;
         }
+        let mut options = celox::DpiSourceOptions {
+            logic_part_select: arguments.dpi_logic_part_select.unwrap_or_default(),
+            ..Default::default()
+        };
+        if !is_mixed {
+            let design = &arguments.design;
+            options.tops = if design.tops.is_empty() {
+                vec![design.top.clone()]
+            } else {
+                design.tops.clone()
+            };
+            options.parameters.clone_from(design.sv_parameters());
+            options.parameters.extend(
+                design
+                    .parameters
+                    .iter()
+                    .map(|(name, value)| (name.clone(), value.to_string())),
+            );
+        }
         Some(
-            celox::DpiSources::prepare_with_logic_part_select_abi(
+            celox::DpiSources::prepare_with_options(
                 &mut raw_sources,
                 &arguments.dpi_sources,
                 &arguments.design.include_dirs,
                 &arguments.design.dpi_libraries,
-                arguments.dpi_logic_part_select.unwrap_or_default(),
+                &options,
             )
             .map_err(|error| error.to_string())?,
         )

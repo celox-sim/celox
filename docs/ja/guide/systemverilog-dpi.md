@@ -86,14 +86,34 @@ Linux モデルには、
 
 ## コールバックのスコープとタスク {#callbacks}
 
-Rust でタスクやコールバックを使うには、プリプロセス済みの SV ソースを
-`DpiSources::prepare` に渡します。このメソッドは SV ソースにラッパーを追加し、
-C ソースをコンパイルします。変換後の同じソースでビルダーを作成してください。
+Rust の `dpi_library` はライブラリを直接ロードします。タスクや export した
+SV コードの呼び出し、`svGetScope` などのスコープ操作を使う場合は、
+プリプロセス済みの SV ソースを `DpiSources::prepare` に渡します。
+このメソッドは SV ソースにラッパーを追加し、ネイティブコードをコンパイルします。
+Linux では第 4 引数にコンパイル済みの共有ライブラリも指定できます。
+変換後の SV ソースでビルダーを作り、`dpi_sources` で準備済みのモデルを渡します。
+
+SystemVerilog の設計に対して `celox run --top Top -GN=3` を実行すると、
+`N` を 3 に設定した `Top` 配下のインスタンスを使って C ヘッダーを生成します。
+`--top` を繰り返すと複数のモジュールを選択できます。パラメータを上書きできるのは
+トップが 1 つの場合です。同じ C 関数を使うインスタンス間では、シグネチャが
+一致している必要があります。
+
+Rust では `DpiSources::prepare_with_options` とシミュレーションのビルダーに
+同じトップ名とパラメータのリテラルを渡します。`tops` を空にすると
+`DpiSources::prepare` と同様にすべてのトップが対象になります。
 
 ```rust
-let model = celox::DpiSources::prepare(&mut sources, &[model_c], &[], &[])?;
+let options = celox::DpiSourceOptions {
+    tops: vec!["Top".into()],
+    parameters: [("N".into(), "3".into())].into(),
+    ..Default::default()
+};
+let model = celox::DpiSources::prepare_with_options(
+    &mut sources, &[model_c], &[], &[], &options,
+)?;
 let files = sources.iter().map(|(sv, path)| (sv.as_str(), path.as_path())).collect();
-let builder = celox::Simulation::from_sv_sources(files, "Top");
+let builder = celox::Simulation::from_sv_sources(files, "Top").param_literal("N", "3");
 // SAFETY: model_c は変換対象の SV 宣言と一致する信頼済みの C ソースです。
 let mut sim = unsafe { builder.dpi_sources(&model)? }.build()?;
 ```
