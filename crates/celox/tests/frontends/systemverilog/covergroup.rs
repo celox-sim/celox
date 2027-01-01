@@ -7064,6 +7064,58 @@ endprogram
 }
 
 sv_backends! {
+    /// The constructor assigns a different object's embedded groups.
+    /// Both their bins and their sampling event belong to that object.
+    fn embedded_construction_uses_the_assigned_receiver(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+module Top(output int calls);
+    class C;
+        bit clk, data;
+        covergroup clocked @(posedge clk);
+            cp: coverpoint data { bins b[] = {0,1}; }
+        endgroup
+        covergroup manual(input bit wanted);
+            cp: coverpoint data { bins selected = {wanted}; }
+        endgroup
+        function automatic int pick();
+            calls++;
+            return 1;
+        endfunction
+        function new(C other = null);
+            C targets[2];
+            if (other != null) begin
+                targets[1] = other;
+                other.manual = new(other.data);
+                targets[pick()].clocked = new;
+            end
+        endfunction
+    endclass
+    C a, b;
+    initial begin
+        a = new; a.data = 1;
+        b = new(a);
+        #1 a.manual.sample(); b.clk = 1;
+        #1 a.clk = 1;
+        #1 a.clk = 0; a.data = 0;
+        #1 a.clk = 1;
+    end
+endmodule
+"#;
+        }
+        @build simulation(source).four_state(true);
+        sim.run_until(5).unwrap();
+        let calls = sim.signal("calls");
+        assert_eq!(sim.get(calls), BigUint::from(1u8));
+        let report = sim.coverage();
+        assert_eq!(samples(&report, "C::manual"), [1]);
+        assert_eq!(hit(bins(&report, "C::manual", 0, "cp")), hits(&[("selected", 1)]));
+        assert_eq!(samples(&report, "C::clocked"), [2]);
+        assert_eq!(hit(bins(&report, "C::clocked", 0, "cp")), once(&[0, 1]));
+    }
+}
+
+sv_backends! {
     /// A new receiver can change the value of an event expression (9.4.2).
     /// The old receiver's writes no longer affect the embedded group.
     fn embedded_events_follow_the_current_handle_property(sim) {

@@ -1364,6 +1364,20 @@ pub(in crate::ast) fn constructor(
     dimensions: &PackedDimensions,
     class_name: &str,
 ) -> Converted<Option<Expr>> {
+    constructor_on(tree, session, id, native, dimensions, class_name, None)
+}
+
+/// A constructor on assignment to a property. An embedded covergroup
+/// belongs to the object selected by the left-hand side (19.4).
+pub(in crate::ast) fn constructor_on(
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    id: ExprId,
+    native: &Declarations,
+    dimensions: &PackedDimensions,
+    class_name: &str,
+    parent: Option<&Expr>,
+) -> Converted<Option<Expr>> {
     // `new h` copies the properties of the object of `h` into a new object
     // of its class; handles are copied, not the objects they refer to (IEEE
     // 1800-2023 8.12).
@@ -1435,6 +1449,7 @@ pub(in crate::ast) fn constructor(
             native,
             dimensions,
             &class_name,
+            parent,
         )
         .map(Some);
     }

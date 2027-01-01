@@ -228,13 +228,16 @@ fn covergroup_handles_are_assigned_and_compared_as_class_handles() {
 #[test]
 fn embedded_covergroup_assignment_outside_constructor() {
     // 19.4: an embedded covergroup variable is assigned in the `new` method
-    // of its class only, and that of the object being constructed.
+    // of its class only. The receiver need not be spelled `this`.
     let class = |members: &str| {
         format!("class C; covergroup cg; endgroup {members} endclass C c; initial c = new;")
     };
     for members in [
         "function new(); cg = new; endfunction",
         "function new(); this.cg = new(); endfunction",
+        "function new(C other = null); if (other != null) other.cg = new; endfunction",
+        "function new(C other = null); if (other != null) other.cg = null; endfunction",
+        "function new(); C self = this; self.cg = new; endfunction",
         "function new(); endfunction",
     ] {
         let source = format!("module Top; {} endmodule", class(members));
@@ -263,26 +266,6 @@ fn embedded_covergroup_assignment_outside_constructor() {
             "{items}"
         );
         assert!(!error.is_unsupported(), "{items}");
-    }
-    // Inside that `new` method the standard does not say through which
-    // handle. The subroutine that constructs the covergroup takes the
-    // object being constructed, so another handle of the class than `this`
-    // is not supported; it is no assignment outside the constructor.
-    for members in [
-        "function new(C other); if (other != null) other.cg = new; endfunction",
-        "function new(C other); other.cg = null; endfunction",
-        "function new(); C self = this; self.cg = new; endfunction",
-    ] {
-        let error = rejected("", &class(members));
-        assert_eq!(
-            error,
-            AnalyzerError::Unsupported(
-                "covergroup embedded in a class assigned through another handle than `this` (IEEE 1800-2023 19.4)"
-                    .into()
-            ),
-            "{members}"
-        );
-        assert_eq!(error.tracking_issue(), COVERGROUPS_ISSUE);
     }
 }
 
