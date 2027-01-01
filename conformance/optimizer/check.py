@@ -10,7 +10,7 @@ from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, ThreadPoolE
 from graphlib import TopologicalSorter
 from pathlib import Path
 
-from project_rules import from_source, project
+from project_rules import OriginalRules, from_source, project
 from store_rules import overlap_predicate, state_reads_name
 from gvn_rules import commutative
 from typed_rules import body, compile_mir
@@ -2549,6 +2549,7 @@ def mutants(out, mir, start=0, step=1):
     # so the generated Lean modules and compiler outputs never collide.
     scratch = out / f"worker{start}"
     generated = (out / "Projected.lean").read_text()
+    originals = OriginalRules(mir)
     support = {"celox-sir/src/lib.rs", "celox-backend-arm64/src/mir.rs", "celox-backend-x86/src/backend/native/mir.rs"}
     for file in support | {file for _, file, *_ in MUTATIONS}:
         path = scratch / "crates" / file
@@ -2571,7 +2572,7 @@ def mutants(out, mir, start=0, step=1):
         changed, count = re.subn(pattern, replacement, original)
         if count != 1:
             raise SystemExit(f"Expected one MIR mutation site in {function}, got {count}")
-        mutant = project({**mir, crate: mir[crate].replace(original, changed)})
+        mutant = project({**mir, crate: mir[crate].replace(original, changed)}, originals=originals)
         if mutant != from_source(scratch):
             raise SystemExit(f"Rust source and rustc MIR mutations disagree in {file}")
         source = out / f"Mutant{index}.lean"

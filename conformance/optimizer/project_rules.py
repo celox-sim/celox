@@ -325,7 +325,30 @@ SIR = "celox-sir-opt"
 PROJECTED_IMPORTS = ("MirVisitor", "MirArithmetic", "SirLattice", "SirPieces")
 
 
-def _parts(root, mir=None):
+class OriginalRules:
+    """Memoize single-crate projections for one worker's original MIR.
+
+    A worker visits many mutations of each dump. Retain only results for
+    the original immutable text. Multi-crate readers always run in full.
+    """
+
+    def __init__(self, mir):
+        self.original = dict(mir)
+        self.parts = {}
+
+    def read(self, module, crate, mir):
+        if crate is None:
+            return module.emit(module.from_mir(mir))
+        text = mir[crate]
+        if text != self.original[crate]:
+            return module.emit(module.from_mir(text))
+        key = module, crate
+        if key not in self.parts:
+            self.parts[key] = module.emit(module.from_mir(text))
+        return self.parts[key]
+
+
+def _parts(root, mir=None, originals=None):
     """Each projection has a source reader, a MIR reader and one Lean emitter.
 
     A reader with inputs from more than one crate receives the full set of
@@ -341,6 +364,8 @@ def _parts(root, mir=None):
     def read(module, crate, *paths):
         if mir is None:
             rules = module.from_source(_function, _one, *paths)
+        elif originals is not None:
+            return originals.read(module, crate, mir)
         else:
             rules = module.from_mir(mir if crate is None else mir[crate])
         return module.emit(rules)
@@ -435,5 +460,5 @@ def from_source(root: Path) -> str:
     return "".join(_parts(root))
 
 
-def project(mir):
-    return "".join(_parts(Path(), mir))
+def project(mir, *, originals=None):
+    return "".join(_parts(Path(), mir, originals))
