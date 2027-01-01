@@ -517,6 +517,15 @@ impl ContainerType {
         virtual_interfaces::of_type(table, self.key_id(table)?)
     }
 
+    pub(super) fn is_record_sequence(&self, table: &semantic_types::TyTable) -> bool {
+        self.fixed.is_none()
+            && matches!(
+                self.layout.kind,
+                ContainerKind::Dynamic | ContainerKind::Queue { .. }
+            )
+            && self.element_is_unpacked_struct(table)
+    }
+
     /// Whether the container's elements are of an unpacked structure type
     /// (7.2), from their semantic type.
     pub(super) fn element_is_unpacked_struct(&self, table: &semantic_types::TyTable) -> bool {
@@ -750,9 +759,16 @@ pub(super) fn native_type(
     session: &mut Session,
     dims: &PackedDimensions,
 ) -> Converted<Option<Arc<ContainerType>>> {
+    let ungrouped = expression_binding::ungroup(id, native);
+    if let ExprKind::Cast { target, .. } = native.expression(ungrouped).kind
+        && let Some(shape) = expression_binding::cast_shape(target, native, tree, session, dims)?
+        && let Some(storage) = shape.container()
+        && storage.is_record_sequence(&session.types)
+    {
+        return Ok(Some(storage.clone()));
+    }
     // The result of a function or method call that returns a container
     // (IEEE 1800-2023 13.4.1), whose callee may also name a variable.
-    let ungrouped = expression_binding::ungroup(id, native);
     if let ExprKind::Call { .. } = &native.expression(ungrouped).kind
         && let Some(container) = returned_container(ungrouped, true, native, tree, session, dims)
     {
