@@ -21,8 +21,10 @@ import case_rules
 import circular_rules
 import cofactor_rules
 import commit_rules
+import compare_rules
 import concat_merge_rules
 import concat_rules
+import copy_rules
 import count_rules
 import dce_rules
 import fan_rules
@@ -50,6 +52,7 @@ import split_rules
 import store_rules
 import typed_rules
 import working_rules
+import x86_range_rules
 
 
 @lru_cache(maxsize=2048)
@@ -365,14 +368,16 @@ def _parts(root, mir=None):
     yield read(bypass_rules, SIR, passes / "control_flow/pass_branchify_mux/cleanup.rs")
     yield read(if_rules, SIR, passes / "control_flow/pass_if_conversion.rs")
 
+    yield read(x86_range_rules, X86, x86)
+
 
     yield operand_rules.emit(x86.with_name("mir.rs"), None if mir is None else mir[X86])
 
 
     yield read(dce_rules, None, arm, x86.with_suffix("") / "algebraic.rs", sir)
     yield read(branch_rules, None, arm, x86)
-
-
+    yield read(compare_rules, ARM, arm)
+    yield read(copy_rules, None, arm, x86)
     yield read(commit_rules, SIR, memory / "commit_ops.rs")
     yield read(partial_rules, SIR, memory / "pass_partial_forward.rs")
     yield read(forwarding_rules, SIR, memory / "pass_store_load_forwarding.rs", passes / "analysis/sir_analysis.rs")
