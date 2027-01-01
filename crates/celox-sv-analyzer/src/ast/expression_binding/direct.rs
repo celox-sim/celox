@@ -701,13 +701,8 @@ fn bit_stream_cast(
     if matches!(
         native.expression(ungroup(operand, native)).kind,
         ExprKind::Concatenation(_)
-    ) && matches!(
-        session.types.data(target),
-        semantic_types::TyData::Array {
-            kind: semantic_types::ArrayKind::Dynamic | semantic_types::ArrayKind::Queue { .. },
-            ..
-        }
-    ) {
+    ) && session.types.array_concatenation_cast(target)
+    {
         return false;
     }
     let Ok(source) = expression_types::type_of(tree, session, operand, native, dimensions) else {

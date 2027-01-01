@@ -94,13 +94,9 @@ pub(super) fn resolve(
                                 | ExprKind::StreamSelect { .. }
                                 | ExprKind::Pattern { target: None, .. }
                                 | ExprKind::Tagged { .. } => true,
-                                ExprKind::Concatenation(_) => matches!(
-                                    session.types.data(declared),
-                                    TyData::Array {
-                                        kind: ArrayKind::Dynamic | ArrayKind::Queue { .. },
-                                        ..
-                                    }
-                                ),
+                                ExprKind::Concatenation(_) => {
+                                    session.types.array_concatenation_cast(declared)
+                                }
                                 _ => false,
                             }
                         {

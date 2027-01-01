@@ -88,6 +88,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Warning-REALCVT: <case>/source_0.sv:25:23: Implicit conversion of real to integer\n   25 |             values = {reals[1:0]};\n      |                       ^~~~~\n                  ... For warning description see https://verilator.org/warn/REALCVT?v=5.052\n                  ... Use \"/* verilator lint_off REALCVT */\" and lint_on around source to disable this message.\n%Warning-ZERODLY: <case>/testbench.sv:107:25: Value of # delay control statically unknown. Assuming it can be #0.\n                                            : ... If all # delays are non-zero at runtime,\n                                            : ... use '--no-sched-zero-delay' for improved performance.\n                                            : ... If a real #0 is expected at runtime,\n                                            : ... use '--sched-zero-delay' to suppress this warning.\n  107 |         if (t1 > $time) #(t1 - $time);\n      |                         ^\n                  ... For warning description see https://verilator.org/warn/ZERODLY?v=5.052\n                  ... Use \"/* verilator lint_off ZERODLY */\" and lint_on around source to disable this message.\n%Error: <case>/source_0.sv:19:40: Internal: Unexpected Call\n   19 |             words = {read_pair(), bytes[1:2]};\n      |                                        ^\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.052 for more assistance.\n%Error: Internal Error: <case>/source_0.sv:19:40: ../V3AstNodeExpr.h:5361: Unexpected Call\n   19 |             words = {read_pair(), bytes[1:2]};\n      |                                        ^\n                        ... This fatal error may be caused by the earlier error(s); resolve those first.\n",
+      "expectation": "Simulation",
+      "name": "wide_container_elements::fixed_expression_concatenation",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

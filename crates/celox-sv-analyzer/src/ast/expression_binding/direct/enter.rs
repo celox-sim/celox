@@ -629,8 +629,9 @@ fn enter_kind(
                 && !array.unpacked.is_empty()
                 && array.container().is_none()
             {
-                // An untyped pattern gets its type from the cast (10.8,
-                // 10.9). Other operands must have an equivalent array type.
+                // Patterns and unpacked concatenations take their type
+                // from the cast (10.8–10.10). Other fixed array operands
+                // must have an equivalent array type.
                 if !matches!(
                     native.expression(ungroup(*expression, native)).kind,
                     ExprKind::Pattern { target: None, .. }
@@ -638,6 +639,16 @@ fn enter_kind(
                     let target = array
                         .type_id(&mut session.types, &tree.functions, &dimensions.const_env)
                         .ok_or_else(|| unsupported("fixed array cast target"))?;
+                    let operand = ungroup(*expression, native);
+                    if let ExprKind::Concatenation(items) = &native.expression(operand).kind
+                        && session.types.array_concatenation_cast(target)
+                        && std::ptr::eq(native, tree.declarations())
+                    {
+                        values.push(containers::fixed_numeric_cast(
+                            operand, items, array, tree, session, dimensions,
+                        )?);
+                        return Ok(());
+                    }
                     jobs.push(Job::Finish(
                         Finish::FixedArrayCast(*expression, target),
                         1,
