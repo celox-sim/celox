@@ -622,7 +622,7 @@ fn signature_from(
                         is_2state: false,
                     },
                 },
-                &mut |ty| ty.map_range_expressions(|expr| rename.const_expr(expr)),
+                &mut |ty| ty,
             );
             rename
                 .subroutine(subroutine)

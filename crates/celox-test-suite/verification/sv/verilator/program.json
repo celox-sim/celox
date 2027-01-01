@@ -37,6 +37,17 @@
     },
     {
       "category": "Sequential",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error-UNSUPPORTED: <case>/source_0.sv:13:5: Unsupported: program decls within interface decls\n   13 |     endinterface\n      |     ^~~~~~~~~~~~\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.052\n%Error: Exiting due to 1 error(s)\n",
+      "expectation": "Simulation",
+      "name": "program::program_calls_use_the_interface_parameter_bounds",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "Verilator 5.052 continues a program initial procedure after $exit and does not end the program's other initial procedures. IEEE 1800-2023 24.7 ends every initial procedure of the calling program.",
       "expectation": "Simulation",
       "known_issue": {

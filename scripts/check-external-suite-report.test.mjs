@@ -1088,6 +1088,7 @@ test("every retained baseline accepts only its existing failures", () => {
                 "procedural::disable_module_qualified_suspended_block",
                 "procedural::randsequence_weight_code",
                 "program::nested_program_ports_bind_only_declared_instances",
+                "program::program_calls_use_the_interface_parameter_bounds",
                 "program::program_ports_in_an_interface_follow_net_updates",
                 "references::ref_actual_of_an_equivalent_type",
                 "references::ref_array_element_index_is_fixed_at_the_call",
