@@ -997,8 +997,21 @@ impl Ff<'_, '_> {
         let hoisted = self.hoist(source)?;
         let handle = self.handle(&hoisted)?;
         let count = self.constant64(u64::from(count));
-        let code = encode(heap::SIZED, self.container_parameter(&layout));
-        let checked = self.heap_call(code, &[handle, count]);
+        let parameter = self.container_parameter(&layout);
+        let checked = if matches!(elements, sv::ir::Expr::Concat(_)) {
+            // A fixed array expansion reads each element immediately. A
+            // deferred heap fault would still let a DPI call see the
+            // truncated or padded array before this process yields.
+            let len = self.heap_call(encode(heap::LEN, parameter), &[handle]);
+            let mismatch = self.b.alloc_bit(1, false);
+            self.b
+                .emit(SIRInstruction::Binary(mismatch, len, BinaryOp::Ne, count));
+            self.fail_if(mismatch, celox_heap::Fault::ArraySize.to_string());
+            handle
+        } else {
+            // A handle-only check may have caller-specific recovery.
+            self.heap_call(encode(heap::SIZED, parameter), &[handle, count])
+        };
         let (temp, name) = self.m.temp("fixed_source", 32, false, false);
         self.m.variables.get_mut(&temp).unwrap().value_kind = celox_design::ValueKind::ObjRef;
         let narrow = self.b.alloc_bit(32, false);

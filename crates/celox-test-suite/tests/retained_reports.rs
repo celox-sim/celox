@@ -1559,6 +1559,7 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             | "unpacked_structs::conditional_integral_struct_elements"
                             | "unpacked_structs::conditional_record_array_comparisons"
                             | "unpacked_structs::defaults_of_records_in_fixed_array_members"
+                            | "unpacked_structs::concatenate_record_array_arguments"
                             | "unpacked_structs::copy_fixed_record_member_into_class_array"
                             | "unpacked_structs::conditional_record_member_defaults"
                             | "unpacked_structs::constant_structure_results"
@@ -1576,6 +1577,16 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             | "unpacked_structs::real_members_copy_and_patterns"
                             | "wide_container_elements::bits_of_popped_record_and_vector",
                         ) => ("compile_error", "compile", "Unpacked structs not supported"),
+                        ("verilator", "unpacked_structs::concatenate_record_array_arguments") => (
+                            "compile_error",
+                            "compile",
+                            "Assignment pattern missed initializing elements: 8",
+                        ),
+                        ("xezim", "unpacked_structs::concatenate_record_array_arguments") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq split: expected 0x149, got 0x1d",
+                        ),
                         ("verilator", "unpacked_structs::constant_structure_results") => (
                             "compile_error",
                             "compile",
