@@ -761,6 +761,8 @@ fn clocking_rejection(
     let formals = model
         .new_formals
         .iter()
+        // Each declaration site binds its own reference arguments.
+        .filter(|formal| !formal.direction.is_reference())
         .map(|formal| formal.name.as_str())
         .collect::<Vec<_>>();
     let tokens = native.timing_control(event).tokens;
