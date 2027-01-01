@@ -68,23 +68,26 @@ MODULES = {
     "Projected": [
         "arm64_eq", "x86_eq", "select_eq", "mux_eq", "extract_guard", "parity_guard", "compare_eq",
         "inverted_eq", "signed32_eq", "multiply_eq", "low_eq", "remove_mask", "fold_pair", "x86_pair",
-        "x86_test", "x86_scan", "cse_key", "cse_distance", "cse_move", "arm_find", "arm_clear", "arm_cover",
-        "arm_read", "arm_window", "arm_move", "arm_field", "arm_zero", "arm_unique", "arm_fits",
-        "arm_within", "arm_adjust", "sccp_join", "sccp_truth", "sccp_cancel", "sccp_entry", "sccp_imm",
-        "sccp_unary", "sccp_binary", "sccp_jump", "positive_one", "proves_equality", "same_width",
-        "edge_dominates", "algebraic_id", "self_id", "neutral_id", "unshift_id", "keep_and", "known_self",
-        "self_cmp", "controls_iff", "zero_product", "commutative_table", "order_independent", "gvn_binary",
-        "gvn_mux", "skip_mask_analysis", "wide_load", "two_state_load", "two_state_call",
-        "two_state_division", "plane_seed", "divisor_seed", "plane_need", "initial_unknown", "equal_edge",
-        "wildcard_right", "case_present", "load_planes", "field_inside", "field_ident", "fields_begin",
-        "fields_end", "fields_keep", "reject_pair", "pair_op", "original_planes", "can_read",
-        "adjacent_fields", "combined_width", "beyond_width", "merged_planes", "splits_element", "emit_run",
-        "merged_slice", "use_packed", "merged_width", "local_arg", "local_param", "local_dest",
-        "local_merge", "local_store", "join_use", "join_foreign", "join_late", "join_kind",
-        "join_load_barrier", "path_id", "path_conflict", "path_kind", "path_seed", "path_entry",
-        "path_survives", "path_record", "path_predicate", "path_read", "path_query", "path_diff", "path_arg",
-        "bypass_entry", "bypass_incoming", "bypass_take", "bypass_outside", "bypass_cycle", "bypass_type",
-        "if_eligible", "if_plain", "if_conflict", "if_reject", "if_arguments", "if_values", "rhs_immediate",
+        "x86_test", "x86_scan", "alg_masks", "alg_masks32", "alg_add32", "alg_store", "alg_restore",
+        "alg_select", "component_count", "component_parent", "component_skip", "component_tree",
+        "component_meet", "component_short", "component_alloc", "component_split", "component_move",
+        "cse_key", "cse_distance", "cse_move", "arm_find", "arm_clear", "arm_cover", "arm_read",
+        "arm_window", "arm_move", "arm_field", "arm_zero", "arm_unique", "arm_fits", "arm_within",
+        "arm_adjust", "sccp_join", "sccp_truth", "sccp_cancel", "sccp_entry", "sccp_imm", "sccp_unary",
+        "sccp_binary", "sccp_jump", "positive_one", "proves_equality", "same_width", "edge_dominates",
+        "algebraic_id", "self_id", "neutral_id", "unshift_id", "keep_and", "known_self", "self_cmp",
+        "controls_iff", "zero_product", "commutative_table", "order_independent", "gvn_binary", "gvn_mux",
+        "skip_mask_analysis", "wide_load", "two_state_load", "two_state_call", "two_state_division",
+        "plane_seed", "divisor_seed", "plane_need", "initial_unknown", "equal_edge", "wildcard_right",
+        "case_present", "load_planes", "field_inside", "field_ident", "fields_begin", "fields_end",
+        "fields_keep", "reject_pair", "pair_op", "original_planes", "can_read", "adjacent_fields",
+        "combined_width", "beyond_width", "merged_planes", "splits_element", "emit_run", "merged_slice",
+        "use_packed", "merged_width", "local_arg", "local_param", "local_dest", "local_merge", "local_store",
+        "join_use", "join_foreign", "join_late", "join_kind", "join_load_barrier", "path_id",
+        "path_conflict", "path_kind", "path_seed", "path_entry", "path_survives", "path_record",
+        "path_predicate", "path_read", "path_query", "path_diff", "path_arg", "bypass_entry",
+        "bypass_incoming", "bypass_take", "bypass_outside", "bypass_cycle", "bypass_type", "if_eligible",
+        "if_plain", "if_conflict", "if_reject", "if_arguments", "if_values", "rhs_immediate",
         "lhs_immediate", "below_eq", "normalize_eq", "invert_use", "record_shift", "x_scale", "x_can_scale",
         "x_disp", "sink_window", "sink_base", "sink_move", "sink_changed", "sink_swap", "compact_mark",
         "compact_zero", "compact_next", "compact_skip", "compact_drop", "compact_keep", "flag_condition",
@@ -108,9 +111,10 @@ MODULES = {
         "eval_only_order", "apply_only_order", "function_order", "combinational_order", "block_local_order",
         "cache_origin", "cache_load", "cache_commit", "cache_slice", "block_order", "split_target",
         "split_source", "split_size", "split_new", "split_barrier", "split_lo", "split_hi", "split_next",
-        "indexed_domain", "indexed_bound", "indexed_lane", "indexed_element", "indexed_exit", "region_arms",
-        "region_targets", "case_stage", "case_omit", "case_limit", "case_domain", "case_default",
-        "count_minimum", "count_width", "count_rows", "array_size", "array_lane", "array_scan", "array_next",
+        "shift_chain", "shift_cancel_right", "shift_cancel_left", "shift_exclusive", "indexed_domain",
+        "indexed_bound", "indexed_lane", "indexed_element", "indexed_exit", "region_arms", "region_targets",
+        "case_stage", "case_omit", "case_limit", "case_domain", "case_default", "count_minimum",
+        "count_width", "count_rows", "array_size", "array_lane", "array_scan", "array_next",
         "array_decrement", "array_answer", "circular_allowed", "circular_mask", "circular_shift",
         "circular_extract", "circular_first", "circular_narrow", "circular_found", "circular_empty",
         "dedup_pair", "dedup_operand", "dedup_keep", "bound_flag", "bound_mask", "bound_and", "bound_select",
@@ -745,6 +749,45 @@ MODULES = {
         "via", "proof", "drop_moves", "original", "program_eq", "routes", "all_inputs", "local_only",
         "later_source",
     ],
+    "MirAlgebra": [
+        "program_copy", "paths", "copy_ok", "count64", "product", "product_args", "narrow", "args",
+        "binary_value", "combine", "trunc", "joined", "restored", "stored", "mask_value", "prior", "operand",
+        "or_left", "or_low", "subset", "chain_uses", "chain", "restore_uses", "restore", "store_uses",
+        "store", "short_mask", "joined_or", "merge_inputs", "merge_value", "uses", "value", "learned", "one",
+    ],
+    "MirAugment": [
+        "index", "allocated", "fresh", "injective", "first_slot", "slot_spec", "freshSlot", "owner",
+        "inside", "pair_limit", "double_limit", "triple_limit", "distinct", "args", "update", "extra", "nil",
+        "unchanged", "append", "rest", "mapped", "limit", "visit", "before", "after", "ssa", "trace_eq",
+        "form", "through", "reads_op", "decoded", "found", "node_op", "counts", "unique_parent", "user",
+        "local_def", "parent_def", "consumed", "covers", "path", "path_iff", "terminal", "follows", "member",
+        "combine_eq", "meet", "below", "absorb", "through", "masked",
+    ],
+    "MirComponent": [
+        "same", "target", "no_user", "edge", "covers_node", "root_mask", "short", "emit_args", "edited_args",
+        "emit_raw", "emit_end", "ordinary", "arg", "shared", "observables", "dst", "uses", "set",
+        "unchanged", "step", "row", "writes_eq", "local_ssa", "ssa", "execute", "prefixes", "all_inputs",
+        "length", "invariant", "rows", "rewrite", "inputs", "same", "valid", "memory",
+    ],
+    "MirNativePlace": [
+        "mem", "scan", "all_inputs", "expanded", "bodies", "lower_change", "calc_valid", "raised",
+        "ordinary", "lowered", "all_inputs",
+    ],
+    "MirShiftLaws": [
+        "moved", "opposite", "compose", "chain_ok", "cancel_ok", "masked_ok", "large_ok", "empty_ok",
+        "previous", "pass_mask", "selected", "good", "line", "single_ok",
+    ],
+    "MirShiftExchange": [
+        "planned", "sole", "producer", "defined", "dst", "args", "restrict", "unaffected", "set", "kept",
+        "retained", "ordinary_step", "same_source", "step", "row", "writes_eq", "local_ssa", "ssa",
+        "execute", "prefixes", "all_inputs", "lifted", "delayed_ok", "all_inputs",
+    ],
+    "MirNativeMask": [
+        "extent_lt", "bounds", "read", "source_eq", "output_eq", "row", "changes", "between", "all_inputs",
+        "unchanged", "pure", "proof", "lowered", "all_inputs", "pure_reads", "pair", "split_ok", "split",
+        "relocation", "sink_ok", "all_inputs", "delayed_mask", "shared_phi", "crosses_word", "low_result",
+        "narrow", "high_result", "exhausted", "shared",
+    ],
 }
 ALLOWED = {"propext", "Classical.choice", "Quot.sound"}
 
@@ -800,6 +843,8 @@ JOINS = "celox-sir-opt/src/optimizer/passes/control_flow/pass_branchify_mux/cont
 POLARITY = r"BitXor(?=\(copy _\d+, copy _\d+\);\s*_\d+ = "
 X86_CONSTANTS = "celox-backend-x86/src/backend/native/mir_opt/constants.rs"
 X86_FOLD = "constants::constant_fold"
+X86_ALGEBRA = "celox-backend-x86/src/backend/native/mir_opt/algebraic.rs"
+X86_SIMPLIFY = "algebraic::algebraic_simplify"
 LOCAL_MUX = "celox-sir-opt/src/optimizer/passes/control_flow/pass_branchify_mux/local_mux.rs"
 CONCAT = "celox-sir-opt/src/optimizer/passes/dataflow/pass_concat_folding.rs"
 PRIVATE = CONCAT.removesuffix(".rs") + "/private.rs"
@@ -1148,6 +1193,85 @@ MUTATIONS = [
     (
         "local_store", LOCAL_MUX, "                    true_val,", "                    false_val,",
         local_rules.DISTRIBUTE, r"(::Store\(move _\d+, move _\d+, move _\d+, copy )_4,", r"\g<1>_5,",
+    ),
+    (
+        "component_count", X86_ALGEBRA,
+        "use_counts[index] += 1;\n                consumers[index] = None;",
+        "use_counts[index] += 0;\n                consumers[index] = None;",
+        "sink_bitwise_and_masks",
+        r"(as Some\).0: &\(native::mir::BlockId, native::mir::VReg\)[\s\S]{1,650}?\n    \}\n\n    bb\d+: \{\n"
+        r".*?AddWithOverflow\(copy \(\*_\d+\), const )1(_usize.*?\n        assert.*?const )1_usize",
+        r"\g<1>0\g<2>0_usize",
+    ),
+    (
+        "component_skip", X86_ALGEBRA, "!is_root && use_counts[value_index] != 1",
+        "!is_root && use_counts[value_index] == 1", "sink_bitwise_and_masks",
+        r"Ne\(move (_\d+), const 1_usize\)", r"Eq(move \1, const 1_usize)",
+    ),
+    (
+        "component_meet", X86_ALGEBRA, "combined_mask &= *imm", "combined_mask |= *imm",
+        "sink_bitwise_and_masks",
+        r"(= move \(_\d+\.0: usize\);\n        _\d+ = copy \(\*_\d+\);\n        _\d+ = )BitAnd",
+        r"\1BitOr",
+    ),
+    (
+        "component_short", X86_ALGEBRA, "plan.combined_mask <= u64::from(u32::MAX)",
+        "plan.combined_mask >= u64::from(u32::MAX)", "sink_bitwise_and_masks",
+        r"Le\(move (_\d+), move (_\d+)\)", r"Ge(move \1, move \2)",
+    ),
+    (
+        "component_move", X86_ALGEBRA, "plan.combined_mask == u64::MAX",
+        "plan.combined_mask != u64::MAX", "sink_bitwise_and_masks",
+        r"Eq\(move (_\d+), const core::num::<impl u64>::MAX\)", r"Ne(move \1, const core::num::<impl u64>::MAX)",
+    ),
+    (
+        "alg_add32", X86_ALGEBRA, "MInst::Add32 { dst, lhs, rhs } => {\n                    if const32(&consts, *rhs) == Some(0)",
+        "MInst::Add32 { dst, lhs, rhs } => {\n                    if const32(&consts, *rhs) == Some(1)",
+        X86_SIMPLIFY + "::promoted[24]", "Some\\(const 0_u32", "Some(const 1_u32",
+    ),
+    (
+        "shift_chain", X86_ALGEBRA,
+        "if total >= 64 {\n                            *inst = MInst::LoadImm { dst, value: 0 };\n"
+        "                        } else {\n                            *inst = MInst::ShrImm",
+        "if total >= 63 {\n                            *inst = MInst::LoadImm { dst, value: 0 };\n"
+        "                        } else {\n                            *inst = MInst::ShrImm",
+        "fold_immediate_shifts", r"(Ge\(copy _\d+, const )64(?=_u16\);(?:(?!Ge\()[\s\S])*?MInst::ShrImm \{)",
+        r"\g<1>63",
+    ),
+    (
+        "shift_cancel_right", X86_ALGEBRA, "(32..64).contains(&imm)", "(31..64).contains(&imm)",
+        "fold_immediate_shifts::promoted[1]", "start: const 32_u8", "start: const 31_u8",
+    ),
+    (
+        "shift_cancel_left", X86_ALGEBRA, "(1..=31).contains(&imm)", "(1..=32).contains(&imm)",
+        "fold_immediate_shifts::promoted[0]", "const 31_u8", "const 32_u8",
+    ),
+    (
+        "shift_exclusive", X86_ALGEBRA, "use_counts[src.0 as usize] == 1 && shifted",
+        "use_counts[src.0 as usize] == 2 && shifted", "fold_immediate_shifts",
+        r"(Eq\(move _\d+, const )1_usize", r"\g<1>2_usize",
+    ),
+    (
+        "alg_store", X86_ALGEBRA, "mask & stored == stored", "mask & stored != stored",
+        X86_SIMPLIFY, r"(BitAnd\(copy _\d+, copy (_\d+)\);\s*_\d+ = )Eq(\(move _\d+, copy \2\))", r"\1Ne\3",
+    ),
+    (
+        "alg_masks", X86_ALGEBRA, "let combined = lm | rm;\n                        if combined == u64::MAX",
+        "let combined = lm & rm;\n                        if combined == u64::MAX", X86_SIMPLIFY,
+        r"BitOr(\(copy _\d+, copy _\d+\);\s*_\d+ = Eq\(copy _\d+, const core::num::<impl u64>::MAX)", r"BitAnd\1",
+    ),
+    (
+        "alg_masks32", X86_ALGEBRA, "let combined = lm | rm;\n                        if combined == u32::MAX",
+        "let combined = lm & rm;\n                        if combined == u32::MAX", X86_SIMPLIFY,
+        r"BitOr(\(copy _\d+, copy _\d+\);\s*_\d+ = Eq\(copy _\d+, const core::num::<impl u32>::MAX)", r"BitAnd\1",
+    ),
+    (
+        "alg_restore", X86_ALGEBRA, "*keep_mask | *imm == u64::MAX", "*keep_mask | *imm != u64::MAX",
+        X86_SIMPLIFY + "::{closure#6}", "Eq\\(move ", "Ne(move ",
+    ),
+    (
+        "alg_select", X86_ALGEBRA, "if c != 0 {", "if c == 0 {",
+        X86_SIMPLIFY, r"Ne\(copy (_\d+), const 0_u64\)", r"Eq(copy \1, const 0_u64)",
     ),
     (
         "x_and_fits", X86_IMMEDIATES, "is_some() || value <= u32::MAX", "is_some() || value < u32::MAX",
