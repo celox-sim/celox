@@ -230,6 +230,8 @@ Some modules also contain executable examples checked by the kernel.
 | [Predicates and case threading](SirCaseThread.lean) | Track facts established on the selected edge, distinguish the unknown edge, and check later occurrences of the same case constant. A case comparison can narrow an operand. |
 | [Jump bypass](SirBypass.lean) | Substitute block arguments in parallel, preserve their types and keep control-flow cycles observable. Prove a decreasing measure for repeated bypass. |
 | [Facts at joins](SirJoin.lean) | Solve edge polarity and predicate agreement to a fixed point before replacing a choice. The result covers different worklist orders and masked inputs. |
+| [Motion across predecessors](SirMotion.lean) | Move eligible computations only with valid operands at the new site. For loads, show the same object and bit range are read without an intervening write. |
+| [If conversion](SirDiamond.lean) | Check the two arms, speculation, paired stores and target arguments before collapsing a diamond. The proof includes the construction and naming of the replacement instructions. |
 
 ### Connection to the Rust implementation
 

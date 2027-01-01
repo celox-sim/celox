@@ -18,6 +18,7 @@ import dce_rules
 import fold_rules
 import forwarding_rules
 import gvn_rules
+import if_rules
 import logic_rules
 import memory_rules
 import motion_rules
@@ -341,6 +342,7 @@ def _parts(root, mir=None):
     yield read(path_rules, SIR, passes / "control_flow/pass_branchify_mux/path_facts.rs",
                passes / "control_flow/pass_branchify_mux/controlled_joins.rs")
     yield read(bypass_rules, SIR, passes / "control_flow/pass_branchify_mux/cleanup.rs")
+    yield read(if_rules, SIR, passes / "control_flow/pass_if_conversion.rs")
 
 
     yield read(dce_rules, None, arm, x86.with_suffix("") / "algebraic.rs", sir)
