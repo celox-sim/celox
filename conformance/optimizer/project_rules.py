@@ -17,12 +17,15 @@ import case_rules
 import commit_rules
 import concat_merge_rules
 import concat_rules
+import count_rules
 import dce_rules
+import fan_rules
 import fold_rules
 import forwarding_rules
 import gvn_rules
 import hoist_rules
 import if_rules
+import indexed_rules
 import local_rules
 import logic_rules
 import memory_rules
@@ -375,6 +378,10 @@ def _parts(root, mir=None):
 
     yield read(block_rules, SIR, memory / "block_opt.rs", passes / "control_flow/pass_optimize_blocks.rs")
     yield read(split_rules, SIR, memory / "pass_split_coalesced_stores.rs")
+
+    yield read(indexed_rules, SIR, passes / "dataflow/pass_indexed_store_recovery.rs")
+    yield read(fan_rules, SIR, passes / "control_flow/pass_guarded_region_sinking/same_predicate.rs", passes / "control_flow/pass_sparse_case_dispatch.rs")
+    yield read(count_rules, SIR, passes / "dataflow/pass_loop_idiom.rs")
 
 
 def from_source(root: Path) -> str:
