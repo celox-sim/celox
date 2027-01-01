@@ -11,9 +11,11 @@ from pathlib import Path
 
 import algebraic_rules
 import alias_rules
+import array_search_rules
 import block_rules
 import bypass_rules
 import case_rules
+import cofactor_rules
 import commit_rules
 import concat_merge_rules
 import concat_rules
@@ -382,6 +384,10 @@ def _parts(root, mir=None):
     yield read(indexed_rules, SIR, passes / "dataflow/pass_indexed_store_recovery.rs")
     yield read(fan_rules, SIR, passes / "control_flow/pass_guarded_region_sinking/same_predicate.rs", passes / "control_flow/pass_sparse_case_dispatch.rs")
     yield read(count_rules, SIR, passes / "dataflow/pass_loop_idiom.rs")
+    yield read(array_search_rules, SIR, passes / "dataflow/pass_masked_array_any.rs")
+
+
+    yield read(cofactor_rules, SIR, passes / "control_flow/pass_guarded_region_sinking.rs", passes / "control_flow/pass_guarded_region_sinking/same_predicate.rs")
 
 
 def from_source(root: Path) -> str:
