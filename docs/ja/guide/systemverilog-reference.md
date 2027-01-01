@@ -89,7 +89,7 @@ Celox は未使用のコード内でも未実装の呼び出しを名前で報�
 
 | 観点 | 未対応 |
 | --- | --- |
-| **program 宣言（Clause 24）** | ポートを持つ入れ子の program。インターフェース内の program。匿名 program。未インスタンス化 program の暗黙トップ扱い |
+| **program 宣言（Clause 24）** | インターフェース内の program。匿名 program。未インスタンス化 program の暗黙トップ扱い |
 
 program の region と `$exit` に関する差異は[標準準拠コードに影響する逸脱](#deviations-standard-code)を参照してください。
 

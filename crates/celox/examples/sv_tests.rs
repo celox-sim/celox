@@ -2397,6 +2397,41 @@ int query(int n) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_ported_nested_program_uses_the_connected_instance() {
+        let sv = r#"module top;
+    wire done;
+    program automatic agent(input wire [7:0] value, output bit complete);
+        import "DPI-C" context task inspect(input int n, output int result);
+        export "DPI-C" function add;
+        function automatic int add(input int n);
+            return n + value;
+        endfunction
+        initial begin
+            int result;
+            inspect(value, result);
+            if (result != 42) $fatal(1, "program port");
+            complete = 1;
+            #1 $display("PASS");
+        end
+    endprogram
+    agent chosen(.value(8'd21), .complete(done));
+    final if (done !== 1) $fatal(1, "program did not finish");
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int inspect(int n, int *result) {
+    svScope s = svGetScope();
+    if (!s || s != svGetScopeFromName("top.chosen") || svGetScopeFromName("top.agent")) {
+        *result = -1;
+        return 0;
+    }
+    *result = add(n);
+    return 0;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_explicit_nested_program_has_no_implicit_sibling() {
         let sv = r#"module top;
     program service;

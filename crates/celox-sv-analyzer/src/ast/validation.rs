@@ -524,10 +524,8 @@ fn validate_program_structure(
                         instances::normalize_identifier(&nested.name.spelling)
                     ));
                 }
-                if nested.kind == UnitKind::Program
-                    && (unit.kind != UnitKind::Module || !nested.ports.is_empty())
-                {
-                    return Err(unsupported("nested program with ports or outside a module"));
+                if nested.kind == UnitKind::Program && unit.kind != UnitKind::Module {
+                    return Err(unsupported("nested program outside a module"));
                 }
             }
             BodyItemKind::Region(items) | BodyItemKind::Block { items, .. } => {
