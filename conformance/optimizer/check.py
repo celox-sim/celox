@@ -61,13 +61,14 @@ MODULES = {
         "join_late", "join_kind", "join_load_barrier", "path_id", "path_conflict", "path_kind", "path_seed",
         "path_entry", "path_survives", "path_record", "path_predicate", "path_read", "path_query",
         "path_diff", "path_arg", "bypass_entry", "bypass_incoming", "bypass_take", "bypass_outside",
-        "bypass_cycle", "bypass_type", "armKeep_eq", "x86Candidate_eq", "x86Keep_eq", "phi_policy",
-        "mark_policy", "sirKeep_eq", "seedParams_eq", "dropBlock_eq", "publication_guard", "covers_nil",
-        "covers_step", "commit_part", "exclusive_step", "piece_read", "piece_eq", "piece_contains",
-        "piece_left", "piece_right", "piece_whole", "piece_order", "forward_planes", "previous_store",
-        "covers_load", "or_alias", "copy_ident", "copy_mux", "stop_alias", "interp_and", "reduce_logic",
-        "arm_and_mask", "x86_and_mask", "working_key", "working_overlap", "working_covers", "working_keep",
-        "next_id", "retry_id", "concat_source", "alias_eq", "seal_eq", "coalescible_eq", "barrier_eq",
+        "bypass_cycle", "bypass_type", "if_eligible", "if_plain", "if_conflict", "if_reject", "if_arguments",
+        "if_values", "armKeep_eq", "x86Candidate_eq", "x86Keep_eq", "phi_policy", "mark_policy",
+        "sirKeep_eq", "seedParams_eq", "dropBlock_eq", "publication_guard", "covers_nil", "covers_step",
+        "commit_part", "exclusive_step", "piece_read", "piece_eq", "piece_contains", "piece_left",
+        "piece_right", "piece_whole", "piece_order", "forward_planes", "previous_store", "covers_load",
+        "or_alias", "copy_ident", "copy_mux", "stop_alias", "interp_and", "reduce_logic", "arm_and_mask",
+        "x86_and_mask", "working_key", "working_overlap", "working_covers", "working_keep", "next_id",
+        "retry_id", "concat_source", "alias_eq", "seal_eq", "coalescible_eq", "barrier_eq",
         "access_overlaps", "store_reads", "store_keep", "can_redirect", "copy_removed", "segment_write",
         "segment_read", "segment_clip",
     ],
@@ -320,6 +321,36 @@ MODULES = {
         "available_end", "preserves", "begin_at", "finish_sound", "sound", "preserves", "sound",
         "all_inputs", "replayed", "solved", "masked_load", "legal", "inverted_batch",
     ],
+    "SirMotionBody": [
+        "assignment", "equal_result", "typed", "typed_lookup", "move_iff", "code_written", "prefix",
+        "assign", "executes", "operands", "start", "skip", "step", "prefix", "final", "kept", "left",
+        "retain_cons", "tail", "pending", "skip", "selected", "one", "parallel",
+    ],
+    "SirMotionTrace": [
+        "selected", "outside", "code", "stop", "cfg", "public_left", "early", "append", "begin_edge",
+        "predicted", "cross", "terminal", "start", "sound", "block_at", "at_motion", "base_sub",
+        "base_public", "origin", "unique_prelude", "distinct", "site", "unique", "filter_defined",
+        "same_owner", "prior_after", "available_mid", "defined_base",
+    ],
+    "SirMotion": [
+        "defined_prelude", "ends", "preserves", "active_iff", "checked", "covered", "jumps", "visible_iff",
+        "localOK", "prepare", "guarded", "accepted", "result", "all_inputs", "legal", "load_and_chain",
+        "write_prevents_hoisting",
+    ],
+    "SirReadDiamond": [
+        "pair_inputs", "emitted", "defined_head", "writes_all", "outside", "merged_names", "names",
+        "arm_names", "taken_iff", "taken_unique", "fresh_of_slots", "owned_mem", "layout", "preserves",
+        "only", "two", "parse", "inspect", "shapes", "enters", "only",
+    ],
+    "SirPairing": [
+        "pairing", "render", "compatible", "assembled", "publish_defs", "build_stores", "control", "outside",
+        "join_fresh", "pair", "name", "select_sub", "emitted_names", "later",
+    ],
+    "SirDiamond": [
+        "mapping", "distinct", "scratch", "conversion", "marked", "build", "reserved", "allocateNames",
+        "allocates", "attempt", "smaller", "sound", "preserves", "progress", "correct", "fixed",
+        "all_inputs", "input", "collapse", "masked", "alias", "destinations", "operands",
+    ],
     "SvLowerNBA": [
         "source_to_pipeline", "source_to_optimizer", "normalize_sound", "view_memory", "source_to_optimized",
         "shared_z_observable", "capture_sound", "publish_sound", "slot_sound", "valid_program",
@@ -338,6 +369,8 @@ SCCP = "celox-sir-opt/src/optimizer/passes/control_flow/pass_control_flow_simpli
 CASE_PRED = "pass_control_flow_simplify::exact_equality_predicate"
 GVN = "celox-sir-opt/src/optimizer/passes/dataflow/pass_gvn.rs"
 MASK_ANALYSIS = "celox-sir-opt/src/optimizer/passes/analysis/sir_analysis.rs"
+IF_CONVERSION = "celox-sir-opt/src/optimizer/passes/control_flow/pass_if_conversion.rs"
+SWAP_ALTERNATIVES = (r", copy (_\d+), copy (_\d+)\);", r"\1, copy \3, copy \2);")
 BYPASS = "celox-sir-opt/src/optimizer/passes/control_flow/pass_branchify_mux/cleanup.rs"
 INLINE = "inline_param_only_jump_blocks"
 PATH_FACTS = "celox-sir-opt/src/optimizer/passes/control_flow/pass_branchify_mux/path_facts.rs"
@@ -452,6 +485,34 @@ MUTATIONS = [
     (
         "bypass_type", BYPASS, "get(&args[index]) == eu.register_map", "get(&args[index]) != eu.register_map",
         "branch_type_preserved::{closure#1}", r"PartialEq>::eq", "PartialEq>::ne",
+    ),
+    (
+        "if_eligible", IF_CONVERSION, "known.is_none_or", "known.is_some_and",
+        "convert", "::is_none_or::", "::is_some_and::",
+    ),
+    (
+        "if_plain", IF_CONVERSION, "&& triggers.is_empty()", "&& !triggers.is_empty()",
+        "plain_store", r"(TriggerIdWithKind>::is_empty\([^;]+;\s*}\s*bb\d+: \{\s*"
+        r"switchInt\(move _\d+\) -> \[0: )(bb\d+)(, otherwise: )(bb\d+)", r"\g<1>\4\3\2",
+    ),
+    (
+        "if_conflict", IF_CONVERSION, "then_target != else_target", "then_target == else_target",
+        "pass_if_conversion::plan::{closure#1}", "PartialEq>::ne", "PartialEq>::eq",
+    ),
+    (
+        "if_reject", IF_CONVERSION, "|| loads_overlap_stores(eu", "|| !loads_overlap_stores(eu",
+        "pass_if_conversion::plan", r"(loads_overlap_stores\([^;]+;\s*}\s*bb\d+: \{\s*"
+        r"switchInt\(move _\d+\) -> \[0: )(bb\d+)(, otherwise: )(bb\d+)", r"\g<1>\4\3\2",
+    ),
+    (
+        "if_arguments", IF_CONVERSION, "Mux(selected, cond, then_value, else_value)",
+        "Mux(selected, cond, else_value, then_value)", "apply",
+        r"(::Mux\(move _\d+, copy _\d+)" + SWAP_ALTERNATIVES[0], SWAP_ALTERNATIVES[1],
+    ),
+    (
+        "if_values", IF_CONVERSION, "Mux(value, cond, then_value, else_value)",
+        "Mux(value, cond, else_value, then_value)", "apply",
+        r"(::Mux\(copy _\d+, copy _\d+)" + SWAP_ALTERNATIVES[0], SWAP_ALTERNATIVES[1],
     ),
     (
         "wide_load", MASK_ANALYSIS, "65..) | SIRInstruction::Call", "66..) | SIRInstruction::Call",
