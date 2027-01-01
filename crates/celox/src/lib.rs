@@ -135,7 +135,7 @@ pub use diagnostics::FunctionUnitTier;
 pub use diagnostics::RuntimeDiagnostics;
 pub use dpi::{DpiError, DpiSymbols};
 #[cfg(feature = "host-runtime")]
-pub use dpi::{DpiLogicPartSelectAbi, DpiSources};
+pub use dpi::{DpiLogicPartSelectAbi, DpiSourceOptions, DpiSources};
 pub(crate) use fxhash::FxHashMap as HashMap;
 pub(crate) use fxhash::FxHashSet as HashSet;
 pub use interpreter::{

@@ -39,12 +39,90 @@ pub struct CallbackType {
 // every parameter has a default, an override can change a C record layout.
 #[derive(Default)]
 struct Hierarchy {
+    roots: HashSet<String>,
+    conditional: HashSet<(usize, usize)>,
     parents: HashMap<String, Vec<(usize, ScopeHandle)>>,
     nested: HashSet<(usize, usize)>,
     implicit: HashMap<(usize, usize), Vec<String>>,
 }
 
 impl Hierarchy {
+    // An unrelated root can give an otherwise shared instance a different
+    // set of parameter values. Only follow edges from the selected design.
+    fn restrict_to_tops(&mut self, trees: &[SyntaxTree], tops: HashSet<String>) {
+        let module = |(file, handle): (usize, ScopeHandle)| {
+            let tree = &trees[file];
+            tree.module_key(handle.unit(tree.declarations()).unwrap())
+        };
+        let mut children = HashMap::default();
+        for (child, parents) in &self.parents {
+            for &parent in parents {
+                children
+                    .entry(module(parent))
+                    .or_insert_with(Vec::new)
+                    .push(child.as_str());
+            }
+        }
+        let mut reachable = HashSet::default();
+        let mut pending: Vec<_> = tops.iter().map(String::as_str).collect();
+        while let Some(name) = pending.pop() {
+            if reachable.insert(name.to_owned())
+                && let Some(edges) = children.remove(name)
+            {
+                pending.extend(edges);
+            }
+        }
+        self.parents.retain(|_, parents| {
+            parents.retain(|&parent| reachable.contains(module(parent)));
+            !parents.is_empty()
+        });
+        self.roots = tops;
+    }
+
+    fn includes(&self, tree: &SyntaxTree, unit: &Unit) -> bool {
+        let name = tree.module_key(unit);
+        self.roots.is_empty()
+            || unit.kind == UnitKind::Package
+            || self.roots.contains(name)
+            || self.parents.contains_key(name)
+    }
+
+    // A direct path to a root proves the declaration is present. Otherwise
+    // check active generate items before recording even a plain import.
+    fn needs_instance_check(&self, trees: &[SyntaxTree], name: &str) -> bool {
+        let mut seen = HashSet::default();
+        let mut pending = vec![name];
+        while let Some(child) = pending.pop() {
+            if !seen.insert(child) {
+                continue;
+            }
+            let Some(parents) = self.parents.get(child) else {
+                return false;
+            };
+            if self.roots.contains(child) {
+                return false;
+            }
+            for &(file, handle) in parents {
+                let tree = &trees[file];
+                let syntax = tree.declarations();
+                let parent = handle.unit(syntax).unwrap();
+                let implicit = self
+                    .implicit
+                    .get(&(file, parent.tokens.start))
+                    .is_some_and(|names| names.iter().any(|name| name == child));
+                if implicit
+                    || parent.items.iter().any(|&item| {
+                        matches!(syntax.body_item(item).kind, BodyItemKind::Instance(id)
+                        if tree.instantiated_key(syntax.instantiation(id)) == child)
+                    })
+                {
+                    pending.push(tree.module_key(parent));
+                }
+            }
+        }
+        true
+    }
+
     fn ancestors(&self, trees: &[SyntaxTree], name: &str) -> Vec<(usize, ScopeHandle)> {
         let mut result = Vec::new();
         let mut seen = HashSet::default();
@@ -64,6 +142,7 @@ impl Hierarchy {
 
 pub struct CallbackScopes {
     hierarchy: Hierarchy,
+    top_parameters: Vec<ParameterOverride>,
     trees: Vec<SyntaxTree>,
     packages: packages::Packages,
 }
@@ -83,6 +162,26 @@ struct InstanceScope {
 
 impl CallbackScopes {
     pub fn parse(sources: &[(String, std::path::PathBuf)]) -> Converted<Self> {
+        Self::parse_for_design(sources, &[], &[])
+    }
+
+    /// Select callback specializations under the selected SV roots. Keep
+    /// all roots for an empty list or an unresolved top (e.g. a config).
+    pub fn parse_for_design(
+        sources: &[(String, std::path::PathBuf)],
+        tops: &[&str],
+        parameters: &[(String, ConstExpr)],
+    ) -> Converted<Self> {
+        if !parameters.is_empty() && tops.len() != 1 {
+            return Err(unsupported(
+                "DPI parameter overrides require a single top-level module",
+            ));
+        }
+        let mut missing: HashSet<_> = tops
+            .iter()
+            .map(|name| crate::ast::instances::identifier_key(name))
+            .collect();
+        let mut roots = HashSet::default();
         let mut trees: Vec<_> = sources
             .iter()
             .map(|(text, path)| crate::source_tree::parse_source(text, path))
@@ -110,6 +209,8 @@ impl CallbackScopes {
                 };
                 if matches!(handle, ScopeHandle::Unit(_)) {
                     hierarchy.nested.insert((file, unit.tokens.start));
+                } else if unit.kind.is_module_like() && missing.remove(tree.module_key(unit)) {
+                    roots.insert(tree.module_key(unit).to_owned());
                 }
                 // Registration gives even a time-only child a variable.
                 for &id in &unit.children {
@@ -142,6 +243,13 @@ impl CallbackScopes {
                 }
             }
         }
+        if missing.is_empty() && !roots.is_empty() {
+            hierarchy.restrict_to_tops(&trees, roots);
+            selected.retain(|&(file, handle)| {
+                let tree = &trees[file];
+                hierarchy.includes(tree, handle.unit(tree.declarations()).unwrap())
+            });
+        }
         let mut scopes = HashSet::default();
         for &(file, handle) in &selected {
             let syntax = trees[file].declarations();
@@ -153,7 +261,12 @@ impl CallbackScopes {
                 .filter(|&&id| matches!(syntax.body_item(id).kind, BodyItemKind::Dpi(_)))
                 .count()
                 < unit.dpi_declarations.len();
+            let conditional = hierarchy.needs_instance_check(&trees, trees[file].module_key(unit));
+            if conditional {
+                hierarchy.conditional.insert((file, unit.tokens.start));
+            }
             if generated
+                || conditional
                 || matches!(handle, ScopeHandle::Unit(_))
                 || unit.overridable_parameters().next().is_some()
             {
@@ -182,10 +295,20 @@ impl CallbackScopes {
             },
             true,
         )?;
+        let top_parameters = parameters
+            .iter()
+            .map(|(name, value)| ParameterOverride {
+                name: name.clone(),
+                value: Some(value.clone()),
+                bound_type: None,
+                bound_pattern: None,
+            })
+            .collect();
         Ok(Self {
             trees,
             packages,
             hierarchy,
+            top_parameters,
         })
     }
 
@@ -197,7 +320,10 @@ impl CallbackScopes {
     /// Lexical instance names distinguish implicit children even when
     /// the only object they gain is a scope registration (H.9.3).
     pub fn registration_units(&self, file: usize) -> Converted<impl Iterator<Item = &Unit>> {
-        Ok(self.declarations(file).all_units())
+        let syntax = self.declarations(file);
+        Ok(syntax
+            .all_units()
+            .filter(move |unit| self.hierarchy.includes(&self.trees[file], unit)))
     }
 
     /// An interface's executable members are bound in the module or program
@@ -236,6 +362,14 @@ impl CallbackScopes {
         })
     }
 
+    /// A DPI declaration can be absent if the instance or any enclosing
+    /// instance is generated. This also affects imports without wrappers.
+    pub fn needs_instance_check(&self, file: usize, unit: &Unit) -> bool {
+        self.hierarchy
+            .conditional
+            .contains(&(file, unit.tokens.start))
+    }
+
     /// Collect each specialization and each generate iteration in which
     /// this declaration is active, before assigning its C layout.
     pub fn scope(
@@ -244,7 +378,11 @@ impl CallbackScopes {
         unit: &Unit,
         generated: Option<celox_sv_syntax::BodyItemId>,
     ) -> Converted<Option<CallbackScope>> {
+        if !self.hierarchy.includes(&self.trees[file], unit) {
+            return Ok(None);
+        }
         if generated.is_none()
+            && !self.needs_instance_check(file, unit)
             && unit.overridable_parameters().next().is_none()
             && !self.hierarchy.nested.contains(&(file, unit.tokens.start))
         {
@@ -262,16 +400,21 @@ impl CallbackScopes {
             let parent = handle.unit(self.declarations(file)).unwrap();
             let name = self.trees[file].module_key(parent);
             definitions.insert(name, (file, parent));
-            if !self.hierarchy.parents.contains_key(name) {
+            if self.hierarchy.roots.contains(name) || !self.hierarchy.parents.contains_key(name) {
                 pending.push((name, Vec::new(), Vec::new(), None));
             }
         }
-        if pending.is_empty() {
+        if pending.is_empty() || self.hierarchy.roots.contains(target_name) {
             pending.push((target_name, Vec::new(), Vec::new(), None));
         }
         let mut instances = Vec::new();
         let mut seen = HashSet::default();
-        while let Some((name, bindings, mut path, enclosing)) = pending.pop() {
+        while let Some((name, mut bindings, mut path, enclosing)) = pending.pop() {
+            // Only the root gets command-line overrides. Recursive instances
+            // use the arguments evaluated in their own parent scope.
+            if path.is_empty() && self.hierarchy.roots.contains(name) {
+                bindings.clone_from(&self.top_parameters);
+            }
             if !seen.insert((name, bindings.clone(), enclosing.clone())) {
                 continue;
             }
@@ -744,6 +887,57 @@ mod tests {
                 &layout.record_arrays
             )
         );
+    }
+
+    #[test]
+    fn callback_registration_respects_the_selected_source_root() {
+        let sources = [
+            (
+                r#"package P; import "DPI-C" context function void log_event(); endpackage
+                 module Child #(parameter int N = 1);
+                    typedef struct { int lanes[N]; } packet_t;
+                    import "DPI-C" context function void count(input packet_t p);
+                 endmodule"#
+                    .to_owned(),
+                "leaf.sv".into(),
+            ),
+            (
+                r#"module Left; Child #(1) a(); endmodule
+                 module Right; Child #(2) b(); endmodule
+                 module Both; Left l(); Right r(); endmodule"#
+                    .to_owned(),
+                "roots.sv".into(),
+            ),
+        ];
+        for (top, bytes) in [("Left", 4), ("Right", 8)] {
+            let scopes = CallbackScopes::parse_for_design(&sources, &[top], &[]).unwrap();
+            let labels: Vec<_> = scopes
+                .registration_units(1)
+                .unwrap()
+                .map(|unit| unit.name.value())
+                .collect();
+            assert_eq!(labels, [top]);
+            let mut units = scopes.registration_units(0).unwrap();
+            assert_eq!(units.next().unwrap().name.value(), "P");
+            let child = units.next().unwrap();
+            let arg = &scopes
+                .declarations(0)
+                .dpi_declaration(child.dpi_declarations[0])
+                .ports[0];
+            let ty = scopes
+                .scope(0, child, None)
+                .unwrap()
+                .unwrap()
+                .resolve_layout(arg.data_type, &arg.dimensions, false)
+                .unwrap();
+            assert_eq!(ty.ty.structure.unwrap().bytes, bytes);
+        }
+        let scopes = CallbackScopes::parse_for_design(&sources, &["Left", "Right"], &[]).unwrap();
+        assert_eq!(scopes.registration_units(1).unwrap().count(), 2);
+        for tops in [&[][..], &["Both"], &["Unknown"], &["Left", "Unknown"]] {
+            let scopes = CallbackScopes::parse_for_design(&sources, tops, &[]).unwrap();
+            assert_eq!(scopes.registration_units(1).unwrap().count(), 3);
+        }
     }
 
     #[test]
