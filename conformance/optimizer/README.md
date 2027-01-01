@@ -272,6 +272,9 @@ on source expressions and scheduling described above.
 | --- | --- |
 | [Block memory scans](SirBlockCache.lean) | Preserve both planes across prefetch, subsumption, local reuse, commit replay and scheduling. Check all new temporary registers. |
 | [Split stores](SirSplitStores.lean) | Check the [MSB-first inputs and LSB-first ranges](SirSplitChunks.lean), insertion of complete chunks, allocation, early exits and a final unused-definition sweep. Positions are proposals. The model checks dependencies at each crossing and validates SSA before accepting an edit. |
+| [Indexed stores](SirIndexed.lean) | Contract a complete ladder of equality tests to one element store. Each key writes the same register without triggers or captures. The proof checks domain coverage, argument transfers and both memory planes. |
+| [Mux recovery](SirDispatch.lean) | Expand a priority chain to a switch with a fallback. Preserve the first matching key, even with duplicates. [Guarded regions](SirGuardedTransfer.lean) branch on a known predicate and transfer a group of choices in parallel. |
+| [Count idioms](SirCount.lean) | Replace the last accumulator in a population count or a leading or trailing zero count. Check all four orders of the mux tests, the no-match sentinel and the counter width. Dead definition removal preserves other uses. |
 
 ### Connection to the Rust implementation
 
