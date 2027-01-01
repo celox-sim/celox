@@ -389,8 +389,8 @@ fn unsupported_covergroup_constructs_are_rejected_where_used() {
             "covergroup block event (IEEE 1800-2023 19.3)",
         ),
         (
-            "covergroup cg(int v[2]); endgroup",
-            "covergroup argument of unpacked type (IEEE 1800-2023 19.3)",
+            "covergroup cg(string v[2]); endgroup",
+            "covergroup input of a dynamic container, unpacked structure or nonnumeric array type (IEEE 1800-2023 19.3)",
         ),
     ];
     for (declaration, construct) in constructs {

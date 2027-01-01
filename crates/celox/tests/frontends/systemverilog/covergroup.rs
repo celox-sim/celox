@@ -1652,6 +1652,43 @@ endmodule
         );
     }
 
+    /// Input arrays are copied at new, even when the actual has different
+    /// bounds. Keep X/Z bits in a later word and both real precisions.
+    fn constructor_keeps_fixed_array_inputs(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+module Top;
+    logic [64:0] x[4:3];
+    real r[2];
+    shortreal t[2];
+    byte b[2][2];
+    covergroup cg(input logic [64:0] a[1:2], input real rr[2],
+                  input shortreal tt[2], input byte v[2][2]);
+        mask: coverpoint (a[1][64:63] === 2'bxz && a[2][64:63] === 2'bzx);
+        fp: coverpoint (rr[1] == -3.25 && tt[0] == 1.5);
+        sum: coverpoint (v[0][1] + v[1][0]) { bins three = {3}; }
+    endgroup
+    cg c;
+    initial begin
+        x[4][64:63] = 2'bxz; x[3][64:63] = 2'bzx;
+        r[1] = -3.25; t[0] = 1.5;
+        b[0][1] = -1; b[1][0] = 4;
+        c = new(x, r, t, b);
+        x[4] = 0; r[1] = 0; t[0] = 0; b[0][1] = 0;
+        #1 c.sample();
+    end
+endmodule
+"#;
+        }
+        @build simulation(source).four_state(true);
+        sim.run_until(2).unwrap();
+        let report = sim.coverage();
+        for name in ["mask", "fp"] {
+            assert_eq!(hit(bins(&report, "Top.cg", 0, name)), hits(&[("auto[1]", 1)]), "{name}");
+        }
+        assert_eq!(bins(&report, "Top.cg", 0, "sum"), hits(&[("three", 1)]));
+    }
+
     /// 19.3, 19.8: the arguments of `new` shape the bins of an instance,
     /// and the coverpoints read them at each sample. The instances of the
     /// 19.8 example have 2 and 3, and 4 and 7 bins.
