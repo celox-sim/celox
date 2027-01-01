@@ -346,6 +346,10 @@ literals, unary and binary operations, and conditionals. The driver
 receives the ordering of activations. Elaboration, event-region
 scheduling and the Rust frontend are outside this theorem.
 
+| Scalar MIR | Obligation |
+| --- | --- |
+| [Uses and branches](MirBranchPipeline.lean) | Check the 103 x86 scalar operand layouts, demand propagation, equal-arm selects and fused control. [Flag publication](MirPublication.lean) keeps the scratch definition and condition uses under both phi policies. The observable state projects away dead scalar destinations. |
+
 ### Connection to the Rust implementation
 
 [check.py](check.py) runs `cargo rustc --locked --lib` on the SIR, design,
