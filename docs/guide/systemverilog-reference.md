@@ -8,21 +8,17 @@ For setup and a first simulation, start with [SystemVerilog Support](./systemver
 
 ## Baseline: IEEE 1800-2023 {#what-is-supported}
 
-Celox implements SystemVerilog as specified by IEEE Std 1800™-2023.
-This page does not restate the standard.
-It groups differences into four categories.
-
-1. **Partially supported features** work for specific forms, types or contexts.
-2. **Narrow limitations** — specific edge-case restrictions in features that otherwise follow the standard.
-3. **Intentional deviations** — split into [deviations affecting standard-conforming code](#deviations-standard-code) and [permissive acceptance of non-standard code](#deviations-nonstandard-code).
-4. **Implementation-defined choices and the Celox execution model** — tool choices where the standard leaves behavior unspecified, plus Celox's Rust `Simulator` / `Simulation` split, host clocks, multiple top modules, checkpoints, memory files, mixed-language designs, and DPI-C registration.
+This page covers Celox [limitations](#partial-support), [deviations](#intentional-deviations),
+[implementation choices](#semantics-worth-knowing) and the [execution model](#celox-execution-model).
+See the [verification results](/verification/) for measured conformance.
 
 ### Conformance scope: standard vs. non-standard code
 
-- **Standard-conforming code:** Valid IEEE 1800-2023 code that does not rely on any construct, limit, or deviation listed on this page executes as the standard specifies — or, if a feature is unimplemented, fails at compile time with an `Unsupported` diagnostic naming the construct and its tracking issue (or the frontend roadmap [#88](https://github.com/celox-sim/celox/issues/88)) rather than silently mis-simulating. Any unlisted difference on valid standard code is a bug; please [file an issue](https://github.com/celox-sim/celox/issues).
-- **Non-standard code (default mode vs. strict mode):** Accepting non-standard code is less severe than mis-simulating valid standard code, so **default mode** intentionally accepts several common compatibility relaxations with warnings (see [Permissive acceptance of non-standard code](#deviations-nonstandard-code) and [`[diagnostics]`](./celox-toml.md#diagnostics)). In **strict mode** (`strict = true` / `--strict` / `.strict(true)`), those compatibility diagnostics become errors; **accepting any non-IEEE 1800-2023 code in strict mode (outside the explicit extensions documented below) is a bug** — please [file an issue](https://github.com/celox-sim/celox/issues).
-
-Measured conformance is published on the [verification page](/verification/).
+An `Unsupported` diagnostic names the construct and its tracking issue or [#88](https://github.com/celox-sim/celox/issues/88).
+[Strict mode](./celox-toml.md#diagnostics) (`strict = true`, `--strict` or `.strict(true)`) turns
+[compatibility warnings](#deviations-nonstandard-code) and `inferred_latch` into errors by default.
+Please [report a bug](https://github.com/celox-sim/celox/issues) for any unlisted difference on valid code
+or any nonstandard code accepted in strict mode outside documented extensions.
 
 ## Finding unsupported forms {#what-is-not-supported}
 
@@ -31,32 +27,23 @@ for forms permitted by IEEE 1800-2023 that Celox cannot handle.
 
 ## Partially supported features {#partial-support}
 
-| Feature | Supported | Not supported |
-| --- | --- | --- |
-| Checker instantiation (17.3) | Module items that instantiate a checker declared at compilation-unit or module scope | Instantiations in procedural code |
-| Module path pulse limits (30.7.1) | `specparam PATHPULSE$ = (2,6)` rejects pulses narrower than 2 time units, turns widths from 2 up to but excluding 6 into X and passes widths of 6 or more. A single limit sets both thresholds. `PATHPULSE$a$y` overrides the module default for the path from `a` to `y`. The first input and output select the limits for a multiple path declaration | Limits longer than the path delay, paths without one fixed delay and one pair of limits per output, vector outputs, edge-sensitive paths and SDF annotation |
-| Pulse styles (30.7.4.1) | In four-state simulation, `pulsestyle_onevent y` starts X at the scheduled leading edge (the default). `pulsestyle_ondetect y` starts X as soon as the pulse is detected. Declare the style before the first path to `y` | On-detect filtering to X when the error limit is shorter than the path delay. Selected output bits or multiple style declarations for one output |
-| Negative pulses (30.7.4.2) | With `showcancelled y`, if the trailing edge would arrive before the leading edge, `y` becomes X between the two delivery times. With `pulsestyle_ondetect y`, X starts at detection, even for equal delivery times. `noshowcancelled y` suppresses this indication and is the default | Declarations for selected output bits or repeated declarations for one output. The path restrictions above also apply when explicit pulse limits are used |
-| System timing checks (31) | `$setup`, `$hold`, `$recovery`, `$removal`, `$skew`, `$period` and `$width` in `specify` blocks. `$setuphold` and `$recrem` accept two nonnegative limits and an optional notifier. See [timing restrictions](#ports-and-gates) | Negative limits, optional timestamp and timecheck conditions after the notifier, delayed terminals, `$timeskew`, `$fullskew` and `$nochange` |
-| `disable` (9.6.2) | Named blocks and module-scope tasks in the same instance | Targets in another instance. See also [call and scope restrictions](#timing-controls) |
-| Parallel blocks (9.3.2) | `fork` with `join`, `join_any` or `join_none` in `initial` and `always` processes | `fork` in `always_ff`. See [process scheduling](#timing-controls) for initialization and `final` |
-| `inside` expressions (11.4.13) | Individual values, ranges, fixed arrays and subarrays, dynamic arrays, queues and associative arrays. Integral pairs use `==?`. Comparisons with a `real` or `shortreal` use `==` | Arrays of handles and fixed-array expressions with side effects |
-| `case … inside` (12.5.4) | Individual values, ranges, fixed arrays and subarrays, dynamic arrays, queues and associative arrays. An associative array contributes its values. The first matching arm wins | Arrays of handles and nested dynamic containers |
-| Assertion control (20.11) | `$asserton` and `$assertoff` without arguments in a module's `initial` block | `$assertkill`, `$assertcontrol` and arguments that select a scope or assertion. See [assertion controls](#sampled-values) |
-| PLA tasks (20.16) | All 16 synchronous and asynchronous tasks, including `$sync$and$array` and `$async$or$plane` | Terms or memory words with multiple packed dimensions and memories over 65,536 bits. Asynchronous tasks also exclude calls outside `initial`, input expressions with side effects and local outputs |
-| Formatted display (21.2.1) | `$display("%0t", $time)` | Printing a packed union with `%p`. See [formatting restrictions](#formatted-output-to-strings) |
-| Value change monitoring (21.2.3) | `$monitor("%0d %b", v + 1, a[1])` reports changes in the argument values. Changing only `a[0]` does not trigger a report. Fixed array elements and packed slices are also supported | Time queries combined with variables, such as `$time + v`. See [monitor restrictions](#formatted-output-to-strings) |
-| Optional system tasks and functions (Annex D) | `$sreadmemb` and `$sreadmemh` load memory from strings (D.14) | `$countdrivers`, `$save` and `$restart`, among others |
+| Feature | Celox limitations |
+| --- | --- |
+| **Checker instantiation (17.3)** | Instantiations in procedural code |
+| **`PATHPULSE$` (30.7.1)** | Limits longer than the path delay, paths without one fixed delay and one pair of limits per output, vector outputs, edge-sensitive paths and SDF annotation |
+| **`pulsestyle_onevent` / `pulsestyle_ondetect` (30.7.4.1)** | On-detect filtering to X when the error limit is shorter than the path delay. Selected output bits or multiple style declarations for one output |
+| **`showcancelled` / `noshowcancelled` (30.7.4.2)** | Declarations for selected output bits or repeated declarations for one output. The path restrictions above also apply when explicit pulse limits are used |
+| **System timing checks (31)** | Negative limits, timestamp and timecheck conditions, and delayed terminals for `$setuphold` and `$recrem`. No `$timeskew`, `$fullskew` or `$nochange`. See [timing restrictions](#ports-and-gates) |
+| **`disable` (9.6.2)** | Targets in another instance. See also [call and scope restrictions](#timing-controls) |
+| **Parallel blocks (9.3.2)** | `fork` in `always_ff`. See [process scheduling](#timing-controls) for initialization and `final` |
+| **`inside` expressions (11.4.13)** | Arrays of handles and fixed-array expressions with side effects |
+| **`case … inside` (12.5.4)** | Arrays of handles and nested dynamic containers |
+| **PLA tasks (20.16)** | Terms or memory words with multiple packed dimensions and memories over 65,536 bits. Asynchronous tasks also exclude calls outside `initial`, input expressions with side effects and local outputs |
+| **Optional system tasks and functions (Annex D)** | `$countdrivers`, `$save` and `$restart`, among others |
 
 Celox reports unimplemented calls by name even in unused code.
 
 ### Ports, nets, `defparam`, and gate primitives {#ports-and-gates}
-
-Celox accepts `const ref` on module and program ports as a
-read-only reference and issues one [`const_ref_port`](./celox-toml.md#diagnostics)
-warning per declaration. Strict mode makes this an error. IEEE 1800-2023
-port declarations use `ref` without `const` (23.2.2.1, 23.2.2.2).
-Subroutine arguments may use `const ref` without a warning (13.5.2).
 
 | Feature | Not supported |
 | --- | --- |
@@ -125,7 +112,8 @@ Program region and `$exit` differences are listed under [Deviations affecting st
 | --- | --- |
 | **Bind directives (23.11)** | Bind target instance lists (`bind m: u1, u2 ...`) and target instances (`bind top.u ...`); bind directives in generate blocks; instantiations whose actuals name an interface port or interface instance of the target or of the scope holding the directive |
 
-A bind directive binds once however many instances of the module holding it the design has, whereas the standard makes a second binding of the same name an error, and its instantiation also sees the declarations of `$unit` that the target scope sees, which the standard hides from it.
+Celox applies each `bind` directive once, even when the enclosing module has
+several instances. The bound instance sees the target scope's `$unit` declarations.
 
 ### Unpacked structures {#unpacked-structures}
 
@@ -157,16 +145,10 @@ Forcing an instance's input port forces that port rather than the connected net;
 
 ### Event controls and waits {#timing-controls}
 
-The standard prohibits `fork` in `always_comb` (9.2.2.2).
 When a declaration initializer calls a function containing `fork … join_none`,
 Celox reports a run-time error only if the call reaches the fork (13.4.4).
 A `fork … join_none` in a [`final` procedure](./systemverilog-execution#final-procedures) initializes
 its child processes, but they never start.
-
-Use `process::self()` to get a handle to the current process. SystemVerilog
-forbids constructing or extending the built-in `process` class (9.7).
-A function cannot suspend its own process or call the `await()` task
-directly (9.7, 13.4).
 
 | Construct | Not supported |
 | --- | --- |
@@ -178,45 +160,19 @@ directly (9.7, 13.4).
 
 ### Clocking blocks {#clocking-blocks}
 
-A modport can expose a clocking block (25.5). For example, given
-`modport driver(clocking cb)` and a port `Bus.driver bus`, a process can
-wait on `@(bus.cb)`, read a sampled input such as `bus.cb.ready` or drive
-an output with `bus.cb.data <= value`. Each access follows the direction
-declared in `cb`.
-
-| Aspect | Supported | Not supported |
-| --- | --- | --- |
-| Declarations (14.3, 14.4) | Named and default clocking blocks, including blocks exposed through interface modports | `$global_clock` (14.14), property, sequence and `let` declarations in a clocking block, named local clocking blocks in generate blocks |
-| Clockvars (14.5) | Sampling inputs and driving outputs, including connections to constant slices and concatenations. A block can sample an unpacked structure variable directly as an input. Through a modport that exposes the block, a reader can access the whole sample or individual fields, even through a virtual interface | Other uses of unpacked structures, containers (including those inside structures), and unpacked arrays of structures, real numbers, strings, events, class handles or unpacked unions |
+| Feature | Celox limitations |
+| --- | --- |
+| **Declarations (14.3, 14.4)** | `$global_clock` (14.14), property, sequence and `let` declarations in a clocking block, named local clocking blocks in generate blocks |
+| **Clockvars (14.5)** | Unpacked structures except direct variable inputs, containers (including those inside structures), and unpacked arrays of structures, real numbers, strings, events, class handles or unpacked unions |
 
 ### Named events and mailboxes {#named-events}
 
-Named events (15.5) support triggers, event controls and `wait (e.triggered)`.
-Celox does not support arrays of events, event ports, event members of
-unpacked structures, functions returning an `event` or `triggered` in a
-`wait` that requires separate pattern setup.
+Celox does not support arrays of events (15.5), event ports, event members of unpacked
+structures, functions returning an `event` and `triggered` in a `wait` that needs separate pattern setup.
 
 #### Mailboxes {#mailboxes}
 
-Both kinds support `put`, `get`, `peek`, their nonblocking `try_` forms
-and `num`. They differ in when the message type is checked (15.4).
-
-| Declaration | Type checking |
-| --- | --- |
-| `mailbox m` | Each message keeps its type. If the destination type does not match the first message, `get` and `peek` report a run-time error. `try_get` and `try_peek` return a negative value and leave the message in place. An empty mailbox returns zero for these two calls. |
-| `mailbox #(T) m` | Celox checks calls against the declared message type `T` at compile time. |
-
-Message types include integral types, `real`, `shortreal`, `chandle`,
-strings, virtual interfaces and handles to classes, mailboxes, semaphores,
-processes and events.
-
-IEEE 1800-2023 requires a singular message expression (6.4, 15.4.3–15.4.8).
-For example, `m.get(q[i])` can write one element of an integer queue.
-An entire unpacked array, structure or union is an aggregate.
-A call such as `m.put(packet.id)` can send an integer member even if
-the member has a declared initial value.
-
-As an extension, Celox accepts some whole unpacked structures as messages.
+As an extension, Celox accepts some whole unpacked structures as `mailbox` messages.
 The extension excludes structures with member initializers.
 
 ### Classes {#classes}
@@ -232,15 +188,12 @@ The extension excludes structures with member initializers.
 
 ### Randomization, constraints, and `randsequence` {#randomization}
 
-| Operation | Supported | Not supported |
-| --- | --- | --- |
-| Scope `randomize()` / `std::randomize()` (18.12) | `std::randomize(op) with { op != IDLE; }` chooses a named value of an enum. The same rule applies to the unqualified call | `with` constraints on real variables or variables wider than 64 bits. Enums whose named values Celox cannot resolve to known bits. Unpacked array arguments |
-| Class properties (18.3–18.4) | Integral properties and arrays, including constrained fields wider than 64 bits. Fixed arrays of class handles | Unpacked structure properties, static `randc` properties, `randc` arrays and arrays of real numbers. Enums whose named values Celox cannot resolve to known bits. `randc` domains over 16 bits or 65,536 enum members |
-| Constraint expressions (18.5) | Division and remainder, reductions, XNOR, concatenation, replication, fill literals, `?:`, `->`, `<->` and open-ended `inside` ranges such as `[4:$]` | On values wider than 64 bits, multiplication, division, remainder and variable shifts. Constrained values over 65,536 bits |
-| Array constraints (18.5.4, 18.5.7) | `unique` on arrays or slices, packed `foreach`, bit-selects and indexed part-selects such as `word[i +: 4]` even on vectors wider than 64 bits, and array reductions with a `with` clause | `unique` on associative arrays or an array member of another object reached through a handle. A solver-chosen index into an array of more than 1,024 elements. Dynamic packed selects whose index expression is wider than 64 bits |
-
-| Feature | Not supported |
+| Feature | Celox limitations |
 | --- | --- |
+| **Scope `randomize()` / `std::randomize()` (18.12)** | `with` constraints on real variables or variables wider than 64 bits. Enums whose named values Celox cannot resolve to known bits. Unpacked array arguments |
+| **Class properties (18.3–18.4)** | Unpacked structure properties, static `randc` properties, `randc` arrays and arrays of real numbers. Enums whose named values Celox cannot resolve to known bits. `randc` domains over 16 bits or 65,536 enum members |
+| **Constraint expressions (18.5)** | On values wider than 64 bits, multiplication, division, remainder and variable shifts. Constrained values over 65,536 bits |
+| **Array constraints (18.5.4, 18.5.7)** | `unique` on associative arrays or an array member of another object reached through a handle. A solver-chosen index into an array of more than 1,024 elements. Dynamic packed selects whose index expression is wider than 64 bits |
 | **Other constraint expressions (18.5)** | Four-state static properties read as state and four-state members of other objects. Static properties of an object reached through a `rand` handle. `dist` with `default :/`, solver-dependent weights or `:=` range bounds. `$countbits` with nonconstant control bits. Class function calls in loops, inline constraints or other calls. Multi-statement constraint functions on child objects. Typed parameters in constraints. Associative arrays, caller arrays and nested arrays in `inside` sets |
 | **Inline `randomize() with { .. }` (18.7)** | Aggregate caller-scope inputs; typed parameter inputs; `local::` naming a property of the caller's class; caller expressions computed from a random variable (`memory[h.addr]` with `rand addr`); unqualified receiver `static` properties (rejected rather than falling back to a caller variable of the same name) |
 | **`randsequence` (18.17)** | Recursive productions; non-`input` formals; formals or values of unpacked, dynamically sized, or `event` types |
@@ -325,7 +278,7 @@ Runtime I/O (`$fopen`, file `$display`/`$write`, `$system`, plusargs, `$sformatf
 - **Design structure:**
   - Non-ANSI port expressions such as `module m({a, b}, c[3:0], .p(d))` ([#1953](https://github.com/celox-sim/celox/issues/1953)); plain non-ANSI ports (a header of port names with body declarations) are supported.
   - Implicit nets declared by port connections of an instance inside a generate block (6.10): an input connection reading one is rejected, and one driven only by outputs becomes a net of the module rather than of the block.
-  - Module instance arrays require one dimension. Negative indices are valid in hierarchical names and DPI scope names.
+  - Module instance arrays are limited to one dimension.
   - Package nets ([#1146](https://github.com/celox-sim/celox/issues/1146)); a package variable cannot be a clock or reset.
   - Wildcard imports (26.3): a module, interface, program, or package scope, a generate block, and a procedural block each bind a name once for their whole body (`export p::x;` binds it in the package), not per reference. References covered by one binding that denote different declarations at their positions are rejected ([#4646](https://github.com/celox-sim/celox/issues/4646)); a name that an earlier reference imported through a wildcard import stays bound to that declaration after a later wildcard import that also declares it, as the standard specifies.
 - **Types and expressions:**
@@ -355,12 +308,9 @@ See [unsupported forms](#covergroups) and [reading reports](./systemverilog#cove
 
 These accepted IEEE 1800-2023 constructs deliberately behave differently from the standard. Portable code should avoid relying on them:
 
-- **Program continuous assignments do not run in the Reactive region.**
-  Continuous assignments in a program are evaluated with the design's
-  combinational logic, and design logic that a program writes settles while
-  the reactive region set runs, so a program resuming after `#0` reads the
-  new values. IEEE 1800-2023 4.5 evaluates them only once the reactive
-  region set is empty. Icarus, Verilator, and xezim behave as Celox does.
+- **Program continuous assignments (4.5).** Celox evaluates them with the
+  design's combinational logic. Design logic written by a program settles
+  during the Reactive region set, so the program sees new values after `#0`.
 - **Procedural `assign` override timing on indirect writes.** While a
   procedural `assign` is active, a write to its variable other than by a
   plain assignment statement (an output argument, a concatenation target, a
@@ -384,71 +334,36 @@ These accepted IEEE 1800-2023 constructs deliberately behave differently from th
   ranges and single-bin `with` filters over more than 1,048,576 constant
   values at sample time. Exclusions or filters can leave an empty bin in
   the coverage denominator.
-- **`$exit` outside a program warns.** A `$exit` call from anywhere other
-  than a program thread is ignored, as 24.7 specifies, and Celox also
-  reports a compilation warning (`exit_outside_program` in
-  [`[diagnostics]`](./celox-toml.md#diagnostics)), including for calls in
-  unused function declarations.
+- **`$exit` outside a program (24.7).** Celox issues the compile-time warning
+  [`exit_outside_program`](./celox-toml.md#diagnostics) even in unused functions.
 - **UVM DPI functions are built in.** Celox recognizes imports by their
   C name and UVM prototype. See [DPI-C imports](#dpi-c-imports).
-- **Opt-in compatibility modes.** Options in
-  [`[compatibility]`](./celox-toml.md#compatibility) (such as
-  `legacy_empty_reductions` and `shared_always_temporary`) preserve standard
-  IEEE 1800-2023 semantics by default and deviate only when explicitly enabled.
+- **Opt-in [compatibility modes](./celox-toml.md#compatibility).**
+  `legacy_empty_reductions` and `shared_always_temporary` are off by default.
 
 ### Permissive acceptance of non-standard code {#deviations-nonstandard-code}
 
-Celox intentionally accepts the following non-standard constructs and compatibility extensions. Portable code should avoid relying on them.
+These extensions warn by default and become errors in strict mode.
+Per-code settings in [`[diagnostics]`](./celox-toml.md#diagnostics) take precedence.
 
-**Warn by default, rejected in strict mode (`strict = true` / `--strict` / `.strict(true)`):**
-
-- **A missing `static` keyword on initialized locals (6.21).** IEEE
-  1800-2023 6.21 requires an explicit `static` when a static variable's
-  declaration specifies an initializer. Celox also accepts the declaration
-  without `static` with a constant initializer in any procedure, and with a
-  run-time initializer in a procedure that runs once (such as `initial`),
-  reporting an `implicit_static_initializer` warning (`warn` by default,
-  `error` in strict mode). In an `always` procedure, a run-time initializer
-  without `static` or `automatic` is rejected.
-- **Semicolons after an `` `include `` filename (22.4).** IEEE 1800-2023 22.4
-  allows only white space or a comment on the line of an `` `include ``
-  directive after its filename. Celox ignores semicolons there
-  (`` `include "uvm_macros.svh"; ``), as other simulators do, and reports an
-  `include_trailing_semicolon` warning (`warn` by default, `error` in strict
-  mode). Any other text after the filename is rejected.
-- **Default time scales when explicit time scales are mixed (3.14.2.3).**
-  Instead of rejecting designs where only some elements specify or inherit a
-  time scale, Celox reports a `mixed_timescale` warning (`error` in strict
-  mode) naming those elements and assigns them 1 ns / 1 ps, as other
-  simulators do.
-- **Other warn-by-default compatibility diagnostics.** Duplicate module
-  declarations (`duplicate_module`), `$size` on fixed-size interface arrays
-  (`interface_array_query`), `bus.WIDTH` parameter shorthand on interface
-  arrays (`interface_array_parameter`), constant unpacked-array `input` port
-  defaults (`unpacked_port_default`, 23.2.2.4), and memories shared between
-  `always_ff` and another edge process (`multiple_always_ff_drivers`) warn by
-  default and are rejected in strict mode; see
-  [`[diagnostics]`](./celox-toml.md#diagnostics) (alongside `inferred_latch`).
-
-- **Packed values and unbased fills assigned to fixed-size unpacked arrays
-  (7.6).** With `packed_to_unpacked_assignment` at `warn` (the default) or
-  `allow`, Celox copies an exact-width packed value bit for bit or fills every
-  element with an unbased unsized literal such as `'0`. Strict mode rejects
-  these assignments and equivalent module port connections (10.8) by
-  default. Use an explicit cast to the array type or an assignment pattern
-  such as `'{default: '0}`.
-- **Procedural `force` and `release` on variable selects and unpacked array
-  elements (10.6.2).** `nonstandard_force_target` warns by default and becomes
-  an error in strict mode for constant bit/part-selects or members of variables
-  and constant-indexed elements (or selections of those elements) of fixed-size
-  unpacked arrays of packed integrals. Forcing an array element can also emit
-  the `forced_array` diagnostic about the size of the force controls.
-- **Vendor alias `$psprintf` (21.3.3).** Celox interprets it as `$sformatf`
-  and emits `psprintf_alias` by default. Strict mode rejects the alias by
-  default.
-- **Vendor query `$get_initial_random_seed`.** Returns the seed of the
-  initialization RNG (18.14.1) without advancing the random stream.
-  `initial_random_seed_query` warns by default and becomes an error in strict mode.
+| Diagnostic | What Celox accepts or does |
+| --- | --- |
+| `const_ref_port` | Module and program `const ref` ports are read-only. Celox warns once per declaration. This diagnostic does not apply to subroutine arguments. |
+| `implicit_static_initializer` | Omitted `static` on an initialized static local (6.21). Run-time initializers require a procedure that runs once. |
+| `include_trailing_semicolon` | Ignore semicolons after the filename in `` `include `` (22.4). |
+| `mixed_timescale` | Use 1 ns / 1 ps for elements without a time scale in a design with mixed declarations (3.14.2.3). |
+| `duplicate_module` | Keep the first module declaration in source order. |
+| `interface_array_query` | `$size` on fixed-size interface arrays and their subarrays. |
+| `interface_array_parameter` | Parameter shorthand such as `bus.WIDTH` on an interface array. |
+| `unpacked_port_default` | Constant unpacked array defaults on `input` ports (23.2.2.4). |
+| `multiple_always_ff_drivers` | Memory shared between `always_ff` and another edge-triggered process. |
+| `packed_to_unpacked_assignment` | For fixed-size unpacked arrays, copy a packed value of equal width bit for bit, or fill each element with an unbased unsized literal. Also applies to port connections (7.6, 10.8). |
+| `nonstandard_force_target` | Procedural `force` and `release` on constant bit or part selects and members of variables, or constant-index elements and their selects in fixed-size unpacked arrays of packed integrals (10.6.2). Array elements may also trigger `forced_array` for control size. |
+| `psprintf_alias` | Treat `$psprintf` as `$sformatf`. |
+| `initial_random_seed_query` | `$get_initial_random_seed` returns the initialization RNG seed without advancing the stream. |
+| `isunbounded_literal` | `$isunbounded` returns 0 for integer literals. |
+| `standalone_generate_block` | Treat a standalone block in `generate` as `if (1)`, preserving its scope. |
+| `vector_strength_format` | For vector arguments to `%v` or `%V` in literal formats, print bit strengths from MSB to LSB separated by `_`. |
 
 ## Implementation-defined and unspecified behavior {#semantics-worth-knowing}
 

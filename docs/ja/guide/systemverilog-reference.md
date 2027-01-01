@@ -8,20 +8,17 @@ outline: [2, 3]
 
 ## 前提: IEEE 1800-2023 {#what-is-supported}
 
-Celox は IEEE Std 1800™-2023 が規定する SystemVerilog を実装します。
-このページは標準をなぞらず、標準との差分だけを次の 4 つに分類してまとめます。
-
-1. **部分対応の機能** — 構文、型、使用する場所によって対応範囲が変わる機能。
-2. **個別制約** — 全体としては標準に従う機能における、個別のエッジケース制約。
-3. **意図的な逸脱** — [標準準拠コードに影響する逸脱](#deviations-standard-code)と[標準外コードの許容](#deviations-nonstandard-code)に分けて記載します。
-4. **処理系定義の選択と Celox の実行モデル** — 標準が処理系に委ねる選択、および Rust の `Simulator` / `Simulation` の分離・ホストクロック・複数トップモジュール・チェックポイント・メモリファイル・言語混在・DPI-C 登録など Celox 固有の API。
+このページでは、Celox の[制限](#partial-support)、[規格からの逸脱](#intentional-deviations)、
+[処理系が選べる動作](#semantics-worth-knowing)、[実行モデル](#celox-execution-model)を扱います。
+[検証結果](/ja/verification/)も公開しています。
 
 ### 適合保証の範囲: 標準準拠コードと標準外コード
 
-- **標準準拠コード:** このページに記載のない未対応項目や制限・逸脱に該当しない限り、有効な IEEE 1800-2023 コードは標準どおりに実行されます（未実装機能は黙って誤動作させず、構文名と追跡 issue 番号 — 個別 issue が無い場合はフロントエンドのロードマップ [#88](https://github.com/celox-sim/celox/issues/88) — を含む `Unsupported` エラーを返します）。記載のない差異が見つかった場合は不具合として [issue を登録](https://github.com/celox-sim/celox/issues)してください。
-- **標準外コード（既定モードと strict モード）:** 標準外コードの受理は標準コードの誤動作とは重要度が異なるため、**既定モード**では実用上の互換性緩和を警告付きでいくつか受理します（[標準外コードの許容](#deviations-nonstandard-code)・[`[diagnostics]`](./celox-toml.md#diagnostics)参照）。**strict モード**（`strict = true` / `--strict` / `.strict(true)`）ではこれらの互換診断がエラーになり、**下記に明記した意図的な拡張を除いて strict モードで IEEE 1800-2023 外のコードを受け入れてしまう場合は不具合です**。[issue を登録](https://github.com/celox-sim/celox/issues)してください。
-
-測定した適合状況は[検証結果のページ](/ja/verification/)で公開しています。
+`Unsupported` は該当する構文と追跡先（個別の issue または [#88](https://github.com/celox-sim/celox/issues/88)）を示します。
+[互換性のための警告](#deviations-nonstandard-code)は [strict モード](./celox-toml.md#diagnostics)
+（`strict = true`、`--strict`、`.strict(true)`）では、`inferred_latch` とともに既定でエラーになります。
+規格に適合するコードで記載のない差異がある場合や、strict モードで明記した拡張以外の
+規格外コードを受理する場合は、[不具合として報告してください](https://github.com/celox-sim/celox/issues)。
 
 ## 未対応の形式を調べる {#what-is-not-supported}
 
@@ -30,32 +27,23 @@ Celox は IEEE Std 1800™-2023 が規定する SystemVerilog を実装します
 
 ## 部分対応の機能 {#partial-support}
 
-| 機能 | 対応 | 未対応 |
-| --- | --- | --- |
-| checker のインスタンス化（17.3） | コンパイル単位やモジュールで宣言した checker をモジュール内に配置 | 手続き内のインスタンス化 |
-| モジュールパスのパルス幅制限（30.7.1） | `specparam PATHPULSE$ = (2,6)` は幅が 2 未満のパルスを除去し、2 以上 6 未満のパルスを X に変え、6 以上のパルスをそのまま通します。値が 1 つなら両方のしきい値に使います。`PATHPULSE$a$y` は `a` から `y` への指定をモジュール全体の指定より優先します。複数のパスをまとめて宣言した場合、先頭の入出力の組で全体の値が決まります | パス遅延を超えるしきい値。出力ごとに遅延としきい値の組を 1 つに決められないパス、ベクタ出力、エッジ指定、SDF 注釈付きのパス |
-| パルススタイル（30.7.4.1） | 4 値シミュレーションでは、`pulsestyle_onevent y` はパルスの前縁の予定時刻に、`pulsestyle_ondetect y` はパルスの検出時に出力を X にします。既定は前者です。`y` へのパスを初めて宣言する前に指定します | エラーのしきい値がパス遅延より短いときに検出時点で X に変える指定。出力の一部を選択する指定、同じ出力への複数のスタイル宣言 |
-| 負のパルス（30.7.4.2） | `showcancelled y` を指定すると、パルスの後縁が前縁よりも早く到達する場合に、両方の到達予定時刻の間だけ `y` が X になります。`pulsestyle_ondetect y` を併用すると、到達予定時刻が同じ場合も含めて検出時から X になります。既定の `noshowcancelled y` はこの X 表示を抑えます | 出力の一部を選択する指定、同じ出力への重複指定。パルス幅制限も指定する場合は上記のパスの制約が適用されます |
-| システムタイミングチェック（31） | `specify` 内の `$setup`、`$hold`、`$recovery`、`$removal`、`$skew`、`$period`、`$width`。`$setuphold` と `$recrem` には 0 以上の制限値を 2 つ指定でき、通知用の変数も使えます。[タイミング仕様の制約](#ports-and-gates)を参照 | 負の制限値、通知用の変数の後に指定するタイムスタンプ条件やチェック条件、遅延端子、`$timeskew`、`$fullskew`、`$nochange` |
-| `disable`（9.6.2） | 同じインスタンス内の名前付きブロックやモジュールスコープのタスクを終了 | 別インスタンスの対象。[呼び出し方とスコープの制約](#timing-controls)もあります |
-| 並列ブロック（9.3.2） | `initial` や `always` での `fork` と `join`、`join_any`、`join_none` | `always_ff` 内の `fork`。初期化時と `final` の挙動は[プロセスの実行条件](#timing-controls)を参照 |
-| `inside` 式（11.4.13） | 単一値、範囲、固定長配列とその部分配列、動的配列、キュー、連想配列。整数同士は `==?`、一方が `real` または `shortreal` の場合は `==` で比較 | ハンドルの配列、副作用を伴う固定長配列式 |
-| `case … inside`（12.5.4） | 単一値、範囲、固定長配列とその部分配列、動的配列、キュー、連想配列。連想配列は格納した値を照合し、最初に一致した分岐を実行 | ハンドルの配列、入れ子の動的コンテナ |
-| アサーション制御（20.11） | モジュールの `initial` ブロックでの引数なしの `$asserton` と `$assertoff` | `$assertkill`、`$assertcontrol`、スコープやアサーションを指定する引数。[アサーション制御の制約](#sampled-values)を参照 |
-| PLA タスク（20.16） | 同期・非同期の全 16 種（`$sync$and$array`、`$async$or$plane` など） | パック次元が複数ある入出力やメモリワード、65,536 ビットを超えるメモリ。非同期タスクでは `initial` の外での呼び出し、副作用のある入力式、ローカル変数への出力も未対応 |
-| 書式付き表示（21.2.1） | `$display("%0t", $time)` | `%p` による packed union の表示。[書式の制約](#formatted-output-to-strings)を参照 |
-| 値の変化の監視（21.2.3） | `$monitor("%0d %b", v + 1, a[1])` は引数の値の変化を報告します。`a[0]` だけが変わっても出力しません。固定長配列の要素やパック配列の一部も監視できます | `$time + v` のように時刻と変数を組み合わせた引数。[監視の制約](#formatted-output-to-strings)を参照 |
-| 任意のシステムタスク・関数（附属書 D） | `$sreadmemb` と `$sreadmemh` による文字列からのメモリ読み込み（D.14） | `$countdrivers`、`$save`、`$restart` など |
+| 機能 | 制限 |
+| --- | --- |
+| **checker のインスタンス化（17.3）** | 手続き内のインスタンス化 |
+| **`PATHPULSE$`（30.7.1）** | パス遅延を超えるしきい値。出力ごとに遅延としきい値の組を 1 つに決められないパス、ベクタ出力、エッジ指定、SDF 注釈付きのパス |
+| **`pulsestyle_onevent` / `pulsestyle_ondetect`（30.7.4.1）** | エラーのしきい値がパス遅延より短いときに検出時点で X に変える指定。出力の一部を選択する指定、同じ出力への複数のスタイル宣言 |
+| **`showcancelled` / `noshowcancelled`（30.7.4.2）** | 出力の一部を選択する指定、同じ出力への重複指定。パルス幅制限も指定する場合は上記のパスの制約が適用されます |
+| **システムタイミングチェック（31）** | `$setuphold` と `$recrem` の負の制限値、タイムスタンプ条件、チェック条件、遅延端子。`$timeskew`、`$fullskew`、`$nochange`。[タイミング仕様の制約](#ports-and-gates)も参照 |
+| **`disable`（9.6.2）** | 別インスタンスの対象。[呼び出し方とスコープの制約](#timing-controls)もあります |
+| **並列ブロック（9.3.2）** | `always_ff` 内の `fork`。初期化時と `final` の挙動は[プロセスの実行条件](#timing-controls)を参照 |
+| **`inside` 式（11.4.13）** | ハンドルの配列、副作用を伴う固定長配列式 |
+| **`case … inside`（12.5.4）** | ハンドルの配列、入れ子の動的コンテナ |
+| **PLA タスク（20.16）** | パック次元が複数ある入出力やメモリワード、65,536 ビットを超えるメモリ。非同期タスクでは `initial` の外での呼び出し、副作用のある入力式、ローカル変数への出力も未対応 |
+| **任意のシステムタスク・関数（附属書 D）** | `$countdrivers`、`$save`、`$restart` など |
 
-Celox は未実装の呼び出しを未使用のコード内でも名前を示して報告します。
+Celox は未使用のコード内でも未実装の呼び出しを名前で報告します。
 
 ### ポート・ネット・`defparam`・ゲートプリミティブ {#ports-and-gates}
-
-モジュールやプログラムのポートに `const ref` を指定すると、
-Celox は読み取り専用の参照として扱い、宣言ごとに [`const_ref_port`](./celox-toml.md#diagnostics)
-の警告を出します。strict モードではエラーになります。
-IEEE 1800-2023 のポート宣言では `const` を付けずに `ref` を使います（23.2.2.1、23.2.2.2）。
-サブルーチンの仮引数の `const ref` は規格で認められており、警告は出ません（13.5.2）。
 
 | 機能 | 未対応 |
 | --- | --- |
@@ -123,7 +111,8 @@ program の region と `$exit` に関する差異は[標準準拠コードに影
 | --- | --- |
 | **bind 指令（23.11）** | ターゲットのインスタンスリスト（`bind m: u1, u2 ...`）とターゲットインスタンス（`bind top.u ...`）。generate ブロック内の bind 指令。ターゲットまたは bind 指令を書いたスコープのインターフェースポートやインターフェースインスタンスを実引数に書いたインスタンス化 |
 
-bind 指令を含むモジュールのインスタンスが設計に複数あっても bind は 1 回だけ行います。標準では同じ名前を 2 回目に bind するとエラーです。また bind のインスタンス化からは、ターゲットのスコープから見える `$unit` の宣言も見えます。標準ではこれらは見えません。
+Celox は `bind` を含むモジュールが複数回インスタンス化されても、各指令を 1 回だけ適用します。
+バインドしたインスタンスからは、ターゲットのスコープから見える `$unit` 宣言も参照できます。
 
 ### unpacked 構造体 {#unpacked-structures}
 
@@ -155,14 +144,9 @@ bind 指令を含むモジュールのインスタンスが設計に複数あっ
 
 ### イベント制御と待ち {#timing-controls}
 
-`always_comb` では規格が `fork` を禁止しています（9.2.2.2）。
 宣言初期化子から呼ばれた関数が `fork … join_none` を実行すると、その時点でエラーになります。
 その分岐を通らなければエラーは発生しません（13.4.4）。
 [`final` 手続き](./systemverilog-execution#final-procedures)の `fork … join_none` は子プロセスを初期化しますが、子プロセスの実行は始まりません。
-
-現在のプロセスのハンドルは `process::self()` で取得できます。規格は組み込みクラス
-`process` のインスタンス生成と継承を禁止しています（9.7）。
-関数は自分自身が動くプロセスを中断したり、タスク `await()` を直接呼び出したりできません（9.7、13.4）。
 
 | 構文 | 未対応 |
 | --- | --- |
@@ -174,42 +158,20 @@ bind 指令を含むモジュールのインスタンスが設計に複数あっ
 
 ### clocking ブロック {#clocking-blocks}
 
-modport で clocking ブロックを公開できます（25.5）。
-例えば `modport driver(clocking cb)` を宣言すると、`Bus.driver bus` ポートを通じて
-`@(bus.cb)` でイベントを待ち、`bus.cb.ready` でサンプルした入力を読み、
-`bus.cb.data <= value` で出力を駆動できます。入出力の方向は `cb` の宣言に従います。
-
-| 項目 | 対応 | 未対応 |
-| --- | --- | --- |
-| 宣言（14.3、14.4） | 名前付きおよびデフォルトの clocking ブロック。interface の modport を通じて公開したブロックも使用可能 | `$global_clock`（14.14）。clocking ブロック内の property、sequence、`let` 宣言。generate ブロック内のローカルな名前付き clocking ブロック |
-| clockvar（14.5） | 入力のサンプリングと出力の駆動。定数範囲の部分選択、連結への接続。非パック構造体の変数を直接 input としてサンプリングできます。clocking ブロックを公開する modport を通じて、構造体全体や各メンバを読み取れます。virtual interface 経由でも利用できます。 | それ以外の非パック構造体。コンテナ（構造体のメンバとして使う場合も含む）。構造体、実数、文字列、イベント、クラスハンドル、非パック共用体を要素とする非パック配列。 |
+| 機能 | 制限 |
+| --- | --- |
+| **宣言（14.3、14.4）** | `$global_clock`（14.14）。clocking ブロック内の property、sequence、`let` 宣言。generate ブロック内のローカルな名前付き clocking ブロック |
+| **clockvar（14.5）** | 変数を直接 input にする場合を除く非パック構造体。コンテナ（構造体のメンバとして使う場合も含む）。構造体、実数、文字列、イベント、クラスハンドル、非パック共用体を要素とする非パック配列。 |
 
 ### named event と mailbox {#named-events}
 
-名前付きイベント（15.5）の発火、イベント制御、`wait (e.triggered)` に対応しています。
-イベントの配列、イベントポート、非パック構造体の event メンバ、`event` を返す関数、
-パターンの事前評価が必要な `wait` での `triggered` には未対応です。
+名前付きイベント（15.5）では、イベントの配列、ポート、非パック構造体の `event` メンバ、
+`event` を返す関数、パターンの事前評価が必要な `wait` での `triggered` に未対応です。
 
 #### mailbox {#mailboxes}
 
-型なし・型付きのどちらも `put`、`get`、`peek`、それぞれのノンブロッキング版の
-`try_` メソッド、`num` に対応しています。メッセージの型を確認する時点が異なります（15.4）。
-
-| 宣言 | 型の確認 |
-| --- | --- |
-| `mailbox m` | メッセージごとに型を保持します。先頭メッセージと受信先の型が一致しない場合、`get` と `peek` は実行時エラーになります。`try_get` と `try_peek` は負の値を返し、メッセージを残します。空の場合、この2つのメソッドは 0 を返します。 |
-| `mailbox #(T) m` | 宣言したメッセージ型 `T` に対して、コンパイル時に各メソッドの引数を確認します。 |
-
-メッセージには整数型、`real`、`shortreal`、`chandle`、文字列、virtual interface、
-クラス、mailbox、semaphore、process、event のハンドルを使えます。
-
-IEEE 1800-2023 がメッセージに認めるのは単一の値を表す式（singular expression）です（6.4、15.4.3〜15.4.8）。
-例えば `m.get(q[i])` でキューの整数要素1個に受信できます。
-非パック配列、非パック構造体、非パック共用体は全体では集約型です。
-整数メンバに初期値があっても、`m.put(packet.id)` でその値を送れます。
-
-Celox は拡張として、一部の非パック構造体を丸ごと送受信できます。
-メンバに初期値を宣言した構造体は、この拡張の対象外です。
+Celox は拡張として、メンバに初期値の宣言がない一部の非パック構造体を
+`mailbox` のメッセージとして丸ごと送受信できます。
 
 ### クラス {#classes}
 
@@ -224,15 +186,12 @@ Celox は拡張として、一部の非パック構造体を丸ごと送受信�
 
 ### ランダム化・制約・`randsequence` {#randomization}
 
-| 操作 | 対応 | 未対応 |
-| --- | --- | --- |
-| スコープ `randomize()` / `std::randomize()`（18.12） | `std::randomize(op) with { op != IDLE; }` は enum の列挙子の値から選択。`std::` を省略した呼び出しも同様 | 実数型や 64 ビットを超える変数に対する `with` 制約。Celox がすべての列挙子の値を 0 と 1 に確定できない enum。非パック配列の引数 |
-| クラスプロパティ（18.3–18.4） | 整数型のプロパティと配列。64 ビットを超えるフィールドにも制約を指定可能。クラスハンドルの固定長配列 | 非パック構造体のプロパティ、static な `randc` プロパティ、`randc` 配列、実数型の配列。Celox がすべての列挙子の値を 0 と 1 に確定できない enum。16 ビットまたは列挙子 65,536 個を超える `randc` の値域 |
-| 制約式（18.5） | 除算と剰余、リダクション、XNOR、連結、繰り返し連結、全ビットを埋めるリテラル、`?:`、`->`、`<->`、`[4:$]` のような片側の境界を省いた `inside` 範囲 | 64 ビットを超える値の乗算、除算、剰余、可変シフト。65,536 ビットを超える値への制約 |
-| 配列の制約（18.5.4、18.5.7） | 配列やスライスの `unique`、パック配列の `foreach`、ビット選択と `word[i +: 4]` などの部分選択（64 ビットを超えるベクトルにも対応）、`with` 節付きの配列リダクション | 連想配列や別のオブジェクトの配列メンバに対するハンドル経由の `unique`。ソルバーが添字を決める配列で要素数が 1,024 を超える場合。添字の式が 64 ビットを超えるパック配列の可変位置の選択 |
-
-| 機能 | 未対応 |
+| 機能 | 制限 |
 | --- | --- |
+| **スコープ `randomize()` / `std::randomize()`（18.12）** | 実数型や 64 ビットを超える変数に対する `with` 制約。Celox がすべての列挙子の値を 0 と 1 に確定できない enum。非パック配列の引数 |
+| **クラスプロパティ（18.3–18.4）** | 非パック構造体のプロパティ、static な `randc` プロパティ、`randc` 配列、実数型の配列。Celox がすべての列挙子の値を 0 と 1 に確定できない enum。16 ビットまたは列挙子 65,536 個を超える `randc` の値域 |
+| **制約式（18.5）** | 64 ビットを超える値の乗算、除算、剰余、可変シフト。65,536 ビットを超える値への制約 |
+| **配列の制約（18.5.4、18.5.7）** | 連想配列や別のオブジェクトの配列メンバに対するハンドル経由の `unique`。ソルバーが添字を決める配列で要素数が 1,024 を超える場合。添字の式が 64 ビットを超えるパック配列の可変位置の選択 |
 | **その他の制約式（18.5）** | 状態として読む 4 値の static プロパティと他オブジェクトの 4 値メンバ。`rand` ハンドルで参照するオブジェクトの static プロパティ。`default :/`、ソルバーが決める重みや `:=` の範囲境界を持つ `dist`。制御ビットが定数でない `$countbits`。ループ、インライン制約、他の関数呼び出し内のクラス関数呼び出し。子オブジェクトの複数文からなる制約関数。制約中の型パラメータ。`inside` 集合内の連想配列、呼び出し元の配列、入れ子の配列 |
 | **インライン `randomize() with { .. }`（18.7）** | 集約型の呼び出し側入力。型パラメータ入力。呼び出し側クラスのプロパティを指す `local::`。ランダム変数から計算される呼び出し側式（`rand addr` での `memory[h.addr]`）。無修飾の受け手 `static` プロパティ（同名の呼び出し側変数へフォールバックせず拒否） |
 | **`randsequence`（18.17）** | 再帰的生成規則。`input` 以外の仮引数。unpacked・動的サイズ・`event` 型の仮引数や値 |
@@ -319,7 +278,7 @@ Celox は拡張として、一部の非パック構造体を丸ごと送受信�
 - **デザイン構造:**
   - `module m({a, b}, c[3:0], .p(d))` のような non-ANSI ポート式（[#1953](https://github.com/celox-sim/celox/issues/1953)）。ポート名のヘッダと本体宣言による素の non-ANSI ポートは対応します。
   - generate ブロック内インスタンスのポート接続が宣言する暗黙ネット（6.10）: これを読む入力接続は拒否し、出力だけが駆動するものはブロックではなくモジュールのネットになります。
-  - モジュールのインスタンス配列は 1 次元に対応。階層名と DPI のスコープ名には負の添字も指定できます。
+  - モジュールのインスタンス配列は 1 次元に限ります。
   - package ネット（[#1146](https://github.com/celox-sim/celox/issues/1146)）。package 変数はクロックやリセットにできません。
   - ワイルドカード import（26.3）: モジュール・interface・program・package スコープ、generate ブロック、手続きブロックは、参照位置ごとではなく本体全体で名前を1度だけ束縛します（`export p::x;` は package 内で束縛）。1つの束縛対象内で参照位置により異なる宣言を指す場合は拒否します（[#4646](https://github.com/celox-sim/celox/issues/4646)）。先行する参照がワイルドカード import で取り込んだ名前は、同名を宣言する別パッケージの後続ワイルドカード import の後でも、規格どおりその宣言に束縛されたままです。
 - **型と式:**
@@ -349,11 +308,9 @@ Celox は拡張として、一部の非パック構造体を丸ごと送受信�
 
 有効な IEEE 1800-2023 コードを受理しつつ、標準と意図的に異なる挙動をとる項目です。移植性が必要なコードはこれらに依存しないでください。
 
-- **program の継続代入は Reactive region で実行しません。** program 内の
-  継続代入はデザインの組み合わせ論理と評価し、program が書くデザイン論理は
-  reactive region セットの実行中に安定します。そのため `#0` の後に再開した
-  program は新しい値を読みます。IEEE 1800-2023 4.5 では reactive region セットが
-  空になるまで評価しません。Icarus、Verilator、xezim も Celox と同じです。
+- **program 内の継続代入（4.5）。** Celox はデザインの組み合わせ論理と一緒に評価します。
+  program が書き込んだデザイン論理は Reactive region セットの実行中に安定し、
+  program は `#0` の後に新しい値を読みます。
 - **手続き的 `assign` における間接書き込みの上書きタイミング。** 手続き的 `assign` が
   有効な間、通常の代入文以外による変数への書き込み（`output` 引数、連結先、遅延 NBA、
   他モジュールの階層名）は抑止ではなくそのタイムステップ内で上書きされるため、
@@ -373,59 +330,36 @@ Celox は拡張として、一部の非パック構造体を丸ごと送受信�
   単一ビンの `with` が 1,048,576 個を超える定数値を調べる場合は、
   サンプル時に判定します。除外やフィルターで空になるビンが残り、
   カバレッジの分母が変わることがあります。
-- **program 外の `$exit` は警告します。** program スレッド以外からの `$exit` は
-  24.7 どおり無視しますが、Celox はコンパイル警告（[`[diagnostics]`](./celox-toml.md#diagnostics) の
-  `exit_outside_program`）も出します（未使用関数の宣言内呼び出しも含みます）。
+- **program 外の `$exit`（24.7）。** 未使用関数内の呼び出しも含め、
+  コンパイル時に [`exit_outside_program`](./celox-toml.md#diagnostics) の警告を出します。
 - **UVM の DPI 関数は組み込みです。** Celox はインポートの C 名と UVM の
   プロトタイプで判定します。[DPI-C インポート](#dpi-c-imports)を参照してください。
-- **オプトインの互換モード。** [`[compatibility]`](./celox-toml.md#compatibility) の
-  `legacy_empty_reductions` や `shared_always_temporary` などのオプションは、
-  既定では IEEE 1800-2023 準拠の挙動を保ち、明示的に有効化したときだけ逸脱します。
+- **[互換モード](./celox-toml.md#compatibility)。**
+  `legacy_empty_reductions` と `shared_always_temporary` は既定で無効です。
 
 ### 標準外コードの許容 {#deviations-nonstandard-code}
 
-Celox が意図的に受理している標準外構文および互換拡張です。移植性が必要なコードはこれらに依存しないでください。
+各拡張の診断は既定で警告、strict モードでエラーになります。
+[`[diagnostics]`](./celox-toml.md#diagnostics) での個別指定が優先されます。
 
-**既定で警告、strict モード（`strict = true` / `--strict` / `.strict(true)`）で拒否:**
-
-- **初期化付きローカル変数での `static` キーワード欠落を許容（6.21）。**
-  IEEE 1800-2023 6.21 は初期化値を持つ static 変数の宣言に明示的な `static` を要求します。
-  Celox は定数初期化子ではどの手続きでも、実行時初期化子では `initial` のような
-  1度だけ実行する手続きでキーワード無しの宣言も受け付け、`implicit_static_initializer` 警告
-  （既定 `warn`、strict mode で `error`）を出します。`always` 内の実行時初期化子に
-  `static` も `automatic` も無い場合は拒否します。
-- **`` `include `` のファイル名の後のセミコロン（22.4）。**
-  IEEE 1800-2023 22.4 は `` `include `` 指令の行のファイル名の後に空白とコメントしか許しません。
-  Celox は他のシミュレータと同様にそこのセミコロン（`` `include "uvm_macros.svh"; ``）を無視し、
-  `include_trailing_semicolon` 警告（既定 `warn`、strict mode で `error`）を出します。
-  ファイル名の後のそれ以外の字句は拒否します。
-- **時間尺度の有無が混在する場合の既定値フォールバック（3.14.2.3）。**
-  一部の設計要素だけ時間単位・精度（宣言・継承・`` `timescale ``）を持ち他が持たない場合に
-  エラーとせず、`mixed_timescale` 警告（strict mode で `error`）を出して該当要素に
-  1 ns / 1 ps を割り当てます。
-- **その他の既定警告な互換診断。** 重複モジュール宣言（`duplicate_module`）、
-  固定長 interface 配列への `$size`（`interface_array_query`）、interface 配列への
-  `bus.WIDTH` 省略記法（`interface_array_parameter`）、定数 unpacked 配列の `input` ポート既定値
-  （`unpacked_port_default`、23.2.2.4）、`always_ff` と他エッジプロセスによる
-  メモリ共有（`multiple_always_ff_drivers`）は、既定で警告を出し strict mode で拒否します。
-  詳細は [`[diagnostics]`](./celox-toml.md#diagnostics)（および `inferred_latch`）を参照してください。
-
-- **固定長 unpacked 配列への packed 値と一括充填の代入（7.6）。**
-  `packed_to_unpacked_assignment` が既定の `warn` または `allow` の場合は、
-  配列全体と同じ幅の packed 値をビットごとに代入したり、`'0` のような
-  unbased unsized リテラルで全要素を埋めたりできます。strict モードでは、これらの代入と
-  同等のモジュールポート接続（10.8）を既定で拒否します。配列型への明示的なキャストや
-  `'{default: '0}` のような代入パターンを使ってください。
-- **変数の選択や unpacked 配列要素への手続き的 `force` と `release`（10.6.2）。**
-  変数の定数ビット選択・部分選択・メンバ、および packed 整数型の固定長 unpacked 配列の
-  定数添字要素（またはその要素の選択）に対して、`nonstandard_force_target` を既定で警告し、
-  strict モードではエラーにします。配列要素への `force` では、制御信号のサイズを示す
-  `forced_array` 診断も出ることがあります。
-- **ベンダー拡張の別名 `$psprintf`（21.3.3）。** Celox は `$sformatf` として扱い、既定で
-  `psprintf_alias` を警告します。strict モードでは既定で拒否します。
-- **ベンダー拡張の `$get_initial_random_seed`。** 乱数列を進めずに初期化用乱数生成器の
-  シード（18.14.1）を返します。`initial_random_seed_query` は既定で警告、
-  strict モードではエラーになります。
+| 診断コード | Celox が許容する形式・動作 |
+| --- | --- |
+| `const_ref_port` | module と program の `const ref` ポートを読み取り専用とし、宣言ごとに 1 回警告。サブルーチンの引数は対象外。 |
+| `implicit_static_initializer` | 初期値付き静的ローカル変数の `static` 省略（6.21）。実行時初期化は 1 回だけ実行する手続きに限る。 |
+| `include_trailing_semicolon` | `` `include `` のファイル名の後のセミコロンを無視（22.4）。 |
+| `mixed_timescale` | 時間尺度の指定の有無が混在する場合、未指定の要素に 1 ns / 1 ps を適用（3.14.2.3）。 |
+| `duplicate_module` | 同名モジュールはソース順で最初の宣言を採用。 |
+| `interface_array_query` | 固定長の interface 配列とその部分配列への `$size`。 |
+| `interface_array_parameter` | interface 配列のパラメータ参照の省略形（`bus.WIDTH` など）。 |
+| `unpacked_port_default` | `input` ポートの既定値に非パック配列の定数を指定（23.2.2.4）。 |
+| `multiple_always_ff_drivers` | `always_ff` と別のエッジ駆動プロセスによるメモリの共有。 |
+| `packed_to_unpacked_assignment` | 固定長非パック配列に、同じ幅のパック値をビット単位でコピー、または基数・サイズなしリテラルで全要素を充填。ポート接続も対象（7.6、10.8）。 |
+| `nonstandard_force_target` | 変数の定数ビット選択・部分選択・メンバ、パック整数型の固定長非パック配列の定数添字要素とその選択に対する手続き的な `force` と `release`（10.6.2）。配列要素では制御信号のサイズについて `forced_array` も出る場合がある。 |
+| `psprintf_alias` | `$psprintf` を `$sformatf` として処理。 |
+| `initial_random_seed_query` | `$get_initial_random_seed` で乱数列を進めずに初期化用乱数生成器のシードを取得。 |
+| `isunbounded_literal` | 整数リテラルに対する `$isunbounded` は 0 を返す。 |
+| `standalone_generate_block` | `generate` 内の単独ブロックをスコープを保ったまま `if (1)` として展開。 |
+| `vector_strength_format` | 書式リテラルの `%v`、`%V` にベクタを渡すと、上位から順に各ビットの強度を `_` 区切りで表示。 |
 
 ## 処理系定義・順序未規定の挙動 {#semantics-worth-knowing}
 
