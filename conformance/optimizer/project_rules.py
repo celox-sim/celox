@@ -27,6 +27,7 @@ import concat_rules
 import constant_rules
 import copy_rules
 import count_rules
+import cse_rules
 import dce_rules
 import fan_rules
 import fold_rules
@@ -54,6 +55,7 @@ import split_rules
 import store_rules
 import typed_rules
 import working_rules
+import x86_bound_rules
 import x86_constant_rules
 import x86_frame_rules
 import x86_immediate_rules
@@ -359,6 +361,9 @@ def _parts(root, mir=None):
     yield read(x86_constant_rules, X86, x86.with_suffix("") / "constants.rs")
 
 
+    yield read(cse_rules, ARM, arm)
+
+
     yield read(sccp_rules, SIR, sir)
     yield read(predicate_rules, SIR, sir, passes / "analysis/shared.rs")
     yield read(algebraic_rules, SIR, sir)
@@ -415,6 +420,7 @@ def _parts(root, mir=None):
                passes / "dataflow/pass_circular_priority/apply.rs")
 
 
+    yield read(x86_bound_rules, X86, x86)
     yield read(cofactor_rules, SIR, passes / "control_flow/pass_guarded_region_sinking.rs", passes / "control_flow/pass_guarded_region_sinking/same_predicate.rs")
 
 
