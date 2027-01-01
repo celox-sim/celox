@@ -513,16 +513,33 @@ impl ModuleTables {
     ) -> HashSet<String> {
         let mut armed_inputs = HashSet::default();
         let mut callees = None;
-        let mut observe = |items: &[sv::ir::EventItem]| {
+        let mut observe = |items: &[sv::ir::EventItem], independent: bool| {
+            if !independent && items.iter().all(|item| item.iff.is_none()) {
+                return;
+            }
             let callees = callees.get_or_insert_with(|| Subroutines::of(module));
             let subroutine = |name: &str| callees.get(name).map(Arc::as_ref);
+            // For an event or gate that reads a property, the waiter
+            // samples its own receiver and condition. Publish changes to
+            // all their operands before the next blocking assignment.
+            let mut property = false;
             for item in items {
-                super::ff::collect_level_reads(&item.expr, &mut armed_inputs, subroutine);
-                for op in super::ff::heap_reads(subroutine, &item.expr) {
-                    if let sv::ir::ObjectOp::Load(field) = op
-                        && let sv::ir::ChangeKey::Property(key) = field.key
-                    {
-                        properties.insert(super::ff::property_changes(key));
+                for expr in std::iter::once(&item.expr).chain(&item.iff) {
+                    for op in super::ff::heap_reads(subroutine, expr) {
+                        if let sv::ir::ObjectOp::Load(field) = op
+                            && let sv::ir::ChangeKey::Property(key) = field.key
+                        {
+                            properties.insert(super::ff::property_changes(key));
+                            property = true;
+                        }
+                    }
+                }
+            }
+            if independent || property {
+                for item in items {
+                    super::ff::collect_level_reads(&item.expr, &mut armed_inputs, subroutine);
+                    if property && let Some(iff) = &item.iff {
+                        super::ff::collect_level_reads(iff, &mut armed_inputs, subroutine);
                     }
                 }
             }
@@ -543,7 +560,7 @@ impl ModuleTables {
                     // Publish blocking writes to the members and the selector
                     // before the next statement can retarget the wait (9.4.2).
                     if items.iter().any(super::virtual_interfaces::member_gate) {
-                        observe(items);
+                        observe(items, true);
                         return;
                     }
                     // An event list can combine module signals with operands
@@ -558,7 +575,7 @@ impl ModuleTables {
                             }
                         }
                     }
-                    if !reads.is_empty() {
+                    let independent = !reads.is_empty() && {
                         let locals = locals.get_or_insert_with(|| {
                             module
                                 .locals()
@@ -572,10 +589,9 @@ impl ModuleTables {
                                 )
                                 .collect::<HashSet<_>>()
                         });
-                        if reads.iter().any(|name| locals.contains(name)) {
-                            observe(items);
-                        }
-                    }
+                        reads.iter().any(|name| locals.contains(name))
+                    };
+                    observe(items, independent);
                 }
                 if let sv::ir::Stmt::Fork {
                     join: celox_design::ForkJoin::Arm,
@@ -586,7 +602,7 @@ impl ModuleTables {
                     for child in branches.iter().flatten() {
                         child.walk(&mut |stmt| {
                             if let sv::ir::Stmt::WaitEvent(items) = stmt {
-                                observe(items);
+                                observe(items, true);
                             }
                         });
                     }

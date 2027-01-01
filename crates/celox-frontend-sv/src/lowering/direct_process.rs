@@ -658,7 +658,14 @@ fn block(
                             || context.observes_write(statement)
                             || process.frame.as_ref().is_some_and(|f| f.observe_writes))
                     {
-                        process.actions.push(Action::Yield);
+                        // A subsequent assignment can change the gate before
+                        // a probe reads it. Publish each observed property
+                        // store at the same boundary as a signal assignment.
+                        process.actions.push(if context.observes_store(op) {
+                            Action::PublishOutput
+                        } else {
+                            Action::Yield
+                        });
                     }
                 } else {
                     process
