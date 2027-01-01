@@ -342,7 +342,33 @@ impl Ff<'_, '_> {
             break_block: exit,
             continue_block: latch,
         });
-        let falls = self.exec_block(body);
+        // A periodic driver such as "always #1 clk = ~clk" returns
+        // to the scheduler after every store. That delay already exposes
+        // each edge to armed observers. A separate PublishOutput here
+        // would force an otherwise compiled timer into the runtime.
+        let falls = if matches!(kind, sv::ir::LoopKind::Forever)
+            && step.is_empty()
+            && self.kernel.is_some()
+            && !self.activation.forked
+            && self.scope.blocks.is_empty()
+            && let [
+                delay @ sv::ir::Stmt::Delay {
+                    amount: sv::ir::Expr::Literal(_),
+                    ..
+                },
+                sv::ir::Stmt::Assign {
+                    lhs: lhs @ sv::ir::LValue::Ident(name),
+                    rhs,
+                    nonblocking: false,
+                },
+            ] = body
+            && self.m.armed_inputs.contains(name)
+        {
+            self.exec(delay)?;
+            self.assign(lhs, rhs).map(|()| true)
+        } else {
+            self.exec_block(body)
+        };
         self.scope.loops.pop();
         if falls? {
             self.jump(latch);

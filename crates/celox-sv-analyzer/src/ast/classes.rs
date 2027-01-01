@@ -2691,7 +2691,7 @@ fn undeclared_package_type_ident(
 
 /// The [`ObjectField::key`] of property `property` that class `owner`
 /// declares: an FNV-1a hash, never 0.
-fn property_key(owner: &str, property: &str) -> u32 {
+pub(super) fn property_key(owner: &str, property: &str) -> u32 {
     let hash = owner
         .bytes()
         .chain(std::iter::once(b'.'))

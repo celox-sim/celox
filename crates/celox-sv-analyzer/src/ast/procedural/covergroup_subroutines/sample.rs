@@ -162,7 +162,7 @@ fn stored_formals(
                     &local,
                     classes::object_call(ObjectOp::Load(field), vec![cg.clone()]),
                 ));
-                Stored::Handle(field)
+                Stored::Field(field)
             }
             TypeKind::Bit
             | TypeKind::Logic
@@ -743,6 +743,18 @@ pub(super) fn body(
         offset: if site.class.is_some() { 8 } else { 0 },
         ..Kept::default()
     };
+    // Event inputs live at fixed offsets so a sampler can take its
+    // snapshot without binding the coverpoint expressions again.
+    for &(index, field) in &model.event_inputs {
+        kept.offset = field.offset + field.storage().next_multiple_of(8);
+        kept.stored.push((index, Stored::Field(field)));
+        let formal = &model.new_formals[index];
+        let local = builder.declare(&formal.name, formal.r#type.clone());
+        loads.push(assign(
+            &local,
+            classes::object_call(ObjectOp::Load(field), vec![cg.clone()]),
+        ));
+    }
     let bound = covergroups::Bound::of(native, site.declaration());
     let read = names_read(site, &bound, &model.new_formals);
     stored_formals(site, builder, &cg, &read, &mut kept, &mut loads)?;

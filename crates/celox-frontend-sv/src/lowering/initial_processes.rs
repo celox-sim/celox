@@ -447,23 +447,23 @@ pub(super) fn lower_initial_processes(
             }
         })
         .collect();
-    // Every `initial` kernel of a program instance names the status slot of
-    // the first, the instance's identity for `$exit` and its end (IEEE
+    // A declaration initializer runs before time zero, but a sampler
+    // created by it must inherit its program's Reactive region (24.3.1).
+    // Each program kernel shares an instance identity for $exit (IEEE
     // 1800-2023 24.3, 24.7). A program declares no `always` procedure: a
     // process that repeats is one Celox generates, such as that of a
     // clocking block (14.13), which never ends and is no part of the
     // program's end.
     if module.is_program() {
-        let initial = |process: &sv::ir::InitialProcess| {
-            !process.is_initializer() && !process.is_final() && !process.repeats()
-        };
+        let belongs_to_program =
+            |process: &sv::ir::InitialProcess| !process.is_final() && !process.repeats();
         let program = slots
             .iter()
             .zip(&runtime)
-            .find(|(_, (process, ..))| initial(process))
+            .find(|(_, (process, ..))| belongs_to_program(process))
             .map(|(slots, _)| slots.status);
         for (slots, (process, ..)) in slots.iter_mut().zip(&runtime) {
-            if initial(process) {
+            if belongs_to_program(process) {
                 slots.program = program;
             }
         }
