@@ -1047,6 +1047,17 @@
     },
     {
       "category": "Types",
+      "detail": "class::managed_record_array_result at 9976:3: assert_eq direct: expected 0x10, got 0x0",
+      "expectation": "Simulation",
+      "name": "class::managed_record_array_result",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "",
       "expectation": "Simulation",
       "name": "class::members_hide_module_names",
@@ -1776,6 +1787,17 @@
       "detail": "class::scoped_typedef_handles at 4838:46: assert_eq names: expected 0xf, got 0x9",
       "expectation": "Simulation",
       "name": "class::scoped_typedef_handles",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "class::select_inherited_array_result at 9939:3: assert_eq first: expected 0x9, got 0x0",
+      "expectation": "Simulation",
+      "name": "class::select_inherited_array_result",
       "phase": "execute",
       "status": "mismatch",
       "stronger_than_sv": false,

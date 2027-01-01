@@ -940,6 +940,24 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("icarus", "class::package_referenced_only_by_a_class_member_type") => {
                             ("compile_error", "compile", "source_0.sv:8: syntax error")
                         }
+                        ("icarus", "class::managed_record_array_result") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:3: sorry: Unpacked structs not supported.",
+                        ),
+                        ("xezim", "class::managed_record_array_result") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq direct: expected 0x10, got 0x0",
+                        ),
+                        ("icarus", "class::select_inherited_array_result") => {
+                            ("compile_error", "compile", "source_0.sv:21: syntax error")
+                        }
+                        ("xezim", "class::select_inherited_array_result") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq first: expected 0x9, got 0x0",
+                        ),
                         ("icarus", "class::type_alias_members") => {
                             ("compile_error", "compile", "source_0.sv:3: syntax error")
                         }
@@ -1568,8 +1586,10 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             | "unpacked_structs::constant_structure_results"
                             | "unpacked_structs::fixed_array_function_results"
                             | "unpacked_structs::fixed_record_array_ports"
+                            | "unpacked_structs::fixed_record_array_results"
                             | "unpacked_structs::fixed_record_rows_across_instance_arrays"
                             | "unpacked_structs::function_result_members"
+                            | "unpacked_structs::indexed_record_array_result"
                             | "unpacked_structs::array_element_members_in_generate_blocks"
                             | "unpacked_structs::arrays_of_records_as_members"
                             | "unpacked_structs::member_initial_values_in_container_elements"
@@ -1670,6 +1690,16 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "mismatch",
                             "execute",
                             "assert_eq first: expected 0x7, got 0x0",
+                        ),
+                        ("xezim", "unpacked_structs::fixed_record_array_results") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq first: expected 0x3, got 0x0",
+                        ),
+                        ("xezim", "unpacked_structs::indexed_record_array_result") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq first: expected 0x11, got 0x0",
                         ),
                         ("xezim", "unpacked_structs::fixed_record_rows_across_instance_arrays") => {
                             (

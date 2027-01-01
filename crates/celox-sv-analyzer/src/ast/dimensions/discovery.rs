@@ -633,6 +633,12 @@ fn return_type(
     {
         ty.kind = TypeKind::Logic;
     }
+    // A call can bind against this signature before the body is bound.
+    // Publish the same storage as the definition so indexing a managed
+    // array of records reads its elements through the container handle.
+    let ty = ty
+        .map(|ty| unpacked_structs::record_array_storage(ty, tree, &session.types, context))
+        .transpose()?;
     Ok(Some(ty))
 }
 /// The methods of `class` as subroutines `class::method`: a method that is

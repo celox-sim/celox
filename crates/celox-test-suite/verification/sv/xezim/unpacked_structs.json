@@ -432,6 +432,17 @@
     },
     {
       "category": "Types",
+      "detail": "unpacked_structs::fixed_record_array_results at 3702:3: assert_eq first: expected 0x3, got 0x0",
+      "expectation": "Simulation",
+      "name": "unpacked_structs::fixed_record_array_results",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "unpacked_structs::fixed_record_rows_across_instance_arrays at 3367:3: assert_eq first: expected 0xb, got 0x7",
       "expectation": "Simulation",
       "name": "unpacked_structs::fixed_record_rows_across_instance_arrays",
@@ -501,6 +512,17 @@
       "detail": "unpacked_structs::handle_members_survive_heap_collections at 766:3: expect_output: expected [91, 107, 101, 112, 116, 93, 32, 91, 110, 97, 109, 101, 93, 32, 91, 50, 57, 57, 57, 93, 32, 91, 50, 57, 57, 57, 33, 93, 32, 49, 32, 51, 48, 48, 48, 10], got [91, 32, 93, 32, 91, 110, 97, 109, 101, 93, 32, 91, 32, 93, 32, 91, 50, 57, 57, 57, 33, 93, 32, 49, 32, 51, 48, 48, 48, 10]",
       "expectation": "Simulation",
       "name": "unpacked_structs::handle_members_survive_heap_collections",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "unpacked_structs::indexed_record_array_result at 3730:3: assert_eq first: expected 0x11, got 0x0",
+      "expectation": "Simulation",
+      "name": "unpacked_structs::indexed_record_array_result",
       "phase": "execute",
       "status": "mismatch",
       "stronger_than_sv": false,
