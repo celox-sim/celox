@@ -308,8 +308,15 @@ impl GenerateScopes {
         self.floating.get(path).copied()
     }
 
+    /// A hierarchical call can be the only use of a bound interface
+    /// subroutine. Keep such targets during import pruning (23.8).
+    pub(crate) fn subroutine_targets(&self) -> impl Iterator<Item = &String> {
+        self.subroutines.values().map(|(name, _)| name)
+    }
+
     /// The elaborated name of a task, function or DPI import declared
-    /// in named generate blocks visible to another instance (23.6, 27.6).
+    /// in a generate block or interface instance visible to another
+    /// instance (23.6, 25.3, 27.6).
     pub fn subroutine(&self, path: &[String]) -> Option<&str> {
         self.subroutines
             .get(path)

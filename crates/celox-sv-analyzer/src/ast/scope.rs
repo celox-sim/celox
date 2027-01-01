@@ -162,16 +162,6 @@ impl EnclosingScope {
         owner.interface = Some(members);
     }
 
-    /// Retain the interface subroutines called from its program even
-    /// when the host module has no calls of its own (23.8).
-    pub(super) fn program_calls(&self) -> impl Iterator<Item = &str> {
-        self.interface
-            .iter()
-            .flatten()
-            .filter(|m| m.callable)
-            .map(|m| m.target.as_str())
-    }
-
     fn interface_member(&self, name: &str) -> Option<&ProgramMember> {
         let members = self.interface.as_ref()?;
         let i = members
@@ -456,6 +446,9 @@ pub(super) struct ScopeSymbols {
     pub instance_items: HashSet<String>,
     /// Programs of bound interface instances remain distinct children (24.3).
     pub interface_programs: Vec<Instance>,
+    /// Callable names reached through an instance, including nested and
+    /// generated interfaces (see [`crate::ir::GenerateScopes`]).
+    pub interface_calls: HashMap<Vec<String>, (String, usize)>,
     pub interface_instances:
         HashMap<interface_binding::InstanceKey, interface_binding::InstanceBinding>,
     /// The names the imports of a generate block bind there to another
@@ -1061,6 +1054,7 @@ impl ScopeSymbols {
             interface_scopes: self.interface_scopes.clone(),
             interface_declarations: self.interface_declarations.clone(),
             interface_programs: Vec::new(),
+            interface_calls: HashMap::default(),
             instance_items: self
                 .instance_items
                 .iter()

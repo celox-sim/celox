@@ -193,10 +193,12 @@ impl ScopeElaboration<'_> {
         {
             subroutine_calls(subroutine, &mut calls);
         }
+        calls.extend(
+            self.generated_parameters
+                .subroutine_targets()
+                .map(String::as_str),
+        );
         for instance in &self.instances {
-            if let Some(scope) = &instance.enclosing {
-                calls.extend(scope.program_calls());
-            }
             instance
                 .condition()
                 .iter()

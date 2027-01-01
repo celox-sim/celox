@@ -143,6 +143,41 @@ fn unnamed_generated_tasks_are_only_visible_within_their_scope() {
 }
 
 #[test]
+fn interface_calls_respect_unnamed_generate_scopes() {
+    let source = r#"
+        interface Bus;
+            function automatic int read();
+                return 37;
+            endfunction
+        endinterface
+        module Holder;
+            Bus nested();
+        endmodule
+        module Driver;
+            initial $display("%0d", CALL);
+        endmodule
+        module Top;
+            if (1) begin
+                Bus bus();
+                Holder h();
+                Driver d();
+            end
+        endmodule
+    "#;
+    for path in ["bus", "h.nested"] {
+        let call = format!("{path}.read()");
+        assert_eq!(displayed(&source.replace("CALL", &call)), ["37"]);
+        let error = build_error(&source.replace("CALL", &format!("Top.genblk1.{call}")));
+        assert!(
+            error.contains(&format!(
+                "unresolved hierarchical reference `Top.genblk1.{path}.read`"
+            )),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn generated_tasks_do_not_leak_names_or_expose_automatic_locals() {
     let source = r#"
         module Top;

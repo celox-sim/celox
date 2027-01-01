@@ -593,6 +593,11 @@ impl ScopeElaboration<'_> {
         )?;
         self.instances
             .extend_from_slice(&self.imported.interface_programs);
+        if !self.imported.interface_calls.is_empty() {
+            Arc::make_mut(&mut self.generated_parameters)
+                .subroutines
+                .extend(self.imported.interface_calls.clone());
+        }
         let mut instance_names = HashSet::default();
         if let Some(instance) = self
             .instances
