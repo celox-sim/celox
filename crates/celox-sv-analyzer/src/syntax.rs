@@ -628,7 +628,7 @@ mod tests {
         for timing in [
             "$setuphold(posedge clk, a, D, D,,a);",
             "$recrem(posedge clk, a, D, D,,,,clk);",
-            "$skew(posedge clk, a, D);",
+            "$timeskew(posedge clk, a, D);",
         ] {
             let code = format!(
                 "module M(input a, clk, output y); assign y=a; specify specparam D=1; {timing} endspecify endmodule"
@@ -652,12 +652,24 @@ mod tests {
             "a, clk, 1, net",
             "a, clk, 0, missing",
         ] {
-            for name in ["$setup", "$hold", "$recovery", "$removal"] {
+            for name in ["$setup", "$hold", "$recovery", "$removal", "$skew"] {
                 let code = format!(
                     "module M(input a, clk); wire net; specify {name}({args}); endspecify endmodule"
                 );
                 crate::analyze_source(&code, path).unwrap_err();
             }
+        }
+        for args in ["-1", "a", "1, net", "0, missing"] {
+            let code = format!(
+                "module M(input a, clk); wire net; specify $period(posedge clk, {args}); endspecify endmodule"
+            );
+            crate::analyze_source(&code, path).unwrap_err();
+        }
+        for args in ["-1", "2, -1", "2, a", "0, 0, missing", "1, 0, net"] {
+            let code = format!(
+                "module M(input a, clk); wire net; specify $width(posedge clk, {args}); endspecify endmodule"
+            );
+            crate::analyze_source(&code, path).unwrap_err();
         }
     }
 
