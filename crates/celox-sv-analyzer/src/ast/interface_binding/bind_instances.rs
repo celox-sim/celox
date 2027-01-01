@@ -692,7 +692,10 @@ impl ModuleBinding<'_> {
                     self.port_assignments.push(assignment);
                 }
                 let symbols = module.symbols.as_ref().unwrap();
-                if !symbols.enum_constants.exprs.is_empty() {
+                // Only an enum declared here depends on this instance (6.22).
+                // The symbol table also includes package imports, which keep
+                // their declaring type across every port view (26.3).
+                if !module.enum_literals().is_empty() {
                     self.enum_instances.insert(handle.clone(), instance);
                 }
                 let mut names = binding_names(
