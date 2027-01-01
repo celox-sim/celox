@@ -226,6 +226,8 @@ Some modules also contain executable examples checked by the kernel.
 | [Dead stores and round trips](SirSegments.lean) | Check visible objects and intervening reads. Packed segment checks certify pending writes, undefined reads, joins, and exits on every path before private storage is redirected. |
 | [Program phases](SirOptimization.lean) | Compose unit passes with elimination of working stores, dead stores, round trips and publication forwarding. The observation function reads only the exposed objects. |
 | [Sparse conditional constant propagation](SirSccp.lean) | Propagate masks and constants only through active edges, including backedges. Entry values come from the caller. A finite progress argument bounds the queue and the rewrite preserves SSA. |
+| [Global value numbering](SirGvn.lean) | Require dominance and a matching expression key. Commutative opcodes still need identical semantics under the operand extensions selected by the current widths and signedness. |
+| [Predicates and case threading](SirCaseThread.lean) | Track facts established on the selected edge, distinguish the unknown edge, and check later occurrences of the same case constant. A case comparison can narrow an operand. |
 
 ### Connection to the Rust implementation
 
