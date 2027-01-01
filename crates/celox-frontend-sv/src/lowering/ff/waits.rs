@@ -484,7 +484,15 @@ pub(crate) fn watched_properties(
                 sv::ir::Stmt::WaitImplicit { .. } => implicit = true,
                 sv::ir::Stmt::Wait(condition) => conditions.push(condition.clone()),
                 sv::ir::Stmt::WaitEvent(items) => {
-                    events.extend(items.iter().map(|item| item.expr.clone()));
+                    // Even a property used only in iff must be recognized
+                    // as a property read by property_event. The event
+                    // expression alone supplies the wakeup terms (9.4.2.3).
+                    events.extend(
+                        items
+                            .iter()
+                            .flat_map(|item| std::iter::once(&item.expr).chain(&item.iff))
+                            .cloned(),
+                    );
                 }
                 _ => {}
             });

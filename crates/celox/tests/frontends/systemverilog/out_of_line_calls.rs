@@ -4839,6 +4839,47 @@ endmodule"#;
 }
 
 #[test]
+fn iff_property_gates_follow_each_waiters_handle_and_writes() {
+    // Two activations of the same task watch one edge with different
+    // gates. The third wait changes receivers without changing the clock.
+    let source = r#"`timescale 1ns/1ns
+module Top(output int x, y, moved);
+    class Gate;
+        logic enabled;
+    endclass
+    Gate a = new;
+    Gate b = new;
+    Gate selected = b;
+    bit clk, active;
+    task automatic wait_open(input Gate g, output int at);
+        @(posedge clk iff g.enabled);
+        at = $time;
+    endtask
+    initial wait_open(a, x);
+    initial wait_open(b, y);
+    initial begin
+        @(posedge clk iff (selected.enabled && active));
+        moved = $time;
+    end
+    initial begin
+        #1 b.enabled = 0; a.enabled = 1;
+        #1 selected = a; active = 1; clk = 1;
+        a.enabled = 0; b.enabled = 1; clk = 0;
+        #1 clk = 1;
+    end
+endmodule
+"#;
+    let names = ["x", "y", "moved"];
+    same_as_inlined(source, 2, 5, &names);
+    for four_state in [false, true] {
+        assert_eq!(
+            simulate(source, four_state, true, "interpreter", 5, &names),
+            Ok(vec![value(2), value(3), value(2)])
+        );
+    }
+}
+
+#[test]
 fn iff_gates_of_unit_waits_hold_at_the_occurrence() {
     // The gate of an indexed item can read both the waiting frame and
     // module state (9.4.2.3). The comparison for edge_en sees the value
@@ -5856,10 +5897,9 @@ endmodule
 }
 
 #[test]
-fn iff_of_property_items_is_taken_at_the_start_of_the_wait() {
-    // An occurrence on a property happens inside a store, where an `iff` is
-    // not evaluated: a condition that only the waiting process writes, here
-    // the task's `go`, has its value of the start at every occurrence.
+fn iff_of_property_items_is_checked_at_each_occurrence() {
+    // A task argument that the waiting process alone holds has the
+    // same value throughout the wait.
     let source = r#"`timescale 1ns/1ns
 class ev_t;
     bit on;
@@ -5881,20 +5921,27 @@ endmodule
         simulate(source, false, true, "interpreter", 10, &["yes", "no"]),
         Ok(vec![value(2), value(0)])
     );
-    // A condition other processes write cannot be judged at the store.
+    // The gate can change while the task waits. A write to the gate
+    // alone does not trigger the wait, and the edge before it is ignored.
     let shared = source
-        .replace("output int no);", "output int no);\n    bit en = 1;")
-        .replace("iff go", "iff en");
-    for forced in [false, true] {
-        let run = simulate(&shared, false, forced, "interpreter", 10, &["yes"]);
-        assert!(
-            run.as_ref().is_err_and(|error| {
-                crate::unwrap_diagnostic_lines(error)
-                    .contains("an event control on a class property")
-            }),
-            "forced {forced}: {run:?}"
+        .replace("output int no);", "output int no);\n    bit en;")
+        .replace("iff go", "iff (go && en)")
+        .replace(
+            "initial #2 o.on = 1;",
+            "initial begin #1 o.on=1; en=1; o.on=0; #2 o.on=1; en=0; end",
         );
-    }
+    same_as_inlined(&shared, 2, 10, &["yes", "no"]);
+    assert_eq!(
+        simulate(&shared, false, true, "interpreter", 10, &["yes", "no"]),
+        Ok(vec![value(3), value(0)])
+    );
+    // The triggering write can also change the condition itself.
+    let same = source.replace("iff go", "iff (go && o.on)");
+    same_as_inlined(&same, 2, 10, &["yes", "no"]);
+    assert_eq!(
+        simulate(&same, false, true, "interpreter", 10, &["yes", "no"]),
+        Ok(vec![value(2), value(0)])
+    );
 }
 
 #[test]

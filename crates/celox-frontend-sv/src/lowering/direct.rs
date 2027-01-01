@@ -1792,6 +1792,15 @@ impl<'module> Context<'module> {
             .filter(|sub| sub.is_task)
     }
 
+    pub(super) fn observes_store(&self, op: &sv::ir::ObjectOp) -> bool {
+        if let sv::ir::ObjectOp::Store(field) = op
+            && let sv::ir::ChangeKey::Property(key) = field.key
+        {
+            return self.armed.contains(&ff::property_changes(key));
+        }
+        false
+    }
+
     pub(super) fn observes_write(&self, stmt: &SourceStmt) -> bool {
         if self.armed.is_empty() {
             return false;
@@ -1878,11 +1887,7 @@ impl<'module> Context<'module> {
         Some(())
     }
 
-    pub(super) fn check_event(
-        &mut self,
-        item: &sv::ir::EventItem,
-        process: &celox_frontend_core::direct::Process,
-    ) -> Option<()> {
+    pub(super) fn check_event(&mut self, item: &sv::ir::EventItem) -> Option<()> {
         // Signal waits read the expression and its iff gate from live
         // storage. Named events also capture handles, so keep their
         // existing check for gates that another activation can change.
@@ -1906,28 +1911,19 @@ impl<'module> Context<'module> {
         {
             return None;
         }
-        // A property event captures its gate on entry. It cannot depend
-        // on a value another activation may change during the wait.
-        if property && let Some(iff) = &item.iff {
-            let mut calls = Vec::new();
-            procedural::collect_calls(iff, &mut calls);
-            let mut names = HashSet::default();
-            procedural::expr_idents(iff, &mut names);
-            if !calls.is_empty()
-                || !names.iter().all(|name| {
-                    self.constants.contains_key(name)
-                        || self.lookup(name).is_some_and(|id| {
-                            process.frame.as_ref().is_some_and(|frame| {
-                                // Both private scratch and captured cells
-                                // belong to this waiting activation.
-                                frame.private.contains(&id)
-                                    || frame.locals.iter().any(|(slot, _)| *slot == id)
-                            })
-                        })
-                })
-            {
-                return None;
-            }
+        // A property wait uses the same live gate as a signal wait.
+        // Allow property loads when probing a compound condition.
+        if property
+            && let Some(iff) = &item.iff
+            && ff::events::impure_call_reading(
+                self,
+                iff,
+                |name| self.hidden(name),
+                ff::property_read,
+            )
+            .is_some()
+        {
+            return None;
         }
         Some(())
     }
