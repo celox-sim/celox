@@ -354,6 +354,8 @@ scheduling and the Rust frontend are outside this theorem.
 | [Unsigned bounds](MirUpper.lean) | Relate each projected x86 transfer to the value stored by its defining instruction. |
 | [Dependency walk](MirUpperWalk.lean) | Prove termination and table safety for the postorder walk. Use the computed bounds for flag normalization, comparison folding and 32-bit copy elimination. |
 | [Common subexpressions](MirCse.lean) | Reuse available values and preserve reads, snapshots and branch decisions when combining the arithmetic passes. |
+| [AArch64 memory](MirMemoryPipeline.lean) | Forward and narrow ordinary memory accesses and eliminate overwritten stores under the modeled lifetime and alias conditions. Preserve live inputs at phi edges. |
+| [x86 addressing and stores](MirDirectStore.lean) | Track indexed addressing, direct stores, truncation and sign-extension of immediate fields. Check all uses before removing a definition. Prove the [frame register](MirConstantStore.lean) and wrapping address are preserved when folding a displacement. |
 
 ### Connection to the Rust implementation
 
