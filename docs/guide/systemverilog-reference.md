@@ -140,8 +140,7 @@ its child processes, but they never start.
 | Construct | Not supported |
 | --- | --- |
 | **Named blocks and `disable` (9.3.4, 9.3.5, 9.6.2, 23.8)** | Forks with `join_none`, overlapping activations, process-sensitive operations, or multiple call sites for an enclosing task. Task targets outside module scope. For ordinary tasks without a DPI import or export, indirect, reentrant, detached, or process-sensitive calls. Labels on non-block statements and other hierarchical paths. Module-qualified targets in generate or subroutine scopes, under intervening named scopes, or with conflicting names |
-| **General `@(...)` event expressions** | Impure function calls and named-event `iff` conditions reading class properties or static task arguments |
-| **Class properties in `@(...)`** | Class properties inside a larger expression, through a function, or in a container held by a property; an `iff` on a property item reading anything written outside the waiting process; an expression item, or an `iff` other than a 1-bit variable, in the same event list as a property item |
+| **`@(...)` event expressions** | Impure function calls and named-event `iff` conditions reading static task arguments |
 | **`wait (condition)`** | Conditions that read a static task argument, `rand_mode()`, or `constraint_mode()`. Conditions that read class properties and call an effectful function, read the time, or use random numbers. Read-only calls to `mailbox.num()` and `process.status()` are supported |
 | **Fork-shared automatic locals** | Compound event expressions with mixed global/static dependencies, foreign calls, functions retaining scratch state, or implicit writes to a watched operand from a function, seed/plusargs result, or system task such as `$readmemh` |
 

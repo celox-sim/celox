@@ -702,7 +702,7 @@ pub(super) fn event_wait_with_terms(
         .filter(|i| !named(i))
         .chain(items.iter().filter(named))
     {
-        context.check_event(item, process)?;
+        context.check_event(item)?;
         if let Some(iff) = &item.iff {
             let mut iff = iff.clone();
             stage_invariant_plusargs(plan, context, process, &mut iff)?;

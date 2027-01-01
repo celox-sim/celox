@@ -145,8 +145,8 @@ impl Ff<'_, '_> {
             // items a watched handle's member wait generates) is counted
             // where the variable is written, even though its `iff` reads
             // the handle: only the counted path catches a pulse within
-            // one step. Forked callers gate those counts in their own
-            // activation, since the writer cannot read a private gate.
+            // one step. Each caller gates those counts in its own activation,
+            // since the writer cannot read a private gate.
             let counted_ident = match &expr {
                 sv::ir::Expr::Ident(name) => self
                     .m
@@ -198,23 +198,10 @@ impl Ff<'_, '_> {
                 } else {
                     None
                 };
-                // An occurrence happens inside a store, where no `iff` can be
-                // evaluated: only a condition that cannot change while the
-                // process waits is judged, by its value at the start.
-                let gate = match &item.iff {
-                    Some(iff) => {
-                        let iff = self.propagate(iff);
-                        if !self.frozen_condition(&iff) {
-                            return Err(unsupported(
-                                "an `iff` that the process does not hold alone on an event \
-                                 control on a class property",
-                            ));
-                        }
-                        let sample = self.event_sample("event_gate", 1, false, false, None)?;
-                        Some((Box::new(super::super::calls::iff_truth(iff)), sample))
-                    }
-                    None => None,
-                };
+                let gate = item.iff.as_ref().map(|iff| Box::new(self.propagate(iff)));
+                if let Some(iff) = &gate {
+                    self.check_property_operand(iff)?;
+                }
                 watched.push(Watched::Property {
                     field,
                     handle: Box::new(handle),
@@ -237,24 +224,10 @@ impl Ff<'_, '_> {
                 // The process evaluates the item, and its `iff`, again at
                 // each resume: only reads of what they denote may recur.
                 for read in std::iter::once(&expr).chain(iff.iter()) {
-                    if let Some(name) = impure_call_reading(
-                        self.m,
-                        read,
-                        |name| self.m.id(name).is_some_and(|id| self.m.is_hidden(id)),
-                        property_read,
-                    ) {
-                        return Err(unsupported(format!(
-                            "{name} in an event control on a class property"
-                        )));
-                    }
+                    self.check_property_operand(read)?;
                 }
                 for id in self.level_terms(&expr)? {
                     terms.push((id, CounterKind::Changes));
-                }
-                if let Some(iff) = &iff {
-                    for id in self.level_terms(iff)? {
-                        terms.push((id, CounterKind::Changes));
-                    }
                 }
                 let width = match float {
                     Some(celox_sir::FloatPrecision::F64) => 64,
@@ -310,7 +283,7 @@ impl Ff<'_, '_> {
                 // as the edges of a kernel's items are (IEEE 1800-2023
                 // 9.4.2): a pulse within one step is an occurrence. Only a
                 // variable has such counts.
-                let mut gate_sample = None;
+                let mut private_gate = None;
                 let (signal, held) = match &item.iff {
                     None => {
                         let held = self.m.held_gate();
@@ -330,51 +303,11 @@ impl Ff<'_, '_> {
                         };
                         match signal {
                             Some(signal) => (signal, None),
-                            // An `iff` that reads a watched property, as
-                            // the per-instance items' denotation of the
-                            // handle does: writers read its sample, taken
-                            // when the wait starts and again at each
-                            // resume, so their counts stay gated by the
-                            // instance the handle denotes.
-                            None if self.reads_watched_property(&iff) => {
-                                let name =
-                                    self.event_sample("event_gate", 1, false, false, None)?;
-                                let signal = self.m.id(&name).expect("a gate sample");
-                                let private = self.activation.forked && self.kernel.is_some();
-                                if private {
-                                    if let Some(name) = impure_call_reading(
-                                        self.m,
-                                        &iff,
-                                        |name| {
-                                            self.m.id(name).is_some_and(|id| self.m.is_hidden(id))
-                                        },
-                                        property_read,
-                                    ) {
-                                        return Err(unsupported(format!(
-                                            "{name} in an event control on a class property"
-                                        )));
-                                    }
-                                    // A change of receiver also refreshes this
-                                    // activation's gate for subsequent pulses.
-                                    for source in self.level_terms(&iff)? {
-                                        terms.push((source, CounterKind::Changes));
-                                    }
-                                }
-                                gate_sample =
-                                    Some((Box::new(super::super::calls::iff_truth(iff)), name));
-                                if private {
-                                    let held = self.m.held_gate();
-                                    (held, Some(held))
-                                } else {
-                                    self.stage(signal);
-                                    (signal, None)
-                                }
-                            }
                             None => {
-                                return Err(unsupported(
-                                    "an `iff` other than a one-bit variable on an event control \
-                                     with a class property",
-                                ));
+                                self.check_property_operand(&iff)?;
+                                private_gate = Some(Box::new(iff));
+                                let held = self.m.held_gate();
+                                (held, Some(held))
                             }
                         }
                     }
@@ -415,7 +348,7 @@ impl Ff<'_, '_> {
                 watched.push(Watched::Counted {
                     counts,
                     held,
-                    gate: gate_sample,
+                    gate: private_gate,
                 });
             }
         }
@@ -449,12 +382,20 @@ impl Ff<'_, '_> {
         }
         let has_named = !named.is_empty();
         let sampled = (has_named && sample_gates)
-            || watched
-                .iter()
-                .any(|w| matches!(w, Watched::Expression { .. }))
-                && terms
-                    .iter()
-                    .any(|(id, _)| self.m.armed_inputs.contains(&self.m.var(*id).path[0]));
+            || watched.iter().any(|w| {
+                matches!(
+                    w,
+                    Watched::Expression { .. }
+                        | Watched::Counted { gate: Some(_), .. }
+                        | Watched::Property { gate: Some(_), .. }
+                )
+            }) && terms.iter().any(|(id, _)| {
+                self.m
+                    .var(*id)
+                    .path
+                    .first()
+                    .is_some_and(|name| self.m.armed_inputs.contains(name))
+            });
         let site = self.wait_event_site(terms, gates, named);
         if sampled {
             let sites = if self.kernel.is_none() {
@@ -539,25 +480,38 @@ impl Ff<'_, '_> {
         watched: &Watched,
         edge: sv::ir::EventEdge,
     ) -> Result<RegisterId, sv::AnalyzerError> {
-        let gated = |this: &mut Self,
-                     occurred: RegisterId,
-                     gate: &Option<(Box<sv::ir::Expr>, String)>| match gate {
-            Some((_, sample)) => {
-                let id = this.m.id(sample).expect("a gate sample");
-                let holds = this.b.alloc_bit(1, false);
-                this.b.emit(SIRInstruction::Load(
-                    holds,
-                    stable(id),
-                    SIROffset::Static(0),
-                    1,
-                ));
-                let both = this.b.alloc_bit(1, false);
-                this.b
-                    .emit(SIRInstruction::Binary(both, occurred, BinaryOp::And, holds));
-                both
-            }
-            None => occurred,
+        let occurred = self.watched_edge(watched, edge)?;
+        let gate = match watched {
+            Watched::Property { gate, .. } | Watched::Counted { gate, .. } => gate,
+            Watched::Expression { iff, .. } => iff,
         };
+        let Some(gate) = gate else {
+            return Ok(occurred);
+        };
+        // Test the gate in the waiting activation at the occurrence
+        // (9.4.2.3). The edge itself can change the gate, e.g. in
+        // @(posedge obj.valid iff obj.valid). No gate is read on entry
+        // or on a write that did not produce the requested edge.
+        let check = self.b.new_block();
+        let result = self.b.alloc_bit(1, false);
+        let join = self.b.new_block_with(vec![result]);
+        self.b.seal_block(SIRTerminator::Branch {
+            cond: occurred,
+            true_block: (check, Vec::new()),
+            false_block: (join, vec![occurred]),
+        });
+        self.b.switch_to_block(check);
+        let (holds, _) = self.eval_truth(&super::super::calls::iff_truth((**gate).clone()))?;
+        self.b.seal_block(SIRTerminator::Jump(join, vec![holds]));
+        self.b.switch_to_block(join);
+        Ok(result)
+    }
+
+    fn watched_edge(
+        &mut self,
+        watched: &Watched,
+        edge: sv::ir::EventEdge,
+    ) -> Result<RegisterId, sv::AnalyzerError> {
         match watched {
             Watched::Property {
                 field,
@@ -565,7 +519,6 @@ impl Ff<'_, '_> {
                 object,
                 count,
                 value,
-                gate,
                 ..
             } => {
                 let id = self.m.id(count).expect("a count");
@@ -580,10 +533,8 @@ impl Ff<'_, '_> {
                 let advanced = self.b.alloc_bit(1, false);
                 self.b
                     .emit(SIRInstruction::Binary(advanced, now, BinaryOp::Ne, before));
-                // The item's `iff`, sampled at the start, gates every
-                // occurrence of it: by the object's count and by a switch.
                 let Some((value, current)) = value else {
-                    return Ok(gated(self, advanced, gate));
+                    return Ok(advanced);
                 };
                 // Another object now: the change of the value decides.
                 let load = self.sampled_value(sv::ir::Expr::Call {
@@ -615,11 +566,10 @@ impl Ff<'_, '_> {
                     BinaryOp::Or,
                     by_switch,
                 ));
-                Ok(gated(self, either, gate))
+                Ok(either)
             }
             Watched::Expression {
                 expr,
-                iff,
                 value: (value, current),
                 ..
             } => {
@@ -628,19 +578,9 @@ impl Ff<'_, '_> {
                 let (changed, _) = self.eval_truth(&super::super::calls::edge_occurred_expr(
                     value, current, edge,
                 ))?;
-                match iff {
-                    Some(iff) => {
-                        let (holds, _) =
-                            self.eval_truth(&super::super::calls::iff_truth((**iff).clone()))?;
-                        let both = self.b.alloc_bit(1, false);
-                        self.b
-                            .emit(SIRInstruction::Binary(both, changed, BinaryOp::And, holds));
-                        Ok(both)
-                    }
-                    None => Ok(changed),
-                }
+                Ok(changed)
             }
-            Watched::Counted { counts, held, gate } => {
+            Watched::Counted { counts, .. } => {
                 let mut any: Option<RegisterId> = None;
                 for (counter, sample) in counts {
                     let width = celox_design::EVENT_COUNTER_WIDTH;
@@ -676,37 +616,23 @@ impl Ff<'_, '_> {
                         None => advanced,
                     });
                 }
-                let occurred = any.expect("a count");
-                Ok(if held.is_some() {
-                    gated(self, occurred, gate)
-                } else {
-                    occurred
-                })
+                Ok(any.expect("a count"))
             }
         }
     }
 
-    /// Whether `condition` reads only what the waiting process alone writes,
-    /// and constants, and calls nothing: the frame of a unit, or a process's
-    /// own variables, of a kernel that does not fork (the children of a fork
-    /// share its variables). Its value at the start of a wait is its value
-    /// at every occurrence.
-    pub(super) fn frozen_condition(&self, condition: &sv::ir::Expr) -> bool {
-        if self.kernel.is_none() {
-            return self.frame_only(condition);
+    fn check_property_operand(&self, expr: &sv::ir::Expr) -> Result<(), sv::AnalyzerError> {
+        if let Some(name) = impure_call_reading(
+            self.m,
+            expr,
+            |name| self.m.id(name).is_some_and(|id| self.m.is_hidden(id)),
+            property_read,
+        ) {
+            return Err(unsupported(format!(
+                "{name} in an event control on a class property"
+            )));
         }
-        let mut calls = Vec::new();
-        collect_calls(condition, &mut calls);
-        let mut names = HashSet::default();
-        super::super::super::procedural::expr_idents(condition, &mut names);
-        calls.is_empty()
-            && names.iter().all(|name| {
-                self.m.constants.contains_key(name)
-                    || !self.activation.forked
-                        && self.m.id(name).is_some_and(|id| {
-                            self.m.is_hidden(id) && !self.is_static_task_formal(id)
-                        })
-            })
+        Ok(())
     }
 
     /// Sample each of `watched` (see [`Self::property_event`]).
@@ -720,7 +646,7 @@ impl Ff<'_, '_> {
                     object,
                     count,
                     value,
-                    gate,
+                    ..
                 } => {
                     self.assign(&sv::ir::LValue::Ident(object.clone()), handle)?;
                     // The property is read as the item reads it, so a null
@@ -733,9 +659,6 @@ impl Ff<'_, '_> {
                         },
                         None,
                     )?;
-                    if let Some((iff, sample)) = gate {
-                        self.assign(&sv::ir::LValue::Ident(sample.clone()), iff)?;
-                    }
                     let register = self.handle(&sv::ir::Expr::Ident(object.clone()))?;
                     let place =
                         self.constant64(u64::from(field.offset) | u64::from(field.bytes()) << 32);
@@ -766,14 +689,11 @@ impl Ff<'_, '_> {
                     let sample = self.sampled_value((**expr).clone());
                     self.assign(&sv::ir::LValue::Ident(value.0.clone()), &sample)?;
                 }
-                Watched::Counted { counts, held, gate } => {
+                Watched::Counted { counts, held, .. } => {
                     if let Some(held) = held {
                         let one = self.b.alloc_bit(1, false);
                         self.b.emit(SIRInstruction::Imm(one, SIRValue::new(1u8)));
                         self.store(*held, SIROffset::Static(0), 1, one);
-                    }
-                    if let Some((iff, sample)) = gate {
-                        self.assign(&sv::ir::LValue::Ident(sample.clone()), &(**iff).clone())?;
                     }
                     for (counter, sample) in counts {
                         let width = celox_design::EVENT_COUNTER_WIDTH;
@@ -841,10 +761,8 @@ pub(super) enum Watched {
         object: String,
         count: String,
         value: Option<(String, String)>,
-        /// The item's `iff`, which reads only what the process alone
-        /// writes, and the sample of its truth taken at the start of the
-        /// wait: its value at every occurrence.
-        gate: Option<(Box<sv::ir::Expr>, String)>,
+        /// The condition to evaluate when the edge occurs.
+        gate: Option<Box<sv::ir::Expr>>,
     },
     /// An expression that reads a watched property: its value sampled at
     /// the start of the wait and, at each resume, the value it holds then.
@@ -865,8 +783,7 @@ pub(super) enum Watched {
         /// An unconditional counter for an ungated item or one whose
         /// gate belongs to the receiving activation.
         held: Option<SourceVarId>,
-        /// An `iff` reading a watched property, and the variable its
-        /// truth is sampled into for the writers or the private waiter.
-        gate: Option<(Box<sv::ir::Expr>, String)>,
+        /// A gate evaluated separately by each waiting activation.
+        gate: Option<Box<sv::ir::Expr>>,
     },
 }
