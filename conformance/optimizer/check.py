@@ -924,10 +924,19 @@ def negative_source(generated, mutant):
     required = set()
     parts = []
     for before, after in reversed(list(zip(original[1:], edited[1:], strict=True))):
-        names = re.findall(r"^(?:def|theorem|abbrev|structure|inductive) (\w+)", after, re.MULTILINE)
-        if before != after or not required.isdisjoint(names):
-            parts.append(after)
-            required.update(re.findall(r"\w+", after))
+        if before == after:
+            # Sections are self-contained namespaces. A reference can see
+            # its own namespace and its parents, or a namespace mentioned
+            # by a qualified name or an open. Common local names such as
+            # "first" otherwise pull in dozens of unrelated sections.
+            scope = after.split(None, 2)[1].rsplit(".", 1)[-1]
+            if scope not in required:
+                continue
+            names = re.findall(r"^(?:def|theorem|abbrev|structure|inductive) (\w+)", after, re.MULTILINE)
+            if required.isdisjoint(names):
+                continue
+        parts.append(after)
+        required.update(re.findall(r"\w+", after))
     return original[0] + "".join(reversed(parts))
 
 
