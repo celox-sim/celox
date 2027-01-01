@@ -1217,6 +1217,122 @@ fn dpi_libraries_link_from_the_project_the_target_and_the_command_line() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn dpi_callbacks_use_only_instances_under_the_requested_top() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    fs::write(
+        root.join("top.sv"),
+        r#"module Leaf #(parameter type T = int);
+    import "DPI-C" context function int echo(input T value);
+    initial begin
+        if (echo(T'(42)) != 42) $fatal(1, "DPI value");
+        $display("PASS");
+    end
+endmodule
+module Proxy #(parameter type T = int);
+    Leaf #(T) u();
+endmodule
+module top;
+    Proxy #(int) selected();
+endmodule
+module Other;
+    Proxy #(shortint) alternate();
+endmodule
+module Second;
+    Proxy #(int) also_selected();
+endmodule
+module Both;
+    top a();
+    Other b();
+endmodule"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("model.c"),
+        r#"#include "sv_dpi.h"
+int echo(int value) { return value; }"#,
+    )
+    .unwrap();
+    let run = |tops: &[&str]| {
+        let mut args = vec!["run", "top.sv", "--dpi-source", "model.c"];
+        for &top in tops {
+            args.extend(["--top", top]);
+        }
+        invoke(root, &args)
+    };
+    for tops in [&["top"][..], &["top", "Second"]] {
+        let output = run(tops);
+        success(&output);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout)
+                .matches("PASS")
+                .count(),
+            tops.len()
+        );
+    }
+    for tops in [&["Both"][..], &["top", "Other"]] {
+        let bad = run(tops);
+        let stderr = String::from_utf8_lossy(&bad.stderr);
+        assert!(!bad.status.success());
+        assert!(
+            stderr.contains("incompatible DPI-C callback layouts"),
+            "{stderr}"
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn dpi_callback_layout_uses_top_parameter_values() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    fs::write(
+        root.join("top.sv"),
+        r#"module Child #(parameter int W = 1);
+    typedef struct { int lanes[W]; } payload_t;
+    import "DPI-C" context function int inspect(input payload_t value);
+    payload_t data;
+    initial begin
+        data.lanes[2] = 42;
+        if (inspect(data) != 42) $fatal(1, "layout");
+        $display("PASS");
+    end
+endmodule
+module top #(parameter int N = 2, parameter int OFFSET = 0);
+    if (N > 2) begin: selected
+        Child #(.W(N + OFFSET)) u();
+    end
+endmodule"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("model.c"),
+        r#"#include "sv_dpi.h"
+_Static_assert(sizeof(payload_t) == 3*sizeof(int), "expected three lanes");
+int inspect(const payload_t *value) { return value->lanes[2]; }"#,
+    )
+    .unwrap();
+    for overrides in [["-GN=4", "-GOFFSET=-1"], ["-GN=5", "-GOFFSET=4'she"]] {
+        let output = invoke(
+            root,
+            &[
+                "run",
+                "top.sv",
+                "--top",
+                "top",
+                "--dpi-source",
+                "model.c",
+                overrides[0],
+                overrides[1],
+            ],
+        );
+        success(&output);
+        assert!(String::from_utf8_lossy(&output.stdout).contains("PASS"));
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn dpi_legacy_warnings_survive_callback_rewriting() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path();
