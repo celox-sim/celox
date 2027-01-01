@@ -17,6 +17,7 @@ from typed_rules import body, compile_mir
 import process_rules
 import builder_rules
 import cofactor_rules
+import x86_bound_rules
 import x86_frame_rules
 import array_search_rules
 import block_rules
@@ -66,18 +67,18 @@ MODULES = {
     "Projected": [
         "arm64_eq", "x86_eq", "select_eq", "mux_eq", "extract_guard", "parity_guard", "compare_eq",
         "inverted_eq", "signed32_eq", "multiply_eq", "low_eq", "remove_mask", "fold_pair", "x86_pair",
-        "x86_test", "x86_scan", "sccp_join", "sccp_truth", "sccp_cancel", "sccp_entry", "sccp_imm",
-        "sccp_unary", "sccp_binary", "sccp_jump", "positive_one", "proves_equality", "same_width",
-        "edge_dominates", "algebraic_id", "self_id", "neutral_id", "unshift_id", "keep_and", "known_self",
-        "self_cmp", "controls_iff", "zero_product", "commutative_table", "order_independent", "gvn_binary",
-        "gvn_mux", "skip_mask_analysis", "wide_load", "two_state_load", "two_state_call",
-        "two_state_division", "plane_seed", "divisor_seed", "plane_need", "initial_unknown", "equal_edge",
-        "wildcard_right", "case_present", "load_planes", "field_inside", "field_ident", "fields_begin",
-        "fields_end", "fields_keep", "reject_pair", "pair_op", "original_planes", "can_read",
-        "adjacent_fields", "combined_width", "beyond_width", "merged_planes", "splits_element", "emit_run",
-        "merged_slice", "use_packed", "merged_width", "local_arg", "local_param", "local_dest",
-        "local_merge", "local_store", "join_use", "join_foreign", "join_late", "join_kind",
-        "join_load_barrier", "path_id", "path_conflict", "path_kind", "path_seed", "path_entry",
+        "x86_test", "x86_scan", "cse_key", "cse_distance", "cse_move", "sccp_join", "sccp_truth",
+        "sccp_cancel", "sccp_entry", "sccp_imm", "sccp_unary", "sccp_binary", "sccp_jump", "positive_one",
+        "proves_equality", "same_width", "edge_dominates", "algebraic_id", "self_id", "neutral_id",
+        "unshift_id", "keep_and", "known_self", "self_cmp", "controls_iff", "zero_product",
+        "commutative_table", "order_independent", "gvn_binary", "gvn_mux", "skip_mask_analysis", "wide_load",
+        "two_state_load", "two_state_call", "two_state_division", "plane_seed", "divisor_seed", "plane_need",
+        "initial_unknown", "equal_edge", "wildcard_right", "case_present", "load_planes", "field_inside",
+        "field_ident", "fields_begin", "fields_end", "fields_keep", "reject_pair", "pair_op",
+        "original_planes", "can_read", "adjacent_fields", "combined_width", "beyond_width", "merged_planes",
+        "splits_element", "emit_run", "merged_slice", "use_packed", "merged_width", "local_arg",
+        "local_param", "local_dest", "local_merge", "local_store", "join_use", "join_foreign", "join_late",
+        "join_kind", "join_load_barrier", "path_id", "path_conflict", "path_kind", "path_seed", "path_entry",
         "path_survives", "path_record", "path_predicate", "path_read", "path_query", "path_diff", "path_arg",
         "bypass_entry", "bypass_incoming", "bypass_take", "bypass_outside", "bypass_cycle", "bypass_type",
         "if_eligible", "if_plain", "if_conflict", "if_reject", "if_arguments", "if_values", "rhs_immediate",
@@ -106,7 +107,8 @@ MODULES = {
         "case_omit", "case_limit", "case_domain", "case_default", "count_minimum", "count_width",
         "count_rows", "array_size", "array_lane", "array_scan", "array_next", "array_decrement",
         "array_answer", "circular_allowed", "circular_mask", "circular_shift", "circular_extract",
-        "circular_first", "circular_narrow", "circular_found", "circular_empty", "selected_arm",
+        "circular_first", "circular_narrow", "circular_found", "circular_empty", "bound_flag", "bound_mask",
+        "bound_and", "bound_select", "bound_boolean", "bound_shift", "bound_reads", "selected_arm",
         "selected_value", "selected_input", "clone_binding", "shared_zero", "frame_relative", "frame_uses",
         "frame_base", "frame_operand",
     ],
@@ -633,6 +635,28 @@ MODULES = {
         "commute", "left", "use", "short", "right", "commute", "use", "chosen", "picked", "correct",
         "all_inputs",
     ],
+    "MirUnsigned": ["capped", "cast32", "pair", "wide", "pair_ok", "unary_ok", "bound_ok", "valid"],
+    "MirUpper": [
+        "and_lower", "boolean_lower", "binary_estimate", "immediate_estimate", "estimate", "analysis",
+        "lookup_dst", "correct_mark", "correct_commit", "weaken", "prefix", "seen_mark", "mark", "fresh",
+        "enqueued", "indexed", "schedule_ok", "step_ok",
+    ],
+    "MirUpperWalk": [
+        "monotone", "marked", "single", "scheduled", "decrease", "drained", "run_ok", "step_seen",
+        "run_seen", "present", "ask_ok", "execute_ok", "table_ok", "valid", "fits", "copy_bounds",
+        "copy_correct",
+    ],
+    "MirArithmeticSSA": [
+        "words", "correct", "all_inputs", "both_checks", "invariant", "correct", "all_inputs", "defined",
+        "ssa", "found", "inverse", "prior", "flag_copy", "correct", "all_inputs",
+    ],
+    "MirCse": [
+        "immediate_roundtrip", "swap", "key", "subst_args", "subst_value", "resolve", "rewritten", "advance",
+        "record", "bind", "lookup_iff", "choose_ok", "edit", "visit_ok", "scan_edits", "defined", "execute",
+        "edits", "ssa", "block_sound", "all_inputs", "justified", "one", "steps", "pipeline", "transitive",
+        "reduce", "negated", "shared_unchanged", "reuse", "conditions", "boundary", "snapshot",
+        "strict_limit", "masked_input", "copy_boundary", "cycle",
+    ],
 }
 ALLOWED = {"propext", "Classical.choice", "Quot.sound"}
 
@@ -744,6 +768,36 @@ MUTATIONS = [
     (
         "shared_zero", REGION_EDGE, "SIRValue::new(0u8)", "SIRValue::new(1u8)",
         "build_same_predicate_arm::{closure#0}", "const 0_u8", "const 1_u8",
+    ),
+    (
+        "bound_flag", X86_OPT, "=> Self::Known(1),", "=> Self::Known(0),",
+        lambda t: x86_bound_rules.method(t, "expression"), r"Bound::Known\(const 1_u64\)", "Bound::Known(const 0_u64)",
+    ),
+    (
+        "bound_mask", X86_OPT, "get(src).unwrap_or(u64::MAX).min(imm)", "get(src).unwrap_or(u64::MAX).max(imm)",
+        lambda t: x86_bound_rules.method(t, "evaluate"), r"::min\(move ", "::max(move ",
+    ),
+    (
+        "bound_and", X86_OPT, "Some(a.min(b))", "Some(a.max(b))",
+        lambda t: x86_bound_rules.method(t, "evaluate"), r"::min\(copy ", "::max(copy ",
+    ),
+    (
+        "bound_select", X86_OPT, "get(x)?.max(get(y)?)", "get(x)?.min(get(y)?)",
+        lambda t: x86_bound_rules.method(t, "evaluate"), r"::max\(copy ", "::min(copy ",
+    ),
+    (
+        "bound_boolean", X86_OPT, "get(rhs)? <= 1).then_some(1)", "get(rhs)? <= 2).then_some(1)",
+        lambda t: x86_bound_rules.method(t, "evaluate"), r"(Le\(copy _\d+, const )1_u64(\);\s+goto)", r"\g<1>2_u64\2",
+    ),
+    (
+        "bound_shift", X86_OPT, "get(src)?.checked_shr", "get(src)?.checked_shl",
+        lambda t: x86_bound_rules.method(t, "evaluate"), "::checked_shr", "::checked_shl",
+    ),
+    (
+        "bound_reads", X86_OPT, "work.push(Visit::Read(y));", "work.push(Visit::Read(x));",
+        "unsigned_upper_bound",
+        r"(?s)((_\d+) = copy \(\(_\d+ as And\).0: native::mir::VReg\);\s+(_\d+) = copy"
+        r" \(\(_\d+ as And\).1: native::mir::VReg\);.*?Visit::Finish\(.*? = copy )\3;", r"\1\2;",
     ),
     (
         "circular_allowed", CIRCULAR_LOOP, "!(4..=32).contains(&lanes)", "!(4..=64).contains(&lanes)",
@@ -1668,6 +1722,22 @@ MUTATIONS = [
         "invert_use", X86_OPT,
         "use_counts.get(lhs).copied() == Some(1)", "use_counts.get(lhs).copied() == Some(2)",
         "mir_opt::fold_boolean_normalizations::promoted[0]", "const 1_usize", "const 2_usize",
+    ),
+    (
+        "cse_key", ARM_OPT,
+        "commutative(CseOpcode::Add, lhs, rhs)", "commutative(CseOpcode::Sub, lhs, rhs)",
+        "cse_key", "CseOpcode::Add;", "CseOpcode::Sub;",
+    ),
+    (
+        "cse_distance", ARM_OPT,
+        "index - definition_index <= MAX_REUSE_DISTANCE", "index - definition_index < MAX_REUSE_DISTANCE",
+        "eliminate_nearby_common_expressions", r"Le\(move ", "Lt(move ",
+    ),
+    (
+        "cse_move", ARM_OPT,
+        "*instruction = MInst::Mov {\n                    dst: destination,",
+        "*instruction = MInst::Mov32 {\n                    dst: destination,",
+        "eliminate_nearby_common_expressions", r"MInst::Mov \{", "MInst::Mov32 {",
     ),
     (
         "fold_pair", ARM_OPT,
