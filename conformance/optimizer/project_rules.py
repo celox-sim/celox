@@ -25,6 +25,7 @@ import local_rules
 import logic_rules
 import memory_rules
 import motion_rules
+import outcome_rules
 import partial_rules
 import path_rules
 import plane_rules
@@ -363,7 +364,7 @@ def _parts(root, mir=None):
     yield read(memory_rules, SIR, memory)
     yield read(store_rules, None, memory / "pass_dead_store_elimination.rs", crates / "celox-sir/src/effects.rs")
     yield read(round_rules, SIR, memory / "pass_eliminate_working_round_trip.rs")
-
+    yield read(outcome_rules, SIR, passes / "control_flow/pass_phi_outcome_compression.rs")
     yield read(segment_rules, SIR, memory / "commit_ops.rs")
 
 
