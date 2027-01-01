@@ -4,22 +4,22 @@ use super::*;
 use std::mem::offset_of;
 
 pub(in crate::scheduler) struct Guards {
-    fault: BlockId,
+    service: u32,
+    fault: Option<Fault>,
+}
+
+struct Fault {
+    block: BlockId,
     process: RegisterId,
     request: RegisterId,
     time: RegisterId,
-    service: u32,
 }
 
 impl Guards {
-    pub(in crate::scheduler) fn new(g: &mut Generator<'_>, service: u32) -> Self {
-        let [process, request, time] = std::array::from_fn(|_| g.b.alloc_bit(64, false));
+    pub(in crate::scheduler) fn new(service: u32) -> Self {
         Self {
-            fault: g.b.new_block_with(vec![process, request, time]),
-            process,
-            request,
-            time,
             service,
+            fault: None,
         }
     }
 
@@ -48,7 +48,7 @@ impl Guards {
     }
 
     pub(in crate::scheduler) fn charge(
-        &self,
+        &mut self,
         g: &mut Generator<'_>,
         process: u64,
         request: u64,
@@ -95,11 +95,22 @@ impl Guards {
         g.b.emit(SIRInstruction::Mux(next, maximum, count, incremented));
         g.arena_header_store(counter, next);
         let exceeded = g.binary(1, next, BinaryOp::GtU, limit);
+        // An outlined run can use scheduler services without charging any
+        // budget. Create a handler only when it has an incoming branch.
+        let fault = self.fault.get_or_insert_with(|| {
+            let [process, request, time] = std::array::from_fn(|_| g.b.alloc_bit(64, false));
+            Fault {
+                block: g.b.new_block_with(vec![process, request, time]),
+                process,
+                request,
+                time,
+            }
+        });
         let continuation = g.b.new_block();
         let request = g.constant(request, 64);
         g.b.seal_block(SIRTerminator::Branch {
             cond: exceeded,
-            true_block: (self.fault, vec![process, request, time]),
+            true_block: (fault.block, vec![process, request, time]),
             false_block: (continuation, vec![]),
         });
         g.b.switch_to_block(continuation);
@@ -123,7 +134,8 @@ impl Guards {
     }
 
     pub(in crate::scheduler) fn emit(self, g: &mut Generator<'_>, failed: BlockId) {
-        g.b.switch_to_block(self.fault);
+        let Some(fault) = self.fault else { return };
+        g.b.switch_to_block(fault.block);
         let context = g.load_at(
             g.slots.defer_limit_settle,
             celox_design::SCHEDULER_HOST_CONTEXT_BIT,
@@ -134,7 +146,7 @@ impl Guards {
         g.b.emit(SIRInstruction::ExternCall {
             dst: Some(result),
             func: self.service,
-            args: vec![context, self.process, request, self.time, self.request],
+            args: vec![context, fault.process, request, fault.time, fault.request],
         });
         g.b.seal_block(SIRTerminator::Jump(failed, Vec::new()));
     }
