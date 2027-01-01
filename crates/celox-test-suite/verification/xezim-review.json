@@ -2054,6 +2054,10 @@
     "sv_constant_concatenation_casts": {
       "title": "Casts of unpacked concatenations lose signed constant array elements",
       "standard": "IEEE 1800-2023 6.24.1, 10.8, 10.10"
+    },
+    "sv_function_result_members": {
+      "title": "A select from a function result loses the declared member layout",
+      "standard": "IEEE 1800-2023 7.2.1, 11.5.1, 13.4.1"
     }
   },
   "cases": [
@@ -9303,6 +9307,14 @@
       "classification": "xezim_bug",
       "bug": "sv_constant_concatenation_casts",
       "note": "The signed byte elements -2 and 40 are converted separately to 97 bits in declaration order. A full source array and two slices must give the same pair and a 40-bit word. The function operand yields -3 and 9 in one call. Both standalone and wrapped xezim 0.11.7 give two zero pairs, a two-bit word ([-1:0]) and two zero runtime elements in one call. Slang 12 folds both constant pairs to -2 and 40. Verilator 5.052 and 5.054 reject the static cast."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::function_result_members",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_function_result_members",
+      "note": "The five calls each produce one value. A signed byte containing -7 extends to -7, the upper nibble of 8'hbd is 11, and the selected sign bit is 1. The constant nibble in fields().data[11:8] gives width 3, also folded by Slang 12. Reading 8'ha5 from position 10 in [10:17] gives 10 and an invalid bit of the two-state vector gives zero. Both wrapped and standalone xezim 0.11.7 print five calls, 249, 0, 1, width 2 and an invalid bit of 1. The ascending nibble is 0 under the wrapper and X standalone."
     }
   ]
 }

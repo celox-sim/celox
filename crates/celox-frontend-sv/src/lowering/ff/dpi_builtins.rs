@@ -35,13 +35,7 @@ impl Ff<'_, '_> {
             let arg = args[position].as_ref().ok_or_else(|| {
                 unsupported(format!("omitted argument of DPI-C function `{name}`"))
             })?;
-            let arg = if argument.r#type() == DpiType::String {
-                self.string_argument(arg)?
-            } else {
-                let r#type = argument.r#type();
-                self.heap_operand(arg, Some((r#type.width(), r#type.is_signed())), None)?
-            };
-            inputs[position] = Some(arg);
+            inputs[position] = Some(self.dpi_input(arg, argument.r#type())?);
         }
         let operand = |this: &mut Self, position: usize| -> Result<RegisterId, sv::AnalyzerError> {
             let arg = inputs[position].as_ref().expect("an input argument");

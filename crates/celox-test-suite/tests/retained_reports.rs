@@ -1568,6 +1568,7 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             | "unpacked_structs::constant_structure_results"
                             | "unpacked_structs::fixed_record_array_ports"
                             | "unpacked_structs::fixed_record_rows_across_instance_arrays"
+                            | "unpacked_structs::function_result_members"
                             | "unpacked_structs::array_element_members_in_generate_blocks"
                             | "unpacked_structs::arrays_of_records_as_members"
                             | "unpacked_structs::member_initial_values_in_container_elements"
@@ -1629,6 +1630,11 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "mismatch",
                             "execute",
                             "assert_eq first: expected 0x5, got 0x2",
+                        ),
+                        ("xezim", "unpacked_structs::function_result_members") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq delta: expected 0xfffffff9, got 0xf9",
                         ),
                         (
                             "verilator",

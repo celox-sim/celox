@@ -304,6 +304,103 @@ pub(in crate::ast::expression_binding) fn path(
     Ok((parts, None))
 }
 
+/// A call used as an implicit variable has the declared result type
+/// (IEEE 1800-2023 13.4.1). Read a member from the single returned
+/// value, including when a further select is out of range.
+fn call_member(
+    root: ExprId,
+    native: &Declarations,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+) -> Converted<Option<Expr>> {
+    use value_selects::Step;
+    let mut base = ungroup(root, native);
+    let callee = loop {
+        base = match &native.expression(base).kind {
+            ExprKind::Select { expression, .. } => ungroup(*expression, native),
+            ExprKind::Member {
+                expression,
+                separator,
+                ..
+            } if separator == "." => ungroup(*expression, native),
+            ExprKind::Call { expression, .. } => break *expression,
+            _ => return Ok(None),
+        };
+    };
+    let steps = value_selects::steps(root, base, native).ok_or_else(disagreement)?;
+    if !matches!(steps.first(), Some(Step::Member(_))) {
+        return Ok(None);
+    }
+    let method = objects::method_result(tree, session, base, native, dimensions)?;
+    let Some(result) = method.as_ref().or_else(|| {
+        let name = function_name(tree, session, callee, native, dimensions)?;
+        dimensions
+            .function_return_types
+            .get(&name)
+            .and_then(|meta| meta.declared_result.as_deref())
+            .or_else(|| dimensions.functions.get(&name)?.return_type.as_ref())
+            .or_else(|| tree.functions.result_type(&name))
+    }) else {
+        return Ok(None);
+    };
+    if !result.unpacked_ranges().is_empty()
+        || result.container().is_some()
+        || (result.members.is_empty() && !result.is_unpacked_struct_in(&session.types))
+    {
+        return Ok(None);
+    }
+
+    // Unpacked results hold the leaves in declaration order, most
+    // significant first. Slice the path once, stopping at a packed
+    // member whose own layout determines any remaining selects.
+    let mut ty = result;
+    let mut suffix = steps.as_slice();
+    let mut offset = 0;
+    let mut width = None;
+    while let [Step::Member(name), rest @ ..] = suffix
+        && ty.unpacked_ranges().is_empty()
+        && let Some(record) = ty.unpacked_struct_in(&session.types)
+    {
+        if !record.variants.is_empty() {
+            return Err(unsupported("member of a tagged structure result"));
+        }
+        let member = record
+            .member(name)
+            .ok_or_else(|| unsupported(format!("unknown structure member `{name}`")))?;
+        offset += record
+            .members()
+            .iter()
+            .rev()
+            .take_while(|m| m.name != *name)
+            .map(|m| m.width)
+            .sum::<usize>();
+        width = Some(member.width);
+        ty = &member.r#type;
+        suffix = rest;
+    }
+    let ty = ty.clone();
+    let mut value = bind_value(base, native, tree, session, dimensions, None)?;
+    if let Some(width) = width {
+        value = Expr::Select {
+            expr: Box::new(value),
+            msb: ConstExpr::Literal((offset + width - 1).to_string()),
+            lsb: ConstExpr::Literal(offset.to_string()),
+            signed: ty.is_signed(),
+        };
+        if matches!(ty.kind(), TypeKind::Real | TypeKind::Shortreal) && ty.container().is_none() {
+            if !suffix.is_empty() {
+                return Err(unsupported("bit-select or part-select of a real variable"));
+            }
+            return Ok(Some(unpacked_structs::real_from_bits(
+                Some(ty.kind()),
+                value,
+            )));
+        }
+    }
+    value_selects::read(value, &ty, suffix, native, tree, session, dimensions).map(Some)
+}
+
 pub(super) fn selected_value(
     root: ExprId,
     native: &Declarations,
@@ -367,6 +464,9 @@ pub(super) fn selected_value(
         let steps = value_selects::steps(root, element, native).ok_or_else(disagreement)?;
         let value = array_value(element, native, tree, session, dimensions)?;
         return value_selects::read(value, &r#type, &steps, native, tree, session, dimensions);
+    }
+    if let Some(value) = call_member(root, native, tree, session, dimensions)? {
+        return Ok(value);
     }
     let mut base = root;
     let mut suffix = Vec::new();
