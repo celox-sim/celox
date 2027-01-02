@@ -1,0 +1,1 @@
+Address both review findings. Record bounded local array parameters for $isunbounded and freeze their unpacked and packed ranges at declaration. Test restoration of a hidden unbounded scalar, runtime indexing and type queries after shadowing.
