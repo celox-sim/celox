@@ -1052,10 +1052,10 @@ MODULES = {
         "transition", "compare", "all_inputs",
     ],
     "SirLanePreservation": [
-        "untouched", "independent_commit", "moved", "change", "local_check", "head", "ignore", "evolution",
-        "blocks", "rows", "body", "rules", "wellFormed", "side", "allocated", "entry", "name", "edge",
-        "successors", "same_rows", "same_graph", "same_marks", "shifted", "safe", "still_valid", "guards",
-        "after_other_edits",
+        "separate_object", "untouched", "independent_commit", "moved", "change", "local_check", "head",
+        "ignore", "evolution", "blocks", "rows", "body", "rules", "wellFormed", "side", "allocated", "entry",
+        "name", "edge", "successors", "same_rows", "same_graph", "same_marks", "shifted", "safe",
+        "still_valid", "guards", "after_other_edits",
     ],
     "SirLaneEffects": [
         "ordinary_edit", "ordinary_code", "plain_effect", "no_indirect", "known_effects", "match_move",
@@ -1100,6 +1100,31 @@ MODULES = {
         "unrelated", "remote", "destination", "sparse_region", "no_staged_read", "store_flags", "load_ok",
         "store_ok", "observed_ok", "foreign_ok", "direction", "copy_ok", "inspect", "derive", "endpoints_ok",
         "no_sparse", "absent", "missing", "classify", "unused_iff", "certified", "all_inputs",
+    ],
+    "SirSparseLift": [
+        "refl", "trans", "edit_others", "remote", "expand_one", "expand_other", "commute", "skip", "unique",
+        "side", "allocated", "name", "edge", "successors", "extract", "transport", "compatible", "same_cut",
+        "result", "dense_valid", "sparse_valid", "unit", "prior_edits", "dense_pair", "sparse_pair",
+    ],
+    "SirSparsePlan": [
+        "as_map", "preserved", "commit", "shape", "rows", "code", "ordinary_lane", "basic", "test", "users",
+        "publishes", "touches", "uses_eq", "effect_free", "window", "counts", "touches_list",
+        "allowed_again", "candidate", "rewrite", "commute", "commute_unit", "commute_lane", "commute_kernel",
+        "same_tags", "snapshot", "prior_candidate", "commute_pair", "indexed",
+    ],
+    "SirSparseOwner": [
+        "direct", "unchanged", "same_search", "prior", "modified", "other", "erased", "erased_lane",
+        "unused_range", "unused_eval", "before_edit", "none_after", "selected", "opens_iff", "stable", "own",
+        "agreement", "different", "preserves", "quiet", "pending", "opening", "separate", "absent",
+        "dense_absent",
+    ],
+    "SirSparseSchedule": [
+        "prepare_both", "indexed", "splitAt", "unfold_parts", "separate", "updated", "combine", "outside",
+        "crossing", "between_lanes", "active", "plain_base", "one", "agrees", "layout", "dense", "sparse",
+    ],
+    "SirSparseMixed": [
+        "no_use", "idle", "one", "args", "parameters", "arities", "valid", "roots", "transition", "compare",
+        "all_inputs", "visible", "all_stable",
     ],
 }
 ALLOWED = {"propext", "Classical.choice", "Quot.sound"}

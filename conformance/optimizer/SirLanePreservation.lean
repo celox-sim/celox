@@ -18,13 +18,18 @@ inductive Change (l : Rewrite.Layout) (p : Range) (ins : Instruction w) :
       (new : Action.decode p y = .other y) (legal : Discipline.checked l p y) :
       Change l p ins (some y)
 
-variable (slot : Slot l p) (free : d (l.object p.src) = false)
+theorem separate_object (sameKey : l.object p.dst = l.object p.src)
+    (diff : l.object a ≠ l.object p.src) : Remote l p a :=
+  ⟨fun h => diff (h ▸ rfl),fun h => diff (h ▸ sameKey),
+    Bool.eq_false_iff.mpr fun h => diff (of_decide_eq_true ((Rewrite.chosen_iff ..).mp h).2)⟩
+
+variable (sameKey : l.object p.dst = l.object p.src) (free : d (l.object p.src) = false)
 
 theorem untouched {a : Nat} (free : d (l.object p.src) = false)
     (same : l.object a = l.object p.src) : Rewrite.address l d a = a :=
   Rewrite.not_chosen l d (same.symm ▸ free)
 
-include slot free
+include sameKey free
 
 theorem independent_commit {tr : List Trigger} :
     let ins := Instruction.commit (width := w) a b k n tr
@@ -34,15 +39,16 @@ theorem independent_commit {tr : List Trigger} :
   · exact .unchanged
   · rename_i h
     obtain ⟨changed,_,_⟩ := (Rewrite.omitted l d _ _).mp (Bool.eq_false_iff.mpr h)
-    have ha := unrelated slot (a := a) fun same =>
+    have ha := separate_object sameKey (a := a) fun same =>
       Bool.false_ne_true (free.symm.trans (same ▸ changed))
     exact .drop (by cases tr <;> simp [Action.decode,ha.src,ha.dst])
 
 omit free in
 theorem moved (d : Mask) {a : Nat} (diff : l.object a ≠ l.object p.src) :
     Remote l p a ∧ Remote l p (Rewrite.address l d a) :=
-  ⟨unrelated slot diff,unrelated slot (by rw [Rewrite.object]; exact diff)⟩
+  ⟨separate_object sameKey diff,separate_object sameKey (by rw [Rewrite.object]; exact diff)⟩
 
+#print axioms separate_object
 #print axioms untouched
 #print axioms independent_commit
 #print axioms moved
@@ -54,39 +60,39 @@ open Publication (Range)
 variable {w : Nat → Nat} {l : Rewrite.Layout} {p : Range} {i j o a b k n : Nat}
 variable {d : Mask} {x : Flag} {g : Pair} {phase : Bool} {pc : Nat}
 
-variable (slot : Slot l p) (free : d (l.object p.src) = false)
-include slot free
+variable (sameKey : l.object p.dst = l.object p.src) (free : d (l.object p.src) = false)
+include sameKey free
 
 theorem change (ins : Instruction w) :
     Change l p ins (Rewrite.instruction l d ins) := by
   cases ins with
-  | commit => exact independent_commit slot free
+  | commit => exact independent_commit sameKey free
   | load r addr off =>
     by_cases same : l.object addr = l.object p.src
     · rw [Rewrite.instruction,untouched free same]
       exact .unchanged
-    obtain ⟨before,after⟩ := moved slot d same
+    obtain ⟨before,after⟩ := moved sameKey d same
     exact .move (by simp [Action.decode,before.src,before.dst])
       (by simp [Action.decode,after.src,after.dst]) (Discipline.load after)
   | store addr off n r fit =>
     by_cases same : l.object addr = l.object p.src
     · rw [Rewrite.instruction,untouched free same]
       exact .unchanged
-    obtain ⟨before,after⟩ := moved slot d same
+    obtain ⟨before,after⟩ := moved sameKey d same
     exact .move (by simp [Action.decode,before.src]) (by simp [Action.decode,after.src])
       (Discipline.store after fit)
   | observedStore addr off n r fit tr sites =>
     by_cases same : l.object addr = l.object p.src
     · rw [Rewrite.instruction,untouched free same]
       exact .unchanged
-    exact .move rfl rfl (Discipline.observed (moved slot d same).2 fit)
+    exact .move rfl rfl (Discipline.observed (moved sameKey d same).2 fit)
   | _ => exact .unchanged
 
 theorem local_check {xs : List (Instruction w)} (legal : ∀ ins ∈ xs, Discipline.checked l p ins)
     {out} (mem : out ∈ xs.filterMap (Rewrite.instruction l d)) :
     Discipline.checked l p out := by
   obtain ⟨ins,m,eq⟩ := List.mem_filterMap.mp mem
-  have c := change slot free ins
+  have c := change sameKey free ins
   rw [eq] at c
   cases c with
   | unchanged => exact legal _ m
@@ -116,14 +122,14 @@ theorem ignore (ins : Instruction w) (same : Action.decode p ins = .other ins)
     ready j (actions p (ins :: xs)) x = ready j (actions p xs) x := by
   simp [head,same,walk,ready,Op.next,Op.ready,Op.hit,Action.op]
 
-theorem evolution (slot : Slot l p) (free : d (l.object p.src) = false)
+theorem evolution (sameKey : l.object p.dst = l.object p.src) (free : d (l.object p.src) = false)
     (xs : List (Instruction w)) (j : Nat) (x : Flag) :
     walk j (actions p (changeCode l d xs)) x = walk j (actions p xs) x ∧
     ready j (actions p (changeCode l d xs)) x = ready j (actions p xs) x := by
   induction xs generalizing x with
   | nil => exact ⟨rfl,rfl⟩
   | cons ins xs ih =>
-    have link := change slot free ins
+    have link := change sameKey free ins
     rw [changeCode,List.filterMap_cons]
     generalize Rewrite.instruction l d ins = result at link ⊢
     have eq : xs.filterMap (Rewrite.instruction l d) = changeCode l d xs := rfl
@@ -184,7 +190,7 @@ theorem rules {u : FiniteUnit} :
 theorem wellFormed {u : FiniteUnit} (slot : Slot l p) (free : d (l.object p.src) = false)
     (ok : Checks.wellFormed l p u) : Checks.wellFormed l p (Rewrite.unit l d u) := by
   rw [rules,body]
-  exact fun _ m => local_check slot free (rules.mp ok) m
+  exact fun _ m => local_check slot.same free (rules.mp ok) m
 
 #print axioms blocks
 #print axioms rows
@@ -270,7 +276,7 @@ theorem same_rows (g : Pair) (phase : Bool) (u : FiniteUnit) (j : Nat) :
   apply List.map_congr_left
   intro x _
   exact congrArg (fun y => ((g.id phase pc,x),(g.next phase pc).map fun dst => (dst,y)))
-    (evolution slot free b.instructions j x).1
+    (evolution slot.same free b.instructions j x).1
 
 theorem same_graph (g : Pair) (j : Nat) :
     dependencies (update l d g) p j = dependencies g p j := by
@@ -310,7 +316,7 @@ theorem shifted {b : Block (g.unit phase).code.width}
   intro j x mem
   rw [same_marks slot free,name] at mem
   obtain ⟨yes,exit,_⟩ := Checks.transfer ok hit (Checks.reachable ok mem)
-  obtain ⟨next,pass⟩ := evolution slot free b.instructions j x
+  obtain ⟨next,pass⟩ := evolution slot.same free b.instructions j x
   rw [next,pass,successors]
   exact ⟨yes,exit⟩
 
