@@ -1794,3 +1794,34 @@ fn final_alias_redirection_names_the_root_of_a_chain() {
         [load(1, root, 1), load(2, root, 1)]
     );
 }
+
+#[test]
+fn external_reads_follow_existing_links_and_shared_suffixes() {
+    let [a, b, c, d, e, x, y] = [0, 1, 2, 3, 4, 5, 6].map(|i| address(i).absolute_addr());
+    let external = ExternalAccesses {
+        read: [d, e, x].into_iter().collect(),
+        written: [a].into_iter().collect(),
+    };
+    // D and E reach B through C. X and Y form a separate cycle.
+    let existing = [(d, c), (e, c), (x, y), (y, x)].into_iter().collect();
+    let mut aliases = [(b, a), (c, b)].into_iter().collect();
+    protect_external_reads(&mut aliases, &existing, &external);
+    assert_eq!(aliases, [(c, b)].into_iter().collect());
+
+    // Neither an external reader alone nor an external writer alone
+    // exposes a stale value.
+    for external in [
+        ExternalAccesses {
+            read: external.read,
+            written: HashSet::default(),
+        },
+        ExternalAccesses {
+            read: HashSet::default(),
+            written: external.written,
+        },
+    ] {
+        let mut aliases = [(b, a), (c, b)].into_iter().collect();
+        protect_external_reads(&mut aliases, &existing, &external);
+        assert_eq!(aliases.len(), 2);
+    }
+}
