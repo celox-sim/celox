@@ -66,6 +66,7 @@ import sir_lane_rules
 import sir_late_join_rules
 import sir_late_lanes_rules
 import sir_late_updates_rules
+import sir_layout_alias_rules
 import sir_low_slice_rules
 import sir_parallel_edit_rules
 import sir_parallel_rules
@@ -533,6 +534,9 @@ def _parts(root, mir=None, originals=None):
     yield read(sir_pass_calls_rules, SIR, passes.parent / "pipeline/pass_manager.rs", passes)
     yield read(sir_late_updates_rules, SIR, passes.parent / "pipeline/late.rs")
     yield read(sir_late_join_rules, SIR, passes / "control_flow/pass_branchify_mux.rs", passes / "control_flow/pass_branchify_mux/controlled_joins.rs")
+
+
+    yield read(sir_layout_alias_rules, "celox-state-layout", crates / "celox-state-layout/src/lib.rs")
 
 
 def from_source(root: Path) -> str:
