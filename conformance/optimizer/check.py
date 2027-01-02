@@ -18,6 +18,7 @@ import process_rules
 import builder_rules
 import cofactor_rules
 import x86_bound_rules
+import sir_scatter_driver_rules
 import sir_scatter_prune_rules
 import sir_scatter_apply_rules
 import sir_scatter_plan_rules
@@ -229,7 +230,10 @@ MODULES = {
         "applyScatter_last", "applyScatter_next", "applyScatter_done", "pruneScatter_seed",
         "pruneScatter_seen", "pruneScatter_none", "pruneScatter_live", "pruneScatter_erase",
         "pruneScatter_keep", "pruneScatter_register", "pruneScatter_effect", "pruneScatter_true",
-        "pruneScatter_false",
+        "pruneScatter_false", "scatterLoop_mode", "scatterLoop_error", "scatterLoop_begin",
+        "scatterLoop_dirty", "scatterLoop_sweep", "scatterLoop_clear", "scatterLoop_first",
+        "scatterLoop_empty", "scatterLoop_gain", "scatterLoop_tie", "scatterLoop_order",
+        "scatterLoop_choose",
     ],
     "SirEquivalence": [
         "projected_parity", "valid_optimize", "bypass_empty_jump", "optimizer_correct", "divergence",
@@ -1252,6 +1256,29 @@ MODULES = {
         "next_inside", "root_inside", "lane_inputs", "ladder_inputs", "internal", "uses_internal",
         "prefix_closed", "ready",
     ],
+    "SirScatterMeasure": [
+        "refs_append", "counted", "each_store", "group_count", "exclusive", "no_results", "after_edit",
+        "shrinks", "after_prune",
+    ],
+    "SirScatterSSA": [
+        "node_high", "head_low", "head_hit", "new_hit", "old_hit", "old_edges", "plain_edges",
+        "branch_edges", "dynamic_edges", "suffix_edges", "test_edges", "write_edges", "onward", "lift_path",
+        "decision_path", "reaches", "extend_path", "next_old", "tail_member", "project_path", "disjoint_ids",
+        "extra_high", "keys_valid", "old_names", "head_names", "inserted_names", "more_names", "local_names",
+        "flags_fresh", "flags_unique", "unaffected", "unique_sites", "earlier_old", "old_prior", "in_front",
+        "entry_prior", "flag_mem", "before_after", "generated", "head_valid", "generated_valid",
+        "valid_result",
+    ],
+    "SirScatterDriver": [
+        "insert_perm", "insert_order", "scan_order", "positions_iff", "location_ok", "search_tables",
+        "fresh", "offer_site", "ranks_refl", "ranks_trans", "order", "advance", "select", "best",
+        "exhausted", "selected", "read_rest", "read_head", "read_new", "normal", "progress", "finishes",
+        "stable", "fixed", "bypass", "sound", "all_inputs",
+    ],
+    "SirScatterExamples": [
+        "checked", "plan", "matched", "blocks", "private_flags", "swept", "tie_skips", "no_masks", "trace",
+        "nested_valid", "outer_only", "waiting", "exposed", "second_rewrite", "live", "exits",
+    ],
 }
 ALLOWED = {"propext", "Classical.choice", "Quot.sound"}
 
@@ -1323,6 +1350,78 @@ CIRCULAR_APPLY = "celox-sir-opt/src/optimizer/passes/dataflow/pass_circular_prio
 X86_DEDUP = "constants::constant_dedup"
 REGION_ROOT = "celox-sir-opt/src/optimizer/passes/control_flow/pass_guarded_region_sinking.rs"
 MUTATIONS = [
+    (
+        "scatterLoop_mode", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "if options.four_state || eu.verify_result().is_err()", "if !options.four_state || eu.verify_result().is_err()",
+        sir_scatter_driver_rules.run,
+        r"(= copy \(\(\*_3\)\.1: bool\);\s*switchInt\(move _\d+\) -> \[)0:", r"\g<1>1:",
+    ),
+    (
+        "scatterLoop_error", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "eu.verify_result().is_err()", "eu.verify_result().is_ok()",
+        sir_scatter_driver_rules.run,
+        r"::is_err\(", r"::is_ok(",
+    ),
+    (
+        "scatterLoop_begin", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "let mut pending_dce = false;", "let mut pending_dce = true;",
+        sir_scatter_driver_rules.run,
+        r"(drop\(_\d+\) -> \[return: bb\d+, unwind continue\];\s*\}\s*bb\d+: \{\s*_\d+ = const )false;", r"\1true;",
+    ),
+    (
+        "scatterLoop_dirty", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "pending_dce = true;", "pending_dce = false;",
+        sir_scatter_driver_rules.run,
+        r"= const true;", r"= const false;",
+    ),
+    (
+        "scatterLoop_sweep", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "if pending_dce {", "if !pending_dce {",
+        sir_scatter_driver_rules.run,
+        r"(= copy _\d+;\s*switchInt\(move _\d+\) -> \[)0:", r"\g<1>1:",
+    ),
+    (
+        "scatterLoop_clear", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "pending_dce = false;\n                continue;", "pending_dce = true;\n                continue;",
+        sir_scatter_driver_rules.run,
+        r"(prune_dead_pure_instructions\(copy _2\) -> \[return: (bb\d+),[\s\S]*?\n\s*\2: \{\s*_\d+ = const )false;", r"\1true;",
+    ),
+    (
+        "scatterLoop_first", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "for store_index in 0..block.instructions.len()", "for store_index in 1..block.instructions.len()",
+        sir_scatter_driver_rules.FIND,
+        r"start: const 0_usize", r"start: const 1_usize",
+    ),
+    (
+        "scatterLoop_empty", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "best.as_ref().is_none_or(|current: &ScatterPlan|", "best.as_ref().is_some_and(|current: &ScatterPlan|",
+        sir_scatter_driver_rules.FIND,
+        r"::is_none_or::", r"::is_some_and::",
+    ),
+    (
+        "scatterLoop_gain", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "plan.benefit > current.benefit", "plan.benefit < current.benefit",
+        sir_scatter_driver_rules.BETTER,
+        r"Gt\(move ", r"Lt(move ",
+    ),
+    (
+        "scatterLoop_tie", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "plan.benefit == current.benefit", "plan.benefit != current.benefit",
+        sir_scatter_driver_rules.BETTER,
+        r"Eq\(move ", r"Ne(move ",
+    ),
+    (
+        "scatterLoop_order", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "< (current.block.0, current.store_index)", "> (current.block.0, current.store_index)",
+        sir_scatter_driver_rules.BETTER,
+        r"as PartialOrd>::lt\(", r"as PartialOrd>::gt(",
+    ),
+    (
+        "scatterLoop_choose", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "if replace {", "if !replace {",
+        sir_scatter_driver_rules.FIND,
+        r"(is_none_or::[^\n]+\n\s*\}\s*bb\d+: \{\s*switchInt\(copy _\d+\) -> \[)0:", r"\g<1>1:",
+    ),
     (
         "pruneScatter_seed", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
         "if !is_removable_pure(instruction) {\n                work.extend(instruction_uses(instruction));", "if is_removable_pure(instruction) {\n                work.extend(instruction_uses(instruction));",

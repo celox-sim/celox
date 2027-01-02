@@ -436,6 +436,10 @@ scheduling and the Rust frontend are outside this theorem.
 | [Scatter operations](SirScatterOperations.lean) | Reify the base, element and scalar stores and selector tests as SIR with explicit operands. Relate their execution to the recovered update on every frame. |
 | [Scatter block graph](SirScatterCfg.lean) | Connect the generated branch chain and the straight-line alternative to ordinary finite SIR blocks, including the private flag registers, original transfers, and suffix failures. |
 | [Scatter dependencies](SirScatterInputs.lean) | Follow all recovered operands back through the typed expression graph. Show they are existing data dependencies of the original packed value, including alias and mask chains. |
+| [Scatter termination](SirScatterMeasure.lean) | Count every source occurrence, including edge arguments. Each successful rewrite removes a distinct wide source, while the only additional visible operands are private one-bit tests. |
+| [Scatter SSA](SirScatterSSA.lean) | Prove reachability, unique definitions and use dominance after introducing the decision chain or splicing an unconditional store. Account for definitions moved to the suffix. |
+| [Packed scatter pass](SirScatterDriver.lean) | Scan all block and instruction locations, pick maximal benefit with the recovered tie break and iterate with cleanup to a fixed point. Prove totality and equality of all input traces given a faithful typed layout, clear-plane facts and the private register allocation. |
+| [Packed scatter exercises](SirScatterExamples.lean) | Run discovery from typed SIR through the CFG rewrite and cleanup and check which store groups remain. Exercise the four-state and unprofitable bypasses on the same program. |
 
 IEEE 1800-2023 §§4.6, 4.9.4 and 10.4.2 require sampling the right-hand side and the target before performing a nonblocking update. A sparse next-state object represents the previously stable contents with each staged write applied in execution order. Publication is untriggered and covers the whole object. This model assumes an event batch with no intervening writer of its stable objects.
 
