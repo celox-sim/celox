@@ -1,1 +1,6 @@
-Add regression tests for tiered AOT PGO counter adoption and four-state dual-path kernel instrumentation
+Revision history for #8007:
+
+rev 2 (content) 2027-01-02 10:29 UTC — Add regression tests for tiered AOT PGO counter adoption and four-state dual-path kernel instrumentation
+rev 1 (initial) 2027-01-02 10:29 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":8007,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"3d0dc3b328674d25cd30c4eafcc021af9b9b1784","timestamp_iso":"2027-01-02T10:29:49Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"3d0dc3b328674d25cd30c4eafcc021af9b9b1784","new_sha":"7c0ad8309348e0a5ced0e0d5f5efed694d2ba22d","timestamp_iso":"2027-01-02T10:29:49Z","reason":"Add regression tests for tiered AOT PGO counter adoption and four-state dual-path kernel instrumentation","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/3d0dc3b328674d25cd30c4eafcc021af9b9b1784...7c0ad8309348e0a5ced0e0d5f5efed694d2ba22d"}]} -->
