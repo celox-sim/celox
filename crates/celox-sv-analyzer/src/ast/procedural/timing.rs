@@ -628,23 +628,26 @@ impl BodyBuilder<'_, '_, '_> {
         Ok(Some(vec![virtual_interfaces::event_block(stmts)]))
     }
 
-    /// `wait (condition)` (IEEE 1800-2023 9.4.3), whose condition may read
-    /// members of interface instances that virtual interfaces denote; see
-    /// [`Self::virtual_event_control`] for how it is sensitive to them.
+    /// Keep the full condition of a level wait (IEEE 1800-2023 9.4.3).
+    /// The wait reads the activation's locals, shared fork variables
+    /// and class properties as well as the selected instance's storage.
+    /// Re-evaluating the selection follows a handle change and keeps
+    /// null checks under the condition's short-circuit guards.
     pub(super) fn wait_statements(&mut self, condition: Expr) -> Result<Vec<Stmt>, AnalyzerError> {
         let mut handles = Vec::new();
         virtual_interfaces::read_handles(&condition, &mut handles);
-        if handles.is_empty() {
-            return Ok(vec![Stmt::Wait(condition)]);
+        for handle in &handles {
+            if self.reads_reference_formal(handle) {
+                return Err(unsupported(
+                    "wait on a member through a virtual interface that a ref formal names",
+                ));
+            }
+            if !virtual_interfaces::pure(handle) {
+                return Err(unsupported(
+                    "a call in the virtual interface handle of a wait condition",
+                ));
+            }
         }
-        if !handles
-            .iter()
-            .all(|handle| self.watched_handle(handle) || self.watched_property(handle))
-        {
-            return Err(unsupported_watch());
-        }
-        // The process evaluates the condition, so a read through `null`
-        // fails only where the condition's guards let it be evaluated.
         Ok(vec![Stmt::Wait(condition)])
     }
 
@@ -832,15 +835,6 @@ pub(super) fn implicit_event_kind(body: &[Stmt], removed: &[Stmt], always_comb: 
             .collect(),
         always_comb,
     }
-}
-
-/// A wait through a virtual interface that neither a static variable nor a
-/// class property of a watched object holds.
-fn unsupported_watch() -> AnalyzerError {
-    unsupported(
-        "wait on a member through a virtual interface held by an automatic variable \
-         or an argument, or by a class property of an object that one holds",
-    )
 }
 
 impl BodyBuilder<'_, '_, '_> {

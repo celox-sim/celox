@@ -83,7 +83,7 @@ Configurations use only the `work` library. Library maps, nested configurations,
 | Aspect | Not supported |
 | --- | --- |
 | **Declarations, parameters, and access** | Virtual interfaces of interfaces with type parameters or non-integral-constant parameter values; nested interface instances reached through a virtual interface |
-| **Event controls and `wait`** | `wait` through a virtual interface held by an automatic variable, subroutine argument, or class property of an automatically held object |
+| **Event controls and `wait`** | Virtual interface handles bound by `ref`, or computed by a subroutine call in a `wait` condition |
 
 ### Programs {#programs}
 
