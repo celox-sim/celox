@@ -251,9 +251,20 @@ def op : Action p w → Op
   | .staged d k => ⟨.staged, k, w d⟩
   | .other _ => ⟨.other, 0, 0⟩
 
+/-- An instruction can also be left in place if it touches neither
+    address of the publication. Keep opaque evaluators out of this
+    syntactic test, since even a pure one can inspect memory. -/
+def separate (p : Range) (a : Nat) := a != p.src && a != p.dst
+
+def independent (p : Range) : Instruction w → Bool
+  | .load _ a .. | .store a .. | .observedStore a .. => separate p a
+  | .commit a b .. => separate p a && separate p b
+  | .localOp (.other (.region _)) | .pureOp .. | .effect .. => false
+  | _ => true
+
 def legal (a : Action p w) : Bool :=
   match a with
-  | .other i => Sink.safe p i
+  | .other i => Sink.safe p i || independent p i
   | _ => inside p a.op.off a.op.bits
 
 def decode (p : Range) (i : Instruction w) : Action p w :=
