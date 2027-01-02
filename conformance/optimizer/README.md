@@ -381,6 +381,9 @@ scheduling and the Rust frontend are outside this theorem.
 | [Complete SIR event pipeline](SirUnified.lean) | Project both complete-event loops, flags and hazard scope. Use one observer inventory per event address. Run typed sinking and forwarding candidates in the extracted order. |
 | [SIR pending-bit propagation](SirHazards.lean) | Read the event CFG scan, updates, allocation and successor queue. Establish termination, including first visits with no marks, duplicate successors and arbitrary backedges. |
 | [Whole-event hazard coverage](SirHazardFlow.lean) | Run the extracted worklist over packed segment updates, failure exits, opaque writes and clipped observations. Cover every report along every finite CFG path, including repeated edges. |
+| [SIR event segment boundaries](SirEndpoints.lean) | Extract endpoint inclusion, layout size and both exact searches. Check absolute object separation and per-segment membership for every bit of a nonempty interval. |
+| [Event-wide observation coverage](SirObservations.lean) | Relate individual object bits to the actual packed worklist. Include object writes, sparse flushes, opaque calls, control-flow exits and cross-block paths. |
+| [SIR hazard range coalescing](SirHazardRanges.lean) | Read insertion and overlap queries. Prove the coverage of the sorted, merged list for any input order, including adjacent ranges and a saturating upper endpoint. |
 
 IEEE 1800-2023 §§4.6, 4.9.4 and 10.4.2 require sampling the right-hand side and the target before performing a nonblocking update. A sparse next-state object represents the previously stable contents with each staged write applied in execution order. Publication is untriggered and covers the whole object. This model assumes an event batch with no intervening writer of its stable objects.
 
