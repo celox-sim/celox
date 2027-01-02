@@ -379,6 +379,8 @@ scheduling and the Rust frontend are outside this theorem.
 | [Stable ordering of pending writes](SirPendingOrder.lean) | The reverse scan proves a crossing invariant for every recorded last read. The stable sort uses it to preserve memory, register availability, and events across the complete block. |
 | [Pending writes across an event](SirPendingEvent.lean) | Compute working-slot observers from every block of each event group. Lift the selected rewrites to arbitrary requests and check overlapping pending stores and remote observers. |
 | [Complete SIR event pipeline](SirUnified.lean) | Project both complete-event loops, flags and hazard scope. Use one observer inventory per event address. Run typed sinking and forwarding candidates in the extracted order. |
+| [SIR pending-bit propagation](SirHazards.lean) | Read the event CFG scan, updates, allocation and successor queue. Establish termination, including first visits with no marks, duplicate successors and arbitrary backedges. |
+| [Whole-event hazard coverage](SirHazardFlow.lean) | Run the extracted worklist over packed segment updates, failure exits, opaque writes and clipped observations. Cover every report along every finite CFG path, including repeated edges. |
 
 IEEE 1800-2023 §§4.6, 4.9.4 and 10.4.2 require sampling the right-hand side and the target before performing a nonblocking update. A sparse next-state object represents the previously stable contents with each staged write applied in execution order. Publication is untriggered and covers the whole object. This model assumes an event batch with no intervening writer of its stable objects.
 
