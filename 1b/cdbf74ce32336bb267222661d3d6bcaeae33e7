@@ -1,1 +1,6 @@
-Address Codex P2 review: preserve trace_max_array on early return of adopt_waveforms
+Revision history for #7946:
+
+rev 2 (content) 2027-01-02 01:31 UTC — Address Codex P2 review: preserve trace_max_array on early return of adopt_waveforms
+rev 1 (initial) 2027-01-02 01:31 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7946,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"543a579deee0a525047b176580ce7083456fe917","timestamp_iso":"2027-01-02T01:31:47Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"543a579deee0a525047b176580ce7083456fe917","new_sha":"1bcdbf74ce32336bb267222661d3d6bcaeae33e7","timestamp_iso":"2027-01-02T01:31:47Z","reason":"Address Codex P2 review: preserve trace_max_array on early return of adopt_waveforms","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/543a579deee0a525047b176580ce7083456fe917...1bcdbf74ce32336bb267222661d3d6bcaeae33e7"}]} -->
