@@ -1,1 +1,6 @@
-Address Codex review: include AOT PGO counter tail in tiered image sizing/zeroing and route four-state dual-path kernels through offline PGO
+Revision history for #8006:
+
+rev 2 (content) 2027-01-02 10:29 UTC — Address Codex review: include AOT PGO counter tail in tiered image sizing/zeroing and route four-state dual-path kernels through offline PGO
+rev 1 (initial) 2027-01-02 10:29 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":8006,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"6280df34e2307053c24e716ee6cfbfdf2985ef79","timestamp_iso":"2027-01-02T10:29:49Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"6280df34e2307053c24e716ee6cfbfdf2985ef79","new_sha":"6425a70bb65bf5b158e2eea3584cae262857281c","timestamp_iso":"2027-01-02T10:29:49Z","reason":"Address Codex review: include AOT PGO counter tail in tiered image sizing/zeroing and route four-state dual-path kernels through offline PGO","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/6280df34e2307053c24e716ee6cfbfdf2985ef79...6425a70bb65bf5b158e2eea3584cae262857281c"}]} -->
