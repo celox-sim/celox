@@ -1548,6 +1548,63 @@ fn call(
     }
 }
 
+fn fallible_call() -> SIRInstruction<RegionedAbsoluteAddr> {
+    let mut failure = call(vec![], vec![]);
+    let SIRInstruction::Call { effects, .. } = &mut failure else {
+        unreachable!()
+    };
+    std::sync::Arc::make_mut(effects).may_fail = true;
+    failure
+}
+
+#[test]
+fn identity_store_must_run_before_a_possible_exit() {
+    let source = address(0);
+    let destination = address(1);
+    let metadata = metadata(&[(source, 8), (destination, 8)]);
+    let copy = |index, inst| {
+        let mut ops = vec![load(0, source, 8), store(destination, 0, 8)];
+        ops.insert(index, inst);
+        single_block_unit(ops, &[(0, 8)])
+    };
+    let capture = |fatal_error_code| SIRInstruction::CombCaptureEvent {
+        site_id: 7,
+        args: vec![],
+        fatal_error_code,
+        consume_enabled: true,
+    };
+    for stop in [fallible_call(), capture(Some(17))] {
+        assert!(aliases(&[copy(1, stop.clone())], &metadata).is_empty());
+        assert_eq!(aliases(&[copy(2, stop)], &metadata).len(), 1);
+    }
+    assert_eq!(aliases(&[copy(1, capture(None))], &metadata).len(), 1);
+
+    let mut exit = single_block_unit(vec![], &[]);
+    exit.blocks.get_mut(&BlockId(0)).unwrap().terminator = SIRTerminator::Error(17);
+    exit.verify_result().unwrap();
+    assert!(aliases(&[exit.clone(), copy(2, fallible_call())], &metadata).is_empty());
+    assert_eq!(
+        aliases(&[copy(2, fallible_call()), exit], &metadata).len(),
+        1
+    );
+}
+
+#[test]
+fn duplicate_stores_cannot_share_a_home_across_a_fallible_call() {
+    let source = address(0);
+    let destination = address(1);
+    let unit = single_block_unit(
+        vec![
+            SIRInstruction::Imm(RegisterId(0), SIRValue::new(5u8)),
+            store(source, 0, 8),
+            fallible_call(),
+            store(destination, 0, 8),
+        ],
+        &[(0, 8)],
+    );
+    assert!(aliases(&[unit], &metadata(&[(source, 8), (destination, 8)])).is_empty());
+}
+
 /// A call reading the copy reads it like a load, and one writing either
 /// side writes it like a store: each keeps the copy distinct. A call
 /// touching neither does not.
