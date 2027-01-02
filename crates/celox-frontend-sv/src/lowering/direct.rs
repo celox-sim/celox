@@ -646,6 +646,10 @@ pub(super) fn lower_with<'a>(
     } else {
         module
     };
+    // History and strength sampling already allocate private slots in
+    // the declaration table. Keep their state paths, but do not include
+    // them in the waveform selection that survives a scheduler switch.
+    let first_scratch = declarations.next_id.0 as usize;
     // Concurrent monitors evaluate their operands in Observed, but read
     // the static variables captured at the beginning of the time slot.
     let mut sampled = HashMap::default();
@@ -829,7 +833,6 @@ pub(super) fn lower_with<'a>(
             .collect(),
         ..Plan::default()
     };
-    let first_scratch = plan.variables.len();
     let assertion_control = plan
         .imports
         .iter()
