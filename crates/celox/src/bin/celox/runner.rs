@@ -110,6 +110,10 @@ pub(super) struct ExecutionArgs {
     /// Record waveform changes at each simulation time step (FST).
     #[arg(long, value_name = "FILE", conflicts_with_all = ["compile_only", "vcd"])]
     pub fst: Option<PathBuf>,
+    /// Exclude unpacked arrays with more than N elements from waveform dumps
+    /// (`--vcd`, `--fst`, or `$dumpvars`). Unbounded by default.
+    #[arg(long, value_name = "N", conflicts_with = "compile_only")]
+    pub trace_max_array: Option<usize>,
     /// Simulation threads, including the calling thread.
     #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=64))]
     pub threads: u32,
@@ -345,6 +349,7 @@ pub(super) struct Options {
     pub(super) activation_profile: Option<PathBuf>,
     pub(super) vcd: Option<PathBuf>,
     pub(super) fst: Option<PathBuf>,
+    pub(super) trace_max_array: Option<usize>,
     pub(super) compile_only: bool,
     pub(super) native_image_output: Option<PathBuf>,
     pub(super) native_image_input: Option<PathBuf>,
@@ -584,6 +589,9 @@ pub(super) fn run(
     if let Some(path) = &opts.fst {
         builder = builder.fst(path);
     }
+    if opts.trace_max_array.is_some() {
+        builder = builder.trace_max_array(opts.trace_max_array);
+    }
     builder = opts.design.apply_parameters(builder);
     if opts.always_partition {
         builder = builder.parallel_partition(celox::ParallelPartition::Always);
@@ -747,6 +755,7 @@ fn resolve_options(
         activation_profile: cli.activation_profile,
         vcd: cli.vcd,
         fst: cli.fst,
+        trace_max_array: cli.trace_max_array,
         compile_only: cli.compile_only,
         native_image_output: cli.native_image_output,
         native_image_input: cli.native_image_input,

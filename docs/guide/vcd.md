@@ -27,6 +27,12 @@ ends, including on a test failure or step limit. Recording keeps eligible
 compiled schedulers enabled; they return to the host at waveform boundaries.
 Waveform recording cannot be combined with `--compile-only`.
 
+To omit large unpacked arrays (such as RAM models) from waveform output when
+you only need bus-level signals, pass `--trace-max-array <N>` (or
+`SimulatorBuilder::trace_max_array(Some(n))` in Rust). Unpacked arrays with more
+than `N` elements are excluded; scalar and packed variables are always kept. By
+default every dumpable array is recorded.
+
 ## Interactive simulation with Surfer
 
 Use `--cdsp <PORT>` to run a SystemVerilog testbench under Surfer's control:

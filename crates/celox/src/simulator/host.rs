@@ -88,6 +88,7 @@ pub struct Simulator<B: SimBackend = crate::DefaultBackend> {
     /// The program's scheduling facts.
     pub(crate) schedule: celox_design::schedule::ScheduleModel<crate::AbsoluteAddr>,
     pub(crate) vcd_writer: Option<crate::WaveformWriter>,
+    pub(crate) trace_max_array: Option<usize>,
     pub(crate) sv_vcd: SvVcdControl,
     pub(crate) coverage_db: coverage_db::CoverageDbControl,
     pub(crate) dirty: bool,
@@ -268,6 +269,7 @@ impl<B: SimBackend> Simulator<B> {
             program,
             schedule,
             vcd_writer: None,
+            trace_max_array: None,
             sv_vcd: SvVcdControl::default(),
             coverage_db: coverage_db::CoverageDbControl::default(),
             dirty: false,

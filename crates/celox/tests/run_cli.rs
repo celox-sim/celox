@@ -1356,6 +1356,105 @@ fn fst_records_each_time_step_and_rejects_conflicting_options() {
         &["--vcd", "unused.vcd", "--fst", "unused.fst"],
     );
     assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let output = run(
+        &[("top.veryl", source)],
+        &["--compile-only", "--trace-max-array", "32"],
+    );
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+}
+
+#[test]
+fn cli_trace_max_array_filters_unpacked_memories_and_keeps_default_fst_compact() {
+    let source = r#"
+        module Top;
+            logic [31:0] small_mem [3:0];
+            logic [31:0] big_mem [65535:0];
+            integer i;
+            initial begin
+                for (i = 0; i < 4; i = i + 1) begin
+                    #1;
+                    small_mem[i] = i + 1;
+                    big_mem[i] = i + 10;
+                end
+                #1;
+                $finish;
+            end
+        endmodule
+    "#;
+    let dir = tempfile::tempdir().unwrap();
+    let full_path = dir.path().join("full.fst");
+    let filtered_path = dir.path().join("filtered.fst");
+
+    let full_out = run(
+        &[("top.sv", source)],
+        &[
+            "--backend",
+            "native",
+            "--two-state",
+            "--no-build-cache",
+            "--fst",
+            full_path.to_str().unwrap(),
+        ],
+    );
+    assert!(full_out.status.success(), "{full_out:?}");
+    let full_bytes = std::fs::metadata(&full_path).unwrap().len();
+    assert!(
+        full_bytes < 64 * 1024,
+        "compressed FST for 256 KiB memory should stay < 64 KiB, got {full_bytes} bytes"
+    );
+    let full_wave = wellen::simple::read(&full_path).unwrap();
+    let full_names: Vec<_> = full_wave
+        .hierarchy()
+        .all_vars()
+        .map(|v| {
+            full_wave.hierarchy()[v]
+                .name(full_wave.hierarchy())
+                .to_string()
+        })
+        .collect();
+    assert!(full_names.iter().any(|n| n == "big_mem"), "{full_names:?}");
+    assert!(
+        full_names.iter().any(|n| n == "small_mem"),
+        "{full_names:?}"
+    );
+    assert!(full_names.iter().any(|n| n == "i"), "{full_names:?}");
+
+    let filtered_out = run(
+        &[("top.sv", source)],
+        &[
+            "--backend",
+            "native",
+            "--two-state",
+            "--no-build-cache",
+            "--trace-max-array",
+            "32",
+            "--fst",
+            filtered_path.to_str().unwrap(),
+        ],
+    );
+    assert!(filtered_out.status.success(), "{filtered_out:?}");
+    let filtered_wave = wellen::simple::read(&filtered_path).unwrap();
+    let filtered_names: Vec<_> = filtered_wave
+        .hierarchy()
+        .all_vars()
+        .map(|v| {
+            filtered_wave.hierarchy()[v]
+                .name(filtered_wave.hierarchy())
+                .to_string()
+        })
+        .collect();
+    assert!(
+        !filtered_names.iter().any(|n| n == "big_mem"),
+        "{filtered_names:?}"
+    );
+    assert!(
+        filtered_names.iter().any(|n| n == "small_mem"),
+        "{filtered_names:?}"
+    );
+    assert!(
+        filtered_names.iter().any(|n| n == "i"),
+        "{filtered_names:?}"
+    );
 }
 
 #[test]

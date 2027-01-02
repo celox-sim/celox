@@ -698,6 +698,7 @@ impl<'a> SimulatorBuilder<'a, crate::Simulation> {
         timed("simulator_setup", start);
         sim.components.set_injected(injected_components);
         sim.diagnostics = options.diagnostics.clone();
+        sim.trace_max_array = options.trace_max_array;
         sim.dpi = options.dpi.instance.clone();
         sim.set_plusargs(options.plusargs.clone());
         sim.use_file_system(&options.file_system);

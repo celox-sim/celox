@@ -1058,6 +1058,98 @@ fn dumpfile_with_fst_extension_records_fst() {
 }
 
 #[test]
+fn dumpvars_respects_trace_max_array_in_fst() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("filtered.fst");
+    let source = format!(
+        r#"
+        module Top;
+            timeunit 1ps; timeprecision 1ps;
+            logic [31:0] small_arr [0:3];
+            logic [31:0] big_arr [0:63];
+            logic [7:0] scalar;
+            initial begin
+                $dumpfile("{}");
+                $dumpvars;
+                scalar = 8'h5a;
+                small_arr[0] = 32'h1234;
+                big_arr[0] = 32'hdead_beef;
+                #1 $finish;
+            end
+        endmodule
+        "#,
+        path.display()
+    );
+    let mut sim = Simulation::from_sv_sources(vec![(&source, Path::new("arr.sv"))], "Top")
+        .trace_max_array(Some(16))
+        .build_interpreter()
+        .unwrap();
+    sim.run_until(2).unwrap();
+    sim.flush_vcd().unwrap();
+    drop(sim);
+
+    let wave = wellen::simple::read(&path).unwrap();
+    let hierarchy = wave.hierarchy();
+    let names: Vec<_> = hierarchy
+        .all_vars()
+        .map(|v| hierarchy[v].name(hierarchy).to_string())
+        .collect();
+    assert!(names.iter().any(|n| n == "scalar"), "{names:?}");
+    assert!(names.iter().any(|n| n == "small_arr"), "{names:?}");
+    assert!(!names.iter().any(|n| n == "big_arr"), "{names:?}");
+}
+
+#[cfg(hotspot_jit)]
+#[test]
+fn tiered_promotion_before_dumpvars_preserves_trace_max_array() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("promoted.fst");
+    let source = format!(
+        r#"
+        module Top;
+            timeunit 1ps; timeprecision 1ps;
+            logic [31:0] small_arr [0:3];
+            logic [31:0] big_arr [0:63];
+            logic [7:0] scalar;
+            initial begin
+                scalar = 8'h11;
+                #1 scalar = 8'h22;
+                #1 $dumpfile("{}");
+                $dumpvars;
+                scalar = 8'h33;
+                small_arr[0] = 32'h1234;
+                big_arr[0] = 32'hdead_beef;
+                #1 $finish;
+            end
+        endmodule
+        "#,
+        path.display()
+    );
+    let mut sim = Simulation::from_sv_sources(vec![(&source, Path::new("promoted.sv"))], "Top")
+        .trace_max_array(Some(16))
+        .direct_jit(true)
+        .build_tiered_run()
+        .unwrap();
+    // Promote to native before #2 $dumpvars executes (early-return path in adopt_waveforms).
+    sim.run_until(1).unwrap();
+    sim.prepare_native_run().unwrap();
+    assert_eq!(sim.native_run_budget(10).unwrap(), u64::MAX);
+    sim.run_until(4).unwrap();
+    sim.flush_vcd().unwrap();
+    drop(sim);
+
+    let wave = wellen::simple::read(&path).unwrap();
+    let hierarchy = wave.hierarchy();
+    let names: Vec<_> = hierarchy
+        .all_vars()
+        .map(|v| hierarchy[v].name(hierarchy).to_string())
+        .collect();
+    assert!(names.iter().any(|n| n == "scalar"), "{names:?}");
+    assert!(names.iter().any(|n| n == "small_arr"), "{names:?}");
+    assert!(!names.iter().any(|n| n == "big_arr"), "{names:?}");
+}
+
+#[test]
 fn dumps_string_values_and_resumes_at_current_contents() {
     let dir = tempfile::tempdir().unwrap();
     for ext in ["vcd", "fst"] {
