@@ -98,10 +98,7 @@ impl NativePgoFunctionProfile {
         }
     }
 
-    #[cfg(any(
-        feature = "x86_64-codegen",
-        all(target_arch = "x86_64", not(feature = "arm64-codegen"))
-    ))]
+    #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
     pub(crate) fn from_x86(value: celox_backend_x86::native::pgo::PgoFunctionProfile) -> Self {
         Self {
             name: value.name,
