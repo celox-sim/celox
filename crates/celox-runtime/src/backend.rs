@@ -464,6 +464,12 @@ pub trait SimBackend {
     /// a native entry prepared for synchronous host callbacks.
     fn account_compiled_slots(&mut self, _count: u64) {}
 
+    /// Export serialized offline AOT PGO profile bytes (`CELOXPGO` container)
+    /// when the backend was compiled in `--pgo-profile-generate` mode.
+    fn pgo_profile_bytes(&self) -> Option<Vec<u8>> {
+        None
+    }
+
     /// Whether the code now running has the generated derived-edge units
     /// (`RuntimeSchema::derived_edges`); otherwise a host walks the
     /// derived-tick plans.

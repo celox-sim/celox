@@ -109,6 +109,8 @@ pub struct SimulatorOptions {
     /// Maximum unpacked array element count included in waveform dumps
     /// (`None` = unlimited).
     pub trace_max_array: Option<usize>,
+    /// Offline / AOT profile-guided optimization mode for native compilation.
+    pub native_pgo: crate::NativePgoMode,
 }
 
 impl Default for SimulatorOptions {
@@ -155,6 +157,7 @@ impl Default for SimulatorOptions {
             scheduler: crate::SchedulerMode::default(),
             top_level_modules: Vec::new(),
             trace_max_array: None,
+            native_pgo: crate::NativePgoMode::Auto,
         }
     }
 }

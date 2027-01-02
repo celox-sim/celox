@@ -872,8 +872,16 @@ impl TieredBackend {
         ) {
             let len = interp.image_word_len();
             let lanes = options.optimize_options.parallel_lanes() as usize;
-            let slack = (len.max(1024) / 8).saturating_mul(lanes);
-            interp.reserve_image_capacity(len + slack.max(1024));
+            let aot_pgo_extra = if matches!(options.native_pgo, crate::NativePgoMode::Generate) {
+                aot_pgo_counter_reserve_words(laid_out)
+            } else {
+                0
+            };
+            let slack = (len.max(1024) / 8)
+                .saturating_mul(lanes)
+                .max(1024)
+                .saturating_add(aot_pgo_extra);
+            interp.reserve_image_capacity(len + slack);
         }
         let events = interp
             .id_to_event_slice()
@@ -1018,11 +1026,23 @@ impl TieredBackend {
         // never outgrows the live allocation.
         let len = interp.image_word_len();
         let lanes = baseline_options.optimize_options.parallel_lanes() as usize;
-        let slack = (len.max(1024) / 4).saturating_mul(lanes).max(if lanes > 1 {
-            lanes.saturating_mul(4096)
+        let aot_pgo_extra = if matches!(baseline_options.native_pgo, crate::NativePgoMode::Generate)
+            || matches!(
+                optimizing_options.native_pgo,
+                crate::NativePgoMode::Generate
+            ) {
+            aot_pgo_counter_reserve_words(laid_out)
         } else {
-            1024
-        });
+            0
+        };
+        let slack = (len.max(1024) / 4)
+            .saturating_mul(lanes)
+            .max(if lanes > 1 {
+                lanes.saturating_mul(4096)
+            } else {
+                1024
+            })
+            .saturating_add(aot_pgo_extra);
         interp.reserve_image_capacity(len + slack);
         let events = interp
             .id_to_event_slice()
@@ -1722,6 +1742,19 @@ impl TieredBackend {
             }
         }
     }
+}
+
+/// Reserve extra `u64` words in a tiered interpreter image when
+/// [`crate::NativePgoMode::Generate`] is active so adopting/upgrading to an
+/// AOT-instrumented native image fits its 64-bit block counters in place.
+fn aot_pgo_counter_reserve_words(laid_out: &LaidOutProgram) -> usize {
+    let sir_blocks: usize = laid_out
+        .sir
+        .units()
+        .chain(laid_out.scheduler_callees.iter())
+        .map(|unit| unit.blocks.len())
+        .sum();
+    sir_blocks.saturating_mul(4).saturating_add(1024)
 }
 
 impl TieredBackend {

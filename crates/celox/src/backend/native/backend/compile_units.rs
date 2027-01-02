@@ -2,6 +2,44 @@
 
 use super::*;
 
+#[cfg(any(
+    feature = "x86_64-codegen",
+    all(target_arch = "x86_64", not(feature = "arm64-codegen"))
+))]
+pub(in crate::backend::native) struct AotPgoPendingUnit {
+    pub(in crate::backend::native) pre_ra_cfg_hash: u64,
+    pub(in crate::backend::native) func: celox_backend_x86::native::pgo::PgoFunction,
+}
+
+#[derive(Clone, Copy)]
+#[cfg_attr(
+    not(any(
+        feature = "x86_64-codegen",
+        all(target_arch = "x86_64", not(feature = "arm64-codegen"))
+    )),
+    allow(dead_code)
+)]
+pub(in crate::backend::native) enum CompilePgoConfig<'a> {
+    Off,
+    OnlineCapture,
+    AotGenerate,
+    AotUse {
+        profile: &'a crate::NativePgoProfile,
+        hot_pct: u64,
+        report: bool,
+    },
+}
+
+impl CompilePgoConfig<'_> {
+    fn from_online_capture(capture_pgo: bool) -> Self {
+        if capture_pgo {
+            Self::OnlineCapture
+        } else {
+            Self::Off
+        }
+    }
+}
+
 pub(in crate::backend::native) struct CompiledNativeFunction {
     pub(in crate::backend::native) code: Vec<u8>,
     pub(in crate::backend::native) symbols: Vec<jit_mem::JitSymbol>,
@@ -14,9 +52,32 @@ pub(in crate::backend::native) struct CompiledNativeFunction {
     /// 16-byte-aligned offset of the internal region entry inside `code`, when
     /// compiled with a dual host/region entry.
     pub(in crate::backend::native) region_entry_offset: Option<usize>,
+    /// Size of the hot prefix text (before any 64-byte PGO cold split barrier).
+    #[cfg_attr(
+        not(any(
+            feature = "x86_64-codegen",
+            all(target_arch = "x86_64", not(feature = "arm64-codegen"))
+        )),
+        allow(dead_code)
+    )]
+    pub(in crate::backend::native) hot_text_size: usize,
     /// Retained allocated MIR blueprint for online JIT-PGO re-emission.
     #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
     pub(in crate::backend::native) pgo: Option<celox_backend_x86::native::pgo::PgoFunction>,
+    /// Deferred allocated MIR blueprint waiting for final `native_memory_size`
+    /// before emitting 64-bit instrumented code in `--pgo-profile-generate` mode.
+    #[cfg(any(
+        feature = "x86_64-codegen",
+        all(target_arch = "x86_64", not(feature = "arm64-codegen"))
+    ))]
+    pub(in crate::backend::native) aot_pgo_pending: Option<AotPgoPendingUnit>,
+    /// Optional per-function AOT PGO telemetry for `CELOX_PGO_REPORT=1`.
+    #[cfg(any(
+        feature = "x86_64-codegen",
+        all(target_arch = "x86_64", not(feature = "arm64-codegen"))
+    ))]
+    pub(in crate::backend::native) aot_pgo_stats:
+        Option<celox_backend_x86::native::pgo::PgoEmitStats>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -298,9 +359,10 @@ pub(super) fn compile_units_with_entry(
     layout: &MemoryLayout,
     four_state: bool,
     label: &str,
+    pgo_name: &str,
     x86_options: &crate::backend::X86BackendOptions,
     capture_trace: bool,
-    capture_pgo: bool,
+    pgo: CompilePgoConfig<'_>,
     diagnostics: &crate::optimizer::SirDiagnostics,
     cancel: Option<&CompileCancel>,
     entry_mode: NativeEntryMode,
@@ -311,10 +373,11 @@ pub(super) fn compile_units_with_entry(
         layout,
         four_state,
         label,
+        pgo_name,
         NativeMergeKind::Complete,
         x86_options,
         capture_trace,
-        capture_pgo,
+        pgo,
         diagnostics,
         cancel,
         entry_mode,
@@ -338,9 +401,10 @@ pub(super) fn compile_units(
         layout,
         four_state,
         label,
+        label,
         x86_options,
         capture_trace,
-        false,
+        CompilePgoConfig::Off,
         diagnostics,
         cancel,
         NativeEntryMode::Host,
@@ -404,10 +468,11 @@ pub(in crate::backend::native) fn compile_unit_refs_inspected(
         layout,
         four_state,
         label,
+        label,
         merge_kind,
         x86_options,
         capture_trace,
-        capture_pgo,
+        CompilePgoConfig::from_online_capture(capture_pgo),
         diagnostics,
         cancel,
         entry_mode,
@@ -422,10 +487,11 @@ pub(in crate::backend::native) fn compile_unit_refs_with_entry(
     layout: &MemoryLayout,
     four_state: bool,
     label: &str,
+    pgo_name: &str,
     merge_kind: NativeMergeKind,
     x86_options: &crate::backend::X86BackendOptions,
     capture_trace: bool,
-    capture_pgo: bool,
+    pgo: CompilePgoConfig<'_>,
     diagnostics: &crate::optimizer::SirDiagnostics,
     cancel: Option<&CompileCancel>,
     entry_mode: NativeEntryMode,
@@ -521,8 +587,28 @@ pub(in crate::backend::native) fn compile_unit_refs_with_entry(
                 all(target_arch = "aarch64", not(feature = "x86_64-codegen"))
             ))]
             region_entry_offset: None,
+            #[cfg(any(
+                feature = "x86_64-codegen",
+                all(target_arch = "x86_64", not(feature = "arm64-codegen"))
+            ))]
+            hot_text_size: empty_result.hot_text_size,
+            #[cfg(any(
+                feature = "arm64-codegen",
+                all(target_arch = "aarch64", not(feature = "x86_64-codegen"))
+            ))]
+            hot_text_size: empty_result.text_size,
             #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
             pgo: None,
+            #[cfg(any(
+                feature = "x86_64-codegen",
+                all(target_arch = "x86_64", not(feature = "arm64-codegen"))
+            ))]
+            aot_pgo_pending: None,
+            #[cfg(any(
+                feature = "x86_64-codegen",
+                all(target_arch = "x86_64", not(feature = "arm64-codegen"))
+            ))]
+            aot_pgo_stats: None,
         });
     }
 
@@ -566,7 +652,13 @@ pub(in crate::backend::native) fn compile_unit_refs_with_entry(
         feature = "x86_64-codegen",
         all(target_arch = "x86_64", not(feature = "arm64-codegen"))
     ))]
-    let dual_path_plan = if four_state && run_chain && scheduler_calls.is_none() {
+    let dual_path_plan = if four_state
+        && run_chain
+        && scheduler_calls.is_none()
+        && !matches!(
+            pgo,
+            CompilePgoConfig::AotGenerate | CompilePgoConfig::AotUse { .. }
+        ) {
         crate::optimizer::sir::remove_dead_sir_definitions(&mut sir_eu);
         super::four_state_fast_path::analyze_dual_path(&sir_eu, layout, label)
     } else {
@@ -599,6 +691,8 @@ pub(in crate::backend::native) fn compile_unit_refs_with_entry(
             required_state_size,
         },
         pgo_blueprint,
+        aot_pgo_pending,
+        aot_pgo_stats,
     ) = if let Some(mut plan) = dual_path_plan {
         finalize_merged_sir_chain(
             &mut plan.fast_sir,
@@ -667,41 +761,120 @@ pub(in crate::backend::native) fn compile_unit_refs_with_entry(
                 codegen_err(CodegenError::NativePipeline { source })
             }
         })?;
-        (emitted, None)
+        (emitted, None, None, None)
     } else {
-        let capture_pgo = capture_pgo
-            && cfg!(all(target_arch = "x86_64", not(feature = "arm64-codegen")))
-            && !capture_trace
-            && !x86_options.baseline;
-        emit::allocate_owned_prepared_eu(
+        let aot_fn_profile = match pgo {
+            CompilePgoConfig::AotUse { profile, .. } if !x86_options.baseline => profile
+                .get(pgo_name)
+                .map(crate::NativePgoFunctionProfile::to_x86),
+            _ => None,
+        };
+        let allocated = emit::allocate_owned_prepared_eu_with_pgo(
             sir_eu,
             layout,
             four_state,
             label,
             x86_options,
+            aot_fn_profile.as_ref(),
             trace.as_mut(),
             || cancelled(cancel),
         )
-        .and_then(|allocated| {
-            let allocated = match entry_mode {
-                NativeEntryMode::Host => allocated,
-                NativeEntryMode::Region => allocated.into_region(),
-                NativeEntryMode::Dual => allocated.into_dual_entry(),
-            };
-            allocated.emit_for_image_with_pgo(
-                x86_options.arena_base,
-                trace.as_mut(),
-                capture_pgo,
-                || cancelled(cancel),
-            )
-        })
         .map_err(|source| {
             if matches!(source, emit::ChainedEmitError::Cancelled) {
                 codegen_err(CodegenError::Cancelled)
             } else {
                 codegen_err(CodegenError::NativePipeline { source })
             }
-        })?
+        })?;
+        let allocated = match entry_mode {
+            NativeEntryMode::Host => allocated,
+            NativeEntryMode::Region => allocated.into_region(),
+            NativeEntryMode::Dual => allocated.into_dual_entry(),
+        };
+        match pgo {
+            CompilePgoConfig::AotGenerate
+                if !capture_trace && !x86_options.baseline && allocated.aot_pgo_eligible() =>
+            {
+                let (required_state_size, arena_end) = allocated
+                    .state_size_requirements(x86_options.arena_base)
+                    .map_err(|source| {
+                        if matches!(source, emit::ChainedEmitError::Cancelled) {
+                            codegen_err(CodegenError::Cancelled)
+                        } else {
+                            codegen_err(CodegenError::NativePipeline { source })
+                        }
+                    })?;
+                let (pre_ra_cfg_hash, func) =
+                    allocated.into_aot_pgo_function(x86_options.arena_base);
+                let placeholder = emit::ImageEmission {
+                    native: emit::EmitResult {
+                        code: Vec::new(),
+                        text_size: 0,
+                        hot_text_size: 0,
+                        frame_size: 0,
+                        required_state_size: arena_end as u32,
+                        block_offsets: Vec::new(),
+                        required_image_features: 0,
+                        region_entry_offset: None,
+                    },
+                    required_state_size,
+                };
+                (
+                    placeholder,
+                    None,
+                    Some(AotPgoPendingUnit {
+                        pre_ra_cfg_hash,
+                        func,
+                    }),
+                    None,
+                )
+            }
+            CompilePgoConfig::AotUse {
+                hot_pct, report, ..
+            } if !x86_options.baseline => {
+                let emit_options = celox_backend_x86::native::pgo::PgoEmitOptions {
+                    hot_pct,
+                    need_block_offsets: x86_options.diagnostics.perf_map || report,
+                };
+                let (emission, stats) = allocated
+                    .emit_for_image_with_aot_pgo(
+                        x86_options.arena_base,
+                        trace.as_mut(),
+                        aot_fn_profile.as_ref(),
+                        emit_options,
+                        || cancelled(cancel),
+                    )
+                    .map_err(|source| {
+                        if matches!(source, emit::ChainedEmitError::Cancelled) {
+                            codegen_err(CodegenError::Cancelled)
+                        } else {
+                            codegen_err(CodegenError::NativePipeline { source })
+                        }
+                    })?;
+                (emission, None, None, stats)
+            }
+            _ => {
+                let capture_pgo = matches!(pgo, CompilePgoConfig::OnlineCapture)
+                    && cfg!(all(target_arch = "x86_64", not(feature = "arm64-codegen")))
+                    && !capture_trace
+                    && !x86_options.baseline;
+                let (emission, blueprint) = allocated
+                    .emit_for_image_with_pgo(
+                        x86_options.arena_base,
+                        trace.as_mut(),
+                        capture_pgo,
+                        || cancelled(cancel),
+                    )
+                    .map_err(|source| {
+                        if matches!(source, emit::ChainedEmitError::Cancelled) {
+                            codegen_err(CodegenError::Cancelled)
+                        } else {
+                            codegen_err(CodegenError::NativePipeline { source })
+                        }
+                    })?;
+                (emission, blueprint, None, None)
+            }
+        }
     };
     // Cross-codegen emits x86 code but cannot collect online PGO on this host.
     #[cfg(all(feature = "x86_64-codegen", not(target_arch = "x86_64")))]
@@ -710,7 +883,7 @@ pub(in crate::backend::native) fn compile_unit_refs_with_entry(
         feature = "arm64-codegen",
         all(target_arch = "aarch64", not(feature = "x86_64-codegen"))
     ))]
-    let _ = capture_pgo;
+    let _ = (pgo, pgo_name);
     #[cfg(any(
         feature = "arm64-codegen",
         all(target_arch = "aarch64", not(feature = "x86_64-codegen"))
@@ -779,8 +952,28 @@ pub(in crate::backend::native) fn compile_unit_refs_with_entry(
             all(target_arch = "aarch64", not(feature = "x86_64-codegen"))
         ))]
         region_entry_offset: None,
+        #[cfg(any(
+            feature = "x86_64-codegen",
+            all(target_arch = "x86_64", not(feature = "arm64-codegen"))
+        ))]
+        hot_text_size: emit_result.hot_text_size,
+        #[cfg(any(
+            feature = "arm64-codegen",
+            all(target_arch = "aarch64", not(feature = "x86_64-codegen"))
+        ))]
+        hot_text_size: emit_result.text_size,
         #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
         pgo: pgo_blueprint,
+        #[cfg(any(
+            feature = "x86_64-codegen",
+            all(target_arch = "x86_64", not(feature = "arm64-codegen"))
+        ))]
+        aot_pgo_pending,
+        #[cfg(any(
+            feature = "x86_64-codegen",
+            all(target_arch = "x86_64", not(feature = "arm64-codegen"))
+        ))]
+        aot_pgo_stats,
     })
 }
 
@@ -843,7 +1036,50 @@ pub(in crate::backend::native) fn append_native_code(
         .checked_add(NATIVE_CODE_ENTRY_ALIGNMENT - 1)
         .map(|value| value & !(NATIVE_CODE_ENTRY_ALIGNMENT - 1))
         .ok_or_else(|| codegen_message("packed native code image alignment overflow"))?;
-    image.resize(offset, 0);
+    append_native_code_at(image, entries, image_symbols, name, compiled, offset, 0)
+}
+
+/// Append a hot native function with 4 KiB VIPT L1i cache-set coloring
+/// (`target_mod = hot_cursor % 4096`) and `0xCC` trap padding so hot functions
+/// do not collide on L1i sets even when cold tails sit between them.
+#[cfg(any(
+    feature = "x86_64-codegen",
+    all(target_arch = "x86_64", not(feature = "arm64-codegen"))
+))]
+pub(in crate::backend::native) fn append_native_code_colored(
+    image: &mut Vec<u8>,
+    entries: &mut Vec<NativeCodeEntry>,
+    image_symbols: &mut Vec<NativeCodeSymbol>,
+    name: String,
+    compiled: &CompiledNativeFunction,
+    hot_cursor: &mut usize,
+) -> Result<usize, SimulatorError> {
+    let target_mod = *hot_cursor % 4096;
+    let cur_mod = image.len() % 4096;
+    let align_pad = if target_mod >= cur_mod {
+        target_mod - cur_mod
+    } else {
+        4096 - cur_mod + target_mod
+    };
+    let offset = image
+        .len()
+        .checked_add(align_pad)
+        .ok_or_else(|| codegen_message("packed native code image alignment overflow"))?;
+    let res = append_native_code_at(image, entries, image_symbols, name, compiled, offset, 0xCC)?;
+    *hot_cursor = hot_cursor.saturating_add(compiled.hot_text_size.max(1).next_multiple_of(64));
+    Ok(res)
+}
+
+fn append_native_code_at(
+    image: &mut Vec<u8>,
+    entries: &mut Vec<NativeCodeEntry>,
+    image_symbols: &mut Vec<NativeCodeSymbol>,
+    name: String,
+    compiled: &CompiledNativeFunction,
+    offset: usize,
+    pad_byte: u8,
+) -> Result<usize, SimulatorError> {
+    image.resize(offset, pad_byte);
     let end = offset
         .checked_add(compiled.code.len())
         .ok_or_else(|| codegen_message("packed native code image size overflow"))?;

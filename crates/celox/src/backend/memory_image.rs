@@ -159,6 +159,16 @@ impl MemoryImage {
         unsafe { std::slice::from_raw_parts_mut(self.as_mut_ptr(), self.logical_words) }
     }
 
+    #[cfg_attr(
+        not(all(target_arch = "x86_64", not(feature = "arm64-codegen"))),
+        allow(dead_code)
+    )]
+    pub(crate) fn as_bytes(&self) -> &[u8] {
+        let words = self.as_slice();
+        // SAFETY: the words are initialized, and bytes have no alignment.
+        unsafe { std::slice::from_raw_parts(words.as_ptr().cast(), words.len() * 8) }
+    }
+
     pub(crate) fn as_mut_bytes(&mut self) -> &mut [u8] {
         let words = self.as_mut_slice();
         // SAFETY: the words are initialized, and bytes have no alignment.

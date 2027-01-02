@@ -2023,6 +2023,12 @@ impl<B: SimBackend> Simulation<B> {
         self.simulator.activation_profile()
     }
 
+    /// Export the collected offline AOT PGO profile when built with
+    /// [`crate::SimulatorBuilder::pgo_profile_generate`].
+    pub fn pgo_profile(&self) -> Option<crate::NativePgoProfile> {
+        self.simulator.pgo_profile()
+    }
+
     /// Returns all ports of the top-level module.
     pub fn named_signals(&self) -> Vec<NamedSignal> {
         self.simulator.named_signals()

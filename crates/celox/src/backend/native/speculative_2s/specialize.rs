@@ -2071,8 +2071,28 @@ fn emit_specialized_sir(
         ))]
         required_native_features: 0,
         region_entry_offset: None,
+        #[cfg(any(
+            feature = "x86_64-codegen",
+            all(target_arch = "x86_64", not(feature = "arm64-codegen"))
+        ))]
+        hot_text_size: emit_result.hot_text_size,
+        #[cfg(any(
+            feature = "arm64-codegen",
+            all(target_arch = "aarch64", not(feature = "x86_64-codegen"))
+        ))]
+        hot_text_size: emit_result.text_size,
         #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
         pgo: None,
+        #[cfg(any(
+            feature = "x86_64-codegen",
+            all(target_arch = "x86_64", not(feature = "arm64-codegen"))
+        ))]
+        aot_pgo_pending: None,
+        #[cfg(any(
+            feature = "x86_64-codegen",
+            all(target_arch = "x86_64", not(feature = "arm64-codegen"))
+        ))]
+        aot_pgo_stats: None,
     })
 }
 
