@@ -337,7 +337,7 @@ endmodule
                     initial clk = 1'b0;
                     initial count = 8'd0;
                     always #5 clk = ~clk;
-                    always_ff @(posedge clk) count <= count + 8'd1;
+                    always @(posedge clk) count <= count + 8'd1;
                 endmodule
             "#)
   (top Top)
@@ -356,7 +356,7 @@ endmodule
                     logic [7:0] d = 8'd0;
                     initial q = 8'd0;
                     always #5 clk = ~clk;
-                    always_ff @(posedge clk) q <= d;
+                    always @(posedge clk) q <= d;
                     initial begin
                         d = 8'd1;
                         @(posedge clk);
@@ -748,7 +748,7 @@ endmodule
 (case four_state_edges_count_transitions_through_unknown
   (source "four_state_edges.sv" #"
                 module Top(input logic host_clk, output logic [7:0] host_count, output logic [7:0] pos, output logic [7:0] neg, output logic [7:0] any);
-                    always_ff @(posedge host_clk) host_count <= host_count + 1;
+                    always @(posedge host_clk) host_count <= host_count + 1;
                     logic s = 1'b0;
                     initial begin
                         host_count = 8'd0;
@@ -2161,7 +2161,7 @@ module Top(input bit clk,output bit[7:0]seen);bit q;Child c(clk,q);initial forev
                     initial p = 1'b0;
                     initial count = 8'd0;
                     always begin #10 p = 1'b1; #0 p = 1'b0; end
-                    always_ff @(posedge p) count <= count + 8'd1;
+                    always @(posedge p) count <= count + 8'd1;
                 endmodule
             "#)
   (top Top)
@@ -2235,7 +2235,7 @@ module Top(input bit clk,output bit[7:0]seen);bit q;Child c(clk,q);initial forev
                     initial count = 8'd0;
                     always #(half) clk = ~clk;
                     initial #37 half = 8'd10;
-                    always_ff @(posedge clk) count <= count + 8'd1;
+                    always @(posedge clk) count <= count + 8'd1;
                 endmodule
             "#)
   (top Top)
@@ -2287,11 +2287,11 @@ module Top(input bit clk,output bit[7:0]seen);bit q;Child c(clk,q);initial forev
                         a_count = 8'd0;
                         b_count = 8'd0;
                     end
-                    always_ff @(posedge a) begin
+                    always @(posedge a) begin
                         a_count <= a_count + 8'd1;
                         a_seen <= b_count;
                     end
-                    always_ff @(posedge b) begin
+                    always @(posedge b) begin
                         b_count <= b_count + 8'd1;
                         b_seen <= a_count;
                     end
@@ -2370,7 +2370,7 @@ module Top(input bit clk,output bit[7:0]seen);bit q;Child c(clk,q);initial forev
                     logic clk = 1'b0;
                     initial count = 8'd0;
                     always #5 clk = ~clk;
-                    always_ff @(posedge clk) count <= count + 8'd1;
+                    always @(posedge clk) count <= count + 8'd1;
                     initial #27 $finish;
                 endmodule
             "#)

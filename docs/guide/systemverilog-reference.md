@@ -335,7 +335,7 @@ Per-code settings in [`[diagnostics]`](./celox-toml.md#diagnostics) take precede
 | `interface_array_query` | `$size` on fixed-size interface arrays and their subarrays. |
 | `interface_array_parameter` | Parameter shorthand such as `bus.WIDTH` on an interface array. |
 | `unpacked_port_default` | Constant unpacked array defaults on `input` ports (23.2.2.4). |
-| `multiple_always_ff_drivers` | Memory shared between `always_ff` and another edge-triggered process. |
+| `multiple_always_ff_drivers` | Overlapping writes by `always_ff` and an explicit `initial` block, or memory shared by `always_ff` and another edge-triggered process. |
 | `packed_to_unpacked_assignment` | For fixed-size unpacked arrays, copy a packed value of equal width bit for bit, or fill each element with an unbased unsized literal. Also applies to port connections (7.6, 10.8). |
 | `nonstandard_force_target` | Procedural `force` and `release` on constant bit or part selects and members of variables, or constant-index elements and their selects in fixed-size unpacked arrays of packed integrals (10.6.2). Array elements may also trigger `forced_array` for control size. |
 | `psprintf_alias` | Treat `$psprintf` as `$sformatf`. |
