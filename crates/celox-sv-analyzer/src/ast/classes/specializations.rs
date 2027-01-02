@@ -534,17 +534,14 @@ fn declaration_scope_of(
                 && let Some(parent) = session.foreign.declarations(base)
             {
                 scope.env.extend(parent.env.clone());
-                scope.literals.extend(parent.literals.clone());
+                apply_foreign_declarations(
+                    &parent,
+                    Some(&mut scope.literals),
+                    Some(&mut scope.constant_types),
+                );
                 scope
                     .nonconstant_members
                     .extend(parent.nonconstant_members.iter().cloned());
-                extend_constant_types(
-                    &mut scope.constant_types,
-                    &parent.env,
-                    parent.types.keys().map(String::as_str),
-                    &parent.constant_types,
-                    &parent.nonconstant_members,
-                );
             }
         }
         extend_constant_types(
@@ -558,7 +555,9 @@ fn declaration_scope_of(
             .nonconstant_members
             .extend(specialization.nonconstant_members.iter().cloned());
         scope.env.extend(specialization.declared_env.clone());
-        scope.literals.extend(specialization.literals.clone());
+        // An importing unit must see the same shadowing as a use
+        // inside the unit declaring the class.
+        extend_class_literals(&mut scope.literals, &specialization);
     }
     scope.types = members.get(name).cloned().unwrap_or_default();
     scope
@@ -3000,7 +2999,7 @@ fn argument_spelling(native: &celox_sv_syntax::Declarations, arguments: &[Argume
 fn apply_foreign_declarations(
     parent: &super::foreign::DeclarationScope,
     literals: Option<&mut HashMap<String, Expr>>,
-    constant_types: Option<&mut ConstantTypes>,
+    constant_types: Option<&mut impl ConstantTypeTable>,
 ) {
     if let Some(literals) = literals {
         for key in parent
@@ -3022,6 +3021,27 @@ fn apply_foreign_declarations(
             &parent.nonconstant_members,
         );
     }
+}
+
+/// Constants visible through a class, including inherited enum labels.
+/// Exclude names declared only in the scope surrounding that class.
+pub(in crate::ast) fn class_literals(session: &Session, class: &str) -> HashMap<String, Expr> {
+    let mut literals = HashMap::default();
+    apply_class_lineage(session, class, Some(&mut literals), None);
+    literals
+}
+
+fn extend_class_literals(literals: &mut HashMap<String, Expr>, spec: &Specialization) {
+    for key in spec
+        .hidden
+        .iter()
+        .chain(spec.declared_env.keys())
+        .chain(spec.declared_aliases.keys())
+        .chain(spec.nonconstant_members.iter())
+    {
+        literals.remove(key);
+    }
+    literals.extend(spec.literals.clone());
 }
 
 /// Apply the declared literals and constant types of `class` and its ancestors
@@ -3054,16 +3074,7 @@ fn apply_class_lineage(
             }
         }
         if let Some(literals) = literals.as_deref_mut() {
-            for key in spec
-                .hidden
-                .iter()
-                .chain(spec.declared_env.keys())
-                .chain(spec.declared_aliases.keys())
-                .chain(spec.nonconstant_members.iter())
-            {
-                literals.remove(key);
-            }
-            literals.extend(spec.literals.clone());
+            extend_class_literals(literals, &spec);
         }
         if let Some(constant_types) = constant_types.as_deref_mut() {
             extend_constant_types(

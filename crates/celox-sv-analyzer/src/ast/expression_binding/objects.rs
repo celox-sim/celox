@@ -2249,6 +2249,7 @@ fn scope_randomize_with(
                 session,
                 &[],
                 &classes::constraints::Names {
+                    inline_literals: None,
                     dimensions,
                     lineage: &[],
                     scopes: &[],
@@ -2895,10 +2896,13 @@ pub(super) fn randomize_with(
     });
     // A listed name resolves into the class, so one the class does not
     // declare is an error, never a name of the caller (18.7).
+    let mut literals = classes::specializations::class_literals(session, owner);
+    if let Some(listed) = &listed {
+        literals.retain(|name, _| listed.contains(name));
+    }
     if let Some(missing) = restricted.into_iter().flatten().find(|name| {
-        class
-            .member(&instances::normalize_identifier(&name.spelling))
-            .is_none()
+        let name = instances::normalize_identifier(&name.spelling);
+        class.member(&name).is_none() && !literals.contains_key(&name)
     }) {
         return Err(AnalyzerError::Parse(format!(
             "`{}` in the restricted constraint block `with (...)` is not a member of class \
@@ -2907,7 +2911,9 @@ pub(super) fn randomize_with(
         )));
     }
     let owned = |name: &str| {
-        class.member(name).is_some() && listed.as_ref().is_none_or(|listed| listed.contains(name))
+        literals.contains_key(name)
+            || (class.member(name).is_some()
+                && listed.as_ref().is_none_or(|listed| listed.contains(name)))
     };
     // The caller's variable through which the call names its object, as
     // `h` of `h.randomize() with {...}`, when its name resolves in the
@@ -2991,6 +2997,7 @@ pub(super) fn randomize_with(
                 session,
                 &class.properties,
                 &classes::constraints::Names {
+                    inline_literals: Some(&literals),
                     dimensions,
                     lineage: &class.lineage,
                     scopes: &scopes,

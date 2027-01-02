@@ -1693,6 +1693,9 @@ fn accessible(
 /// the rand ones it solves in the object's slots, and the class's lineage,
 /// which tells which of them a name denotes (see `classes::member`).
 pub(in crate::ast) struct Names<'a> {
+    /// Constants of the randomized class visible to bare names in a
+    /// `with` clause after applying its optional identifier list (18.7).
+    pub inline_literals: Option<&'a HashMap<String, Expr>>,
     /// The type names and parameters visible where the constraint is written.
     pub dimensions: &'a PackedDimensions,
     pub lineage: &'a [String],
@@ -2706,6 +2709,25 @@ fn solver_element(
         && field_type(&container.element, true, tree, session, env).is_ok()
 }
 
+fn class_constant(value: &Expr) -> Result<Typed, String> {
+    let Expr::Literal(text) = value else {
+        return Err("integral class constant in an inline constraint".into());
+    };
+    constraint_literal(text)
+}
+
+fn constraint_literal(text: &str) -> Result<Typed, String> {
+    let literal = typecheck::parse_integral_literal(text).ok_or("integral constraint literal")?;
+    if literal.width > 65_536 || literal.mask != BigUint::default() {
+        return Err("constraint literal wider than 65536 bits or containing X/Z".into());
+    }
+    Ok(Typed {
+        kind: Kind::Leaf(literal_term(literal.width as u32, &literal.value)),
+        width: literal.width as u32,
+        signed: literal.signed,
+    })
+}
+
 /// The value of member `name` of the class whose lineage, from the class
 /// on, is `lineage`, if it is a property of the class (IEEE 1800-2023 18.5):
 /// the variable of an instance or a static rand one, the value of another
@@ -3366,7 +3388,13 @@ pub(in crate::ast) fn bind_inputs(
             }
             ExprKind::Name(name) => {
                 let name = instances::normalize_identifier(&name.spelling);
-                if let Some((member, lineage)) = member_name(id, native, names, inputs, loops)?
+                // Visible constants already account for shadowing by class
+                // properties. Searching the fields first could find a
+                // base property hidden by a derived enum literal (8.14).
+                if let Some(value) = names.inline_literals.and_then(|values| values.get(&name)) {
+                    class_constant(value)?
+                } else if let Some((member, lineage)) =
+                    member_name(id, native, names, inputs, loops)?
                     && let Some(member) =
                         class_member(&member, lineage, tree, session, properties, names, env)?
                 {
@@ -3550,8 +3578,20 @@ pub(in crate::ast) fn bind_inputs(
             ExprKind::Member { .. } if member_name(id, native, names, inputs, loops)?.is_some() => {
                 let (member, lineage) =
                     member_name(id, native, names, inputs, loops)?.expect("a member name");
-                class_member(&member, lineage, tree, session, properties, names, env)?
-                    .ok_or_else(|| format!("constraint variable `{member}`"))?
+                // The qualifier may select a base with a constant hidden
+                // in the class of the randomized handle (18.7).
+                if let Some(class) = lineage.first()
+                    && let Some(value) =
+                        super::specializations::class_literals(session, class).get(&member)
+                {
+                    class_constant(value)?
+                } else if let Some(value) =
+                    class_member(&member, lineage, tree, session, properties, names, env)?
+                {
+                    value
+                } else {
+                    return Err(format!("constraint variable `{member}`"));
+                }
             }
             ExprKind::Member {
                 expression,
@@ -3622,16 +3662,7 @@ pub(in crate::ast) fn bind_inputs(
                 {
                     return Err("unbased unsized X/Z constraint literal".into());
                 }
-                let literal =
-                    typecheck::parse_integral_literal(text).ok_or("integral constraint literal")?;
-                if literal.width > 65_536 || literal.mask != BigUint::default() {
-                    return Err("constraint literal wider than 65536 bits or containing X/Z".into());
-                }
-                Typed {
-                    kind: Kind::Leaf(literal_term(literal.width as u32, &literal.value)),
-                    width: literal.width as u32,
-                    signed: literal.signed,
-                }
+                constraint_literal(text)?
             }
             ExprKind::Unary {
                 operator,
