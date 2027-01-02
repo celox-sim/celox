@@ -2160,6 +2160,7 @@ fn lay_out_shared_class(
     );
     let scopes = scope_identifiers(tree, session, &lineage);
     let names = constraints::Names {
+        inline_literals: None,
         dimensions: &context,
         lineage: &lineage,
         scopes: &scopes,
