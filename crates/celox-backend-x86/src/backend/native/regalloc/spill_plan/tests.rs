@@ -687,6 +687,7 @@ fn assert_lazy_exit_costs_match(
             recipes,
             translations,
             block,
+            pgo: None,
             cache: HashMap::default(),
         };
         assert!(lazy.cache.is_empty());
@@ -2165,4 +2166,190 @@ fn delta_sets_match_an_ordered_set_under_changes() {
 
 fn materialize(set: &LogicalSet) -> LogicalSet {
     LogicalSet::from_sorted(set.iter().copied().collect())
+}
+
+#[test]
+fn pgo_join_retention_favors_hot_predecessor_over_cold_predecessor() {
+    let mut vregs = VRegAllocator::new();
+    let cond = vregs.alloc();
+    let hot_val = vregs.alloc();
+    let cold_val = vregs.alloc();
+    let mut func = MFunction::new(vregs, vec![SpillDesc::transient(); 3]);
+
+    let mut entry = MBlock::new(BlockId(0));
+    entry.push(MInst::LoadImm {
+        dst: cond,
+        value: 1,
+    });
+    entry.push(MInst::LoadImm {
+        dst: hot_val,
+        value: 10,
+    });
+    entry.push(MInst::LoadImm {
+        dst: cold_val,
+        value: 20,
+    });
+    entry.push(MInst::Branch {
+        cond,
+        true_bb: BlockId(1),
+        false_bb: BlockId(2),
+    });
+
+    let mut hot_pred = MBlock::new(BlockId(1));
+    hot_pred.push(MInst::Jump { target: BlockId(3) });
+
+    let mut cold_pred = MBlock::new(BlockId(2));
+    cold_pred.push(MInst::Jump { target: BlockId(3) });
+
+    let mut join = MBlock::new(BlockId(3));
+    join.push(MInst::Store {
+        base: BaseReg::SimState,
+        offset: 0,
+        src: hot_val,
+        size: OpSize::S64,
+    });
+    join.push(MInst::Store {
+        base: BaseReg::SimState,
+        offset: 8,
+        src: cold_val,
+        size: OpSize::S64,
+    });
+    join.push(MInst::Return);
+
+    func.push_block(entry);
+    func.push_block(hot_pred);
+    func.push_block(cold_pred);
+    func.push_block(join);
+
+    let cfg = super::super::cfg::normalize(&mut func).unwrap();
+    let next_use = super::super::next_use::analyze(&func, &cfg).unwrap();
+    let recipes = PlanningRecipes::stack_only(func.vregs.count());
+    let logical = LogicalValues::build(&func);
+    let edge_translations = EdgeTranslations::build(&func, &cfg, &logical).unwrap();
+
+    let hot_bi = cfg.block_index[&BlockId(1)];
+    let cold_bi = cfg.block_index[&BlockId(2)];
+    let join_bi = cfg.block_index[&BlockId(3)];
+
+    let mut plan = SpillPlan {
+        logical,
+        homes: SpillHomes::build(&func).unwrap(),
+        point_ops: Vec::new(),
+        edge_ops: BTreeMap::new(),
+        recipe_reloads: BTreeSet::new(),
+        recipe_homes: BTreeSet::new(),
+        state_homes: BTreeMap::new(),
+        state_reload_recipes: BTreeMap::new(),
+        w_entry: vec![LogicalSet::new(); func.blocks.len()],
+        w_exit: vec![LogicalSet::new(); func.blocks.len()],
+        s_entry: vec![LogicalSet::new(); func.blocks.len()],
+        s_exit: vec![LogicalSet::new(); func.blocks.len()],
+    };
+    // `hot_val` is resident on hot_pred only; `cold_val` is resident on cold_pred only.
+    plan.w_exit[hot_bi].insert(LogicalValue(hot_val.0));
+    plan.w_exit[cold_bi].insert(LogicalValue(cold_val.0));
+
+    let mut block_counts = vec![0u64; func.blocks.len()];
+    block_counts[0] = 10_000;
+    block_counts[hot_bi] = 10_000;
+    block_counts[cold_bi] = 0;
+    block_counts[join_bi] = 10_000;
+    let pgo = RegallocPgoWeights::build(&cfg, &block_counts).expect("weights");
+
+    let retained = init_usual_with_pgo(
+        &func,
+        &cfg,
+        &next_use,
+        &recipes,
+        &plan,
+        &edge_translations,
+        join_bi,
+        1,
+        Some(&pgo),
+    );
+    assert!(retained.contains(&LogicalValue(hot_val.0)));
+    assert!(!retained.contains(&LogicalValue(cold_val.0)));
+}
+
+#[test]
+fn pgo_exit_reload_costs_weight_hot_successor_over_cold_successor() {
+    let mut vregs = VRegAllocator::new();
+    let cond = vregs.alloc();
+    let hot_val = vregs.alloc();
+    let cold_val = vregs.alloc();
+    let mut func = MFunction::new(vregs, vec![SpillDesc::transient(); 3]);
+
+    let mut entry = MBlock::new(BlockId(0));
+    entry.push(MInst::LoadImm {
+        dst: cond,
+        value: 1,
+    });
+    entry.push(MInst::LoadImm {
+        dst: hot_val,
+        value: 10,
+    });
+    entry.push(MInst::LoadImm {
+        dst: cold_val,
+        value: 20,
+    });
+    entry.push(MInst::Branch {
+        cond,
+        true_bb: BlockId(1),
+        false_bb: BlockId(2),
+    });
+
+    let mut hot_succ = MBlock::new(BlockId(1));
+    hot_succ.push(MInst::Store {
+        base: BaseReg::SimState,
+        offset: 0,
+        src: hot_val,
+        size: OpSize::S64,
+    });
+    hot_succ.push(MInst::Return);
+
+    let mut cold_succ = MBlock::new(BlockId(2));
+    cold_succ.push(MInst::Store {
+        base: BaseReg::SimState,
+        offset: 8,
+        src: cold_val,
+        size: OpSize::S64,
+    });
+    cold_succ.push(MInst::Return);
+
+    func.push_block(entry);
+    func.push_block(hot_succ);
+    func.push_block(cold_succ);
+
+    let cfg = super::super::cfg::normalize(&mut func).unwrap();
+    let next_use = super::super::next_use::analyze(&func, &cfg).unwrap();
+    let recipes = PlanningRecipes::stack_only(func.vregs.count());
+    let logical = LogicalValues::build(&func);
+    let translations = EdgeTranslations::build(&func, &cfg, &logical).unwrap();
+
+    let profile = crate::native::pgo::PgoFunctionProfile {
+        name: "exit_weight_test".into(),
+        pre_ra_cfg_hash: 0,
+        post_ra_cfg_hash: 0,
+        block_ids: vec![0, 1, 2],
+        block_counts: vec![10_000, 10_000, 0],
+    };
+    let block_counts = profile.map_block_counts_for_cfg(&func).expect("map counts");
+    let pgo = RegallocPgoWeights::build(&cfg, &block_counts).expect("weights");
+
+    let mut lazy = LazyExitReloadCosts {
+        func: &func,
+        cfg: &cfg,
+        next_use: &next_use,
+        recipes: &recipes,
+        translations: &translations,
+        block: 0,
+        pgo: Some(&pgo),
+        cache: HashMap::default(),
+    };
+    let hot_cost = lazy.cost(LogicalValue(hot_val.0));
+    let cold_cost = lazy.cost(LogicalValue(cold_val.0));
+    assert!(
+        hot_cost >= cold_cost * 128,
+        "expected hot successor reload cost ({hot_cost}) to dominate cold ({cold_cost})"
+    );
 }

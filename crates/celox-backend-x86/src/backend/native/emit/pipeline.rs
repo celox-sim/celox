@@ -71,6 +71,7 @@ pub struct AllocatedFunction {
     function: MFunction,
     allocation: crate::native::regalloc::RegallocResult,
     destruction: SsaDestructionPlan,
+    pre_ra_cfg_hash: u64,
     semantic_size: usize,
     image_size: usize,
     scratch: Option<std::ops::Range<usize>>,
@@ -98,6 +99,33 @@ pub fn allocate_owned_prepared_eu(
         four_state,
         label,
         options,
+        None,
+        trace,
+        is_cancelled,
+    )
+}
+
+/// Perform all allocation work with an optional offline AOT PGO profile that
+/// guides register allocation spill/reload placement when its pre-RA CFG
+/// fingerprint matches.
+#[allow(clippy::too_many_arguments)]
+pub fn allocate_owned_prepared_eu_with_pgo(
+    sir_eu: crate::ExecutionUnit<crate::RegionedAbsoluteAddr>,
+    layout: &crate::MemoryLayout,
+    four_state: bool,
+    label: &str,
+    options: &crate::X86BackendOptions,
+    aot_pgo_profile: Option<&crate::native::pgo::PgoFunctionProfile>,
+    trace: Option<&mut NativeFunctionTrace>,
+    is_cancelled: impl Fn() -> bool,
+) -> Result<AllocatedFunction, ChainedEmitError> {
+    allocate_prepared_eu_inner(
+        std::borrow::Cow::Owned(sir_eu),
+        layout,
+        four_state,
+        label,
+        options,
+        aot_pgo_profile,
         trace,
         is_cancelled,
     )
@@ -118,18 +146,21 @@ fn emit_prepared_eu_inner(
         four_state,
         label,
         options,
+        None,
         trace.as_deref_mut(),
         &is_cancelled,
     )?;
     allocated.emit(options.arena_base, trace, is_cancelled)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn allocate_prepared_eu_inner(
     sir_eu: std::borrow::Cow<'_, crate::ExecutionUnit<crate::RegionedAbsoluteAddr>>,
     layout: &crate::MemoryLayout,
     four_state: bool,
     label: &str,
     options: &crate::X86BackendOptions,
+    aot_pgo_profile: Option<&crate::native::pgo::PgoFunctionProfile>,
     mut trace: Option<&mut NativeFunctionTrace>,
     is_cancelled: impl Fn() -> bool,
 ) -> Result<AllocatedFunction, ChainedEmitError> {
@@ -333,13 +364,17 @@ fn allocate_prepared_eu_inner(
     } else {
         regalloc::RegallocStrategy::Optimizing
     };
-    let ra = regalloc::run_regalloc_for_codegen(
+    let pre_ra_cfg_hash = crate::native::pgo::compute_cfg_hash(&mfunc);
+    let matched_regalloc_profile =
+        aot_pgo_profile.filter(|profile| profile.pre_ra_cfg_hash == pre_ra_cfg_hash);
+    let ra = regalloc::run_regalloc_for_codegen_with_pgo(
         &mut mfunc,
         label,
         regalloc_trace.as_mut(),
         diagnostics,
         options.native_tick_loop,
         strategy,
+        matched_regalloc_profile,
         is_cancelled,
     )
     .map_err(|error| {
@@ -439,6 +474,7 @@ fn allocate_prepared_eu_inner(
         function: mfunc,
         allocation: ra,
         destruction: ssa_destruction,
+        pre_ra_cfg_hash,
         semantic_size,
         image_size: layout.merged_total_size,
         scratch: layout.embedded_scratch(),
@@ -524,11 +560,137 @@ impl AllocatedFunction {
         Ok((emission, pgo))
     }
 
+    /// Structural CFG fingerprint computed immediately before register
+    /// allocation, used to match offline AOT PGO profiles safely.
+    pub fn pre_ra_cfg_hash(&self) -> u64 {
+        self.pre_ra_cfg_hash
+    }
+
     /// Whether this allocated function is a worthwhile online JIT-PGO target.
     pub fn pgo_eligible(&self) -> bool {
         self.function.frame_window.is_none()
             && !self.tick_loop
             && self.function.blocks.len() >= crate::native::pgo::MIN_PGO_BLOCKS
+    }
+
+    /// Whether this allocated function can be instrumented and optimized by
+    /// offline AOT PGO (including small functions for whole-image ordering and
+    /// Veryl `tick_loop` kernels).
+    pub fn aot_pgo_eligible(&self) -> bool {
+        self.function.frame_window.is_none() && !self.function.blocks.is_empty()
+    }
+
+    /// Compute the exact `(required_state_size, arena_end)` byte requirements
+    /// of this function without running machine-code emission (used by offline
+    /// AOT PGO instrumentation to place the shared `u64` counter buffer above
+    /// every function's arena).
+    pub fn state_size_requirements(
+        &self,
+        arena_base: Option<usize>,
+    ) -> Result<(usize, usize), ChainedEmitError> {
+        let start = if let Some(range) = &self.scratch {
+            let fail = || {
+                EmitError::from(EmitInputError::new(
+                    "EMIT.NATIVE_ARENA_RANGE",
+                    None,
+                    None,
+                    None,
+                    "native arena exceeds reserved scratch",
+                ))
+            };
+            if range.is_empty()
+                || range.start < celox_state_layout::STATE_HEADER_SIZE
+                || range.end > self.image_size
+                || arena_base.is_some_and(|base| base > range.end)
+            {
+                return Err(fail().into());
+            }
+            range.start
+        } else {
+            self.semantic_size
+        };
+        let state_size = start.max(arena_base.unwrap_or_default());
+        let arena_end = NativeArenaLayout::required_state_size(
+            &self.function,
+            &self.allocation.assignment,
+            state_size,
+            self.allocation.spill_frame_size,
+            self.tick_loop,
+        )
+        .map_err(EmitError::from)? as usize;
+        if let Some(range) = &self.scratch
+            && arena_end > range.end
+        {
+            return Err(EmitError::from(EmitInputError::new(
+                "EMIT.NATIVE_ARENA_RANGE",
+                None,
+                None,
+                None,
+                "native arena exceeds reserved scratch",
+            ))
+            .into());
+        }
+        Ok((self.image_size.max(arena_end), arena_end))
+    }
+
+    /// Consume this allocated function into a [`crate::native::pgo::PgoFunction`]
+    /// blueprint without emitting uninstrumented machine code first (used by
+    /// offline AOT PGO `--pgo-profile-generate` builds).
+    pub fn into_aot_pgo_function(
+        self,
+        arena_base: Option<usize>,
+    ) -> (u64, crate::native::pgo::PgoFunction) {
+        let pre_ra_cfg_hash = self.pre_ra_cfg_hash;
+        (pre_ra_cfg_hash, self.into_pgo_function(arena_base))
+    }
+
+    /// Emit machine code directly with an offline AOT PGO profile when the
+    /// profile matches `self.pre_ra_cfg_hash` and recorded `entry_count > 0`.
+    /// Falls back cleanly to standard unprofiled emission when the function is
+    /// unexecuted, unprofiled, or has a mismatched CFG fingerprint.
+    pub fn emit_for_image_with_aot_pgo(
+        self,
+        arena_base: Option<usize>,
+        trace: Option<&mut NativeFunctionTrace>,
+        profile: Option<&crate::native::pgo::PgoFunctionProfile>,
+        options: crate::native::pgo::PgoEmitOptions,
+        is_cancelled: impl Fn() -> bool,
+    ) -> Result<(ImageEmission, Option<crate::native::pgo::PgoEmitStats>), ChainedEmitError> {
+        if self.aot_pgo_eligible()
+            && let Some(fn_profile) = profile
+            && fn_profile.pre_ra_cfg_hash == self.pre_ra_cfg_hash
+            && fn_profile.entry_count() > 0
+            && let Some(reconstructed) = fn_profile.reconstruct_for_post_ra(&self.function)
+            && reconstructed.entry_count() > 0
+        {
+            let mut emit_options = options;
+            if trace.is_some() {
+                emit_options.need_block_offsets = true;
+            }
+            let pgo_fn = self.into_pgo_function(arena_base);
+            let (emission, stats) = match pgo_fn.emit_pgo_with_profile(
+                reconstructed,
+                emit_options,
+                false,
+                &is_cancelled,
+            )? {
+                Some((emission, stats)) => (emission, Some(stats)),
+                None => (
+                    pgo_fn.emit_plain(emit_options.need_block_offsets, &is_cancelled)?,
+                    None,
+                ),
+            };
+            if let Some(trace) = trace {
+                trace.disassembly = disassemble_with_block_offsets(
+                    &emission.native.code[..emission.native.text_size],
+                    0,
+                    &emission.native.block_offsets,
+                );
+            }
+            return Ok((emission, stats));
+        }
+        let emission = self.emit_for_image_ref(arena_base, trace, is_cancelled)?;
+        Ok((emission, None))
     }
 
     fn into_pgo_function(mut self, arena_base: Option<usize>) -> crate::native::pgo::PgoFunction {

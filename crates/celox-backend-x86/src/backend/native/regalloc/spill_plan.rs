@@ -369,6 +369,119 @@ impl EdgeTranslations {
     }
 }
 
+#[derive(Debug)]
+pub(super) struct RegallocPgoWeights {
+    block_counts: Vec<u64>,
+    /// Precomputed edge weights `(predecessor, successor) -> count` for blocks
+    /// with multiple predecessors or multiple successors.
+    edge_counts: HashMap<(usize, usize), u64>,
+}
+
+impl RegallocPgoWeights {
+    pub(super) const JOIN_SCALE: u128 = 1024;
+    pub(super) const EXIT_SCALE: u32 = 256;
+
+    pub(super) fn build(cfg: &NormalizedCfg, block_counts: &[u64]) -> Option<Self> {
+        if block_counts.len() != cfg.successors.len()
+            || block_counts.first().copied().unwrap_or(0) == 0
+        {
+            return None;
+        }
+        let mut edge_counts = HashMap::<(usize, usize), u64>::default();
+        for (u, succs) in cfg.successors.iter().enumerate() {
+            let cu = block_counts[u];
+            if succs.len() == 1 {
+                edge_counts.insert((u, succs[0]), cu);
+            } else if succs.len() == 2 {
+                let s0 = succs[0];
+                let s1 = succs[1];
+                let (w0, w1) = if s0 == s1 {
+                    (cu, 0)
+                } else if cfg.predecessors[s0].len() == 1 && cfg.predecessors[s1].len() == 1 {
+                    (block_counts[s0].min(cu), block_counts[s1].min(cu))
+                } else if cfg.predecessors[s0].len() == 1 {
+                    let w0 = block_counts[s0].min(cu);
+                    (w0, cu.saturating_sub(w0))
+                } else if cfg.predecessors[s1].len() == 1 {
+                    let w1 = block_counts[s1].min(cu);
+                    (cu.saturating_sub(w1), w1)
+                } else {
+                    let c0 = block_counts[s0];
+                    let c1 = block_counts[s1];
+                    let sum = c0.saturating_add(c1);
+                    if sum == 0 || cu == 0 {
+                        (0, 0)
+                    } else {
+                        let w0 = ((u128::from(cu) * u128::from(c0)) / u128::from(sum)) as u64;
+                        (w0, cu.saturating_sub(w0))
+                    }
+                };
+                edge_counts.insert((u, s0), w0);
+                if s0 != s1 {
+                    edge_counts.insert((u, s1), w1);
+                }
+            } else if succs.len() > 2 {
+                let mut remaining = cu;
+                let mut shared = Vec::new();
+                for &v in succs {
+                    if cfg.predecessors[v].len() == 1 {
+                        let w = block_counts[v].min(remaining);
+                        remaining = remaining.saturating_sub(w);
+                        edge_counts.insert((u, v), w);
+                    } else {
+                        shared.push(v);
+                    }
+                }
+                if !shared.is_empty() {
+                    let denom: u128 = shared.iter().map(|&v| u128::from(block_counts[v])).sum();
+                    let mut left = remaining;
+                    for (idx, v) in shared.iter().copied().enumerate() {
+                        let w = if denom == 0 || left == 0 {
+                            0
+                        } else if idx + 1 == shared.len() {
+                            left
+                        } else {
+                            ((u128::from(remaining) * u128::from(block_counts[v])) / denom) as u64
+                        };
+                        left = left.saturating_sub(w);
+                        edge_counts.insert((u, v), w);
+                    }
+                }
+            }
+        }
+        Some(Self {
+            block_counts: block_counts.to_vec(),
+            edge_counts,
+        })
+    }
+
+    /// Scaled weight in `1..=JOIN_SCALE` for predecessor edge `pred -> succ`
+    /// relative to the total profiled flow entering `succ`.
+    pub(super) fn pred_weight(&self, pred: usize, succ: usize, preds: &[usize]) -> u128 {
+        let total: u128 = preds
+            .iter()
+            .map(|&p| u128::from(self.edge_counts.get(&(p, succ)).copied().unwrap_or(0)))
+            .sum();
+        if total == 0 {
+            return 1;
+        }
+        let edge = u128::from(self.edge_counts.get(&(pred, succ)).copied().unwrap_or(0));
+        ((edge * Self::JOIN_SCALE + total / 2) / total).max(1)
+    }
+
+    /// Scaled probability weight in `1..=EXIT_SCALE` for successor edge
+    /// `block -> succ` relative to `block_counts[block]`.
+    pub(super) fn succ_weight(&self, block: usize, succ: usize) -> u32 {
+        let cu = u128::from(self.block_counts[block]);
+        if cu == 0 {
+            return 1;
+        }
+        let edge = u128::from(self.edge_counts.get(&(block, succ)).copied().unwrap_or(0));
+        let scaled = (edge * u128::from(Self::EXIT_SCALE) + cu / 2) / cu;
+        (scaled as u32).clamp(1, Self::EXIT_SCALE)
+    }
+}
+
 #[cfg(test)]
 pub(super) fn plan(
     func: &MFunction,
@@ -396,6 +509,7 @@ pub(super) fn plan_with_recipe_costs(
         planning_recipes,
         registers,
         None,
+        None,
     )
 }
 
@@ -406,6 +520,7 @@ pub(super) fn plan_with_integrated_schedule(
     planning_recipes: &PlanningRecipes,
     registers: usize,
     constraints: &super::constraints::ConstraintModel,
+    pgo_block_counts: Option<&[u64]>,
 ) -> Result<SpillPlan, SpillPlanError> {
     plan_internal(
         func,
@@ -414,6 +529,7 @@ pub(super) fn plan_with_integrated_schedule(
         planning_recipes,
         registers,
         Some(constraints),
+        pgo_block_counts,
     )
 }
 
@@ -424,7 +540,9 @@ fn plan_internal(
     planning_recipes: &PlanningRecipes,
     registers: usize,
     constraints: Option<&super::constraints::ConstraintModel>,
+    pgo_block_counts: Option<&[u64]>,
 ) -> Result<SpillPlan, SpillPlanError> {
+    let pgo_weights = pgo_block_counts.and_then(|counts| RegallocPgoWeights::build(cfg, counts));
     let logical = LogicalValues::build(func);
     let homes = SpillHomes::build(func)?;
     let edge_translations = EdgeTranslations::build(func, cfg, &logical)?;
@@ -449,7 +567,7 @@ fn plan_internal(
         let entry = if let Some(region) = next_use.region_at_entry(block) {
             init_loop_region(func, next_use, &result, block, region, registers)?
         } else {
-            init_usual(
+            init_usual_with_pgo(
                 func,
                 cfg,
                 next_use,
@@ -458,6 +576,7 @@ fn plan_internal(
                 &edge_translations,
                 block,
                 registers,
+                pgo_weights.as_ref(),
             )
         };
         let mut entry = entry;
@@ -487,6 +606,7 @@ fn plan_internal(
             recipes: planning_recipes,
             translations: &edge_translations,
             block,
+            pgo: pgo_weights.as_ref(),
             cache: HashMap::default(),
         };
         let (spilled, transition, order) = loop {

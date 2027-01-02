@@ -19,7 +19,7 @@ use std::ops::Range;
 
 use crate::HashMap;
 use crate::native::emit::{
-    ChainedEmitError, EmitError, EmitOverrides, EmitResult, ImageEmission,
+    ChainedEmitError, EmitError, EmitOverrides, EmitResult, ImageEmission, PgoCounterWidth,
     emit_planned_with_callees_overrides, prepend_host_entry_trampoline,
 };
 use crate::native::features::StateBaseStrategy;
@@ -107,6 +107,274 @@ pub struct PgoInstrumentPlan {
     preds: Vec<Vec<usize>>,
     /// Successors per block index (cached for profile reconstruction).
     succs: Vec<Vec<usize>>,
+}
+
+/// Deterministic structural CFG fingerprint (FNV-1a over block count,
+/// terminator kinds, and successor indices) used to detect stale offline PGO
+/// profiles safely without misapplying counts after RTL/IR edits.
+pub fn compute_cfg_hash(func: &MFunction) -> u64 {
+    const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+    let mut hash = FNV_OFFSET_BASIS;
+    let mix = |h: &mut u64, val: u64| {
+        for byte in val.to_le_bytes() {
+            *h ^= u64::from(byte);
+            *h = h.wrapping_mul(FNV_PRIME);
+        }
+    };
+    let block_index: HashMap<BlockId, usize> = func
+        .blocks
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (b.id, i))
+        .collect();
+    mix(&mut hash, func.blocks.len() as u64);
+    for block in &func.blocks {
+        let term_tag: u64 = match block.terminator() {
+            None => 0,
+            Some(MInst::Jump { .. }) => 1,
+            Some(MInst::Branch { .. }) => 2,
+            Some(MInst::BranchPred { .. }) => 3,
+            Some(MInst::JumpTable { .. }) => 4,
+            Some(MInst::Return) => 5,
+            Some(MInst::ReturnError { .. }) => 6,
+            Some(_) => 7,
+        };
+        mix(&mut hash, term_tag);
+        let succs = block.successors();
+        mix(&mut hash, succs.len() as u64);
+        for succ_id in succs {
+            let idx = block_index
+                .get(&succ_id)
+                .map_or(u64::MAX, |&idx| idx as u64);
+            mix(&mut hash, idx);
+        }
+    }
+    hash
+}
+
+/// Offline / AOT profile data for one compiled native function.
+///
+/// Stores both the pre-RA and post-RA CFG fingerprints along with `BlockId`s
+/// so counts can guide both register allocation (pre-RA) and post-RA MIR
+/// optimizations / ExtTSP hot-cold block layout even if pre-RA PGO alters an
+/// edge-split block.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct PgoFunctionProfile {
+    pub name: String,
+    pub pre_ra_cfg_hash: u64,
+    pub post_ra_cfg_hash: u64,
+    pub block_ids: Vec<u32>,
+    pub block_counts: Vec<u64>,
+}
+
+impl PgoFunctionProfile {
+    pub fn entry_count(&self) -> u64 {
+        self.block_counts.first().copied().unwrap_or(0)
+    }
+
+    /// Map recorded post-RA block counts onto any CFG sharing the same
+    /// pre-RA `BlockId` provenance (such as the normalized CFG during register
+    /// allocation, or a post-RA CFG after profile-guided regalloc).
+    pub fn map_block_counts_for_cfg(&self, func: &MFunction) -> Option<Vec<u64>> {
+        let n = func.blocks.len();
+        if n == 0 || self.block_counts.is_empty() {
+            return None;
+        }
+        let by_id: HashMap<u32, u64> = self
+            .block_ids
+            .iter()
+            .copied()
+            .zip(self.block_counts.iter().copied())
+            .collect();
+        let (preds, succs) = build_cfg_adj(func);
+        let mut counts = vec![0u64; n];
+        let mut known = vec![false; n];
+        for (bi, block) in func.blocks.iter().enumerate() {
+            if let Some(&count) = by_id.get(&block.id.0) {
+                counts[bi] = count;
+                known[bi] = true;
+            }
+        }
+        if !known[0] {
+            counts[0] = self.block_counts[0];
+            known[0] = true;
+        }
+        // Propagate counts across synthetic critical-edge split blocks and
+        // single-pred/single-succ chains.
+        loop {
+            let mut changed = false;
+            for bi in 0..n {
+                if known[bi] {
+                    continue;
+                }
+                if preds[bi].len() == 1 {
+                    let p = preds[bi][0];
+                    if succs[p].len() == 1 && known[p] {
+                        counts[bi] = counts[p];
+                        known[bi] = true;
+                        changed = true;
+                        continue;
+                    }
+                }
+                if succs[bi].len() == 1 {
+                    let s = succs[bi][0];
+                    if preds[s].len() == 1 && known[s] {
+                        counts[bi] = counts[s];
+                        known[bi] = true;
+                        changed = true;
+                        continue;
+                    }
+                }
+                if preds[bi].len() == 1 && succs[bi].len() == 1 {
+                    let p = preds[bi][0];
+                    let s = succs[bi][0];
+                    if known[p] && known[s] {
+                        counts[bi] = counts[p].min(counts[s]);
+                        known[bi] = true;
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        Some(counts)
+    }
+
+    /// Reconstruct a [`PgoProfile`] for a post-RA `MFunction`, using exact
+    /// array matching when `post_ra_cfg_hash` matches and falling back to
+    /// `BlockId` mapping + propagation when pre-RA PGO changed an edge block.
+    pub fn reconstruct_for_post_ra(&self, func: &MFunction) -> Option<PgoProfile> {
+        if func.blocks.is_empty() || self.block_counts.is_empty() {
+            return None;
+        }
+        let (preds, _) = build_cfg_adj(func);
+        let block_counts = if self.post_ra_cfg_hash == compute_cfg_hash(func)
+            && self.block_counts.len() == func.blocks.len()
+        {
+            self.block_counts.clone()
+        } else {
+            self.map_block_counts_for_cfg(func)?
+        };
+        let edge_weights = compute_edge_weights(func, &preds, &block_counts);
+        Some(PgoProfile {
+            block_counts,
+            edge_weights,
+        })
+    }
+
+    /// Saturating-add `other`'s counts into `self` if both share the same
+    /// pre-RA CFG fingerprint. Returns `false` if incompatible.
+    pub fn merge_from(&mut self, other: &Self) -> bool {
+        if self.pre_ra_cfg_hash != other.pre_ra_cfg_hash {
+            return false;
+        }
+        if self.post_ra_cfg_hash == other.post_ra_cfg_hash
+            && self.block_ids == other.block_ids
+            && self.block_counts.len() == other.block_counts.len()
+        {
+            for (dst, &src) in self.block_counts.iter_mut().zip(&other.block_counts) {
+                *dst = dst.saturating_add(src);
+            }
+            return true;
+        }
+        let other_map: HashMap<u32, u64> = other
+            .block_ids
+            .iter()
+            .copied()
+            .zip(other.block_counts.iter().copied())
+            .collect();
+        for (&id, dst) in self.block_ids.iter().zip(&mut self.block_counts) {
+            if let Some(&src) = other_map.get(&id) {
+                *dst = dst.saturating_add(src);
+            }
+        }
+        true
+    }
+}
+
+/// Compact instrumentation metadata stored in a `--pgo-profile-generate`
+/// image so exact `u64` block counts can be reconstructed after simulation
+/// without retaining MIR blueprints.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct AotPgoInstrumentMeta {
+    pub name: String,
+    pub pre_ra_cfg_hash: u64,
+    pub post_ra_cfg_hash: u64,
+    pub block_ids: Vec<u32>,
+    pub counter_slots: Vec<Option<u32>>,
+    pub num_counters: u32,
+    pub preds: Vec<Vec<usize>>,
+    pub succs: Vec<Vec<usize>>,
+}
+
+impl AotPgoInstrumentMeta {
+    /// Reconstruct exact per-block `u64` counts from the function's raw `u64`
+    /// counter slice collected during training execution.
+    pub fn reconstruct_function_profile(&self, counters: &[u64]) -> PgoFunctionProfile {
+        let block_counts = reconstruct_block_counts_u64(
+            self.block_ids.len(),
+            &self.counter_slots,
+            &self.preds,
+            &self.succs,
+            counters,
+        );
+        PgoFunctionProfile {
+            name: self.name.clone(),
+            pre_ra_cfg_hash: self.pre_ra_cfg_hash,
+            post_ra_cfg_hash: self.post_ra_cfg_hash,
+            block_ids: self.block_ids.clone(),
+            block_counts,
+        }
+    }
+}
+
+fn reconstruct_block_counts_u64(
+    n: usize,
+    counter_slots: &[Option<u32>],
+    preds: &[Vec<usize>],
+    succs: &[Vec<usize>],
+    counters: &[u64],
+) -> Vec<u64> {
+    let mut block_counts = vec![0u64; n];
+    let mut known = vec![false; n];
+
+    for (bi, &slot) in counter_slots.iter().enumerate() {
+        if let Some(slot) = slot {
+            block_counts[bi] = counters.get(slot as usize).copied().unwrap_or(0);
+            known[bi] = true;
+        }
+    }
+
+    // Propagate counts along uninstrumented single-pred, single-succ chains.
+    for start in 0..n {
+        if known[start] || preds[start].len() != 1 {
+            continue;
+        }
+        let mut chain = Vec::new();
+        let mut cur = start;
+        let mut resolved = 0u64;
+        while !known[cur] && preds[cur].len() == 1 {
+            let p = preds[cur][0];
+            if succs[p].len() != 1 || chain.contains(&cur) {
+                break;
+            }
+            chain.push(cur);
+            cur = p;
+        }
+        if known[cur] {
+            resolved = block_counts[cur];
+        }
+        for bi in chain {
+            block_counts[bi] = resolved;
+            known[bi] = true;
+        }
+    }
+    block_counts
 }
 
 /// Reconstructed per-block and per-edge execution counts.
@@ -221,6 +489,25 @@ impl PgoInstrumentPlan {
 impl PgoProfile {
     pub fn entry_count(&self) -> u64 {
         self.block_counts.first().copied().unwrap_or(0)
+    }
+
+    pub fn peak_count(&self) -> u64 {
+        self.block_counts.iter().copied().max().unwrap_or(0)
+    }
+
+    /// Reference execution count for hotness percentages (`hot_pct`).
+    ///
+    /// Regular per-cycle kernels use `entry_count()`; outer-looping driver or
+    /// compiled-scheduler functions (`peak_count > 16 * entry_count`) use
+    /// `peak_count()` so one-shot reset/init blocks do not stay in Tier 0.
+    pub fn reference_count(&self) -> u64 {
+        let entry = self.entry_count();
+        let peak = self.peak_count();
+        if peak > entry.saturating_mul(16) {
+            peak
+        } else {
+            entry
+        }
     }
 }
 
@@ -404,21 +691,78 @@ impl PgoFunction {
     }
 
     /// Emit an instrumented build writing `u32` block counters starting at
-    /// `SimState` byte offset `counter_base_offset`.
+    /// `SimState` byte offset `counter_base_offset` (used by online JIT-PGO).
     pub fn emit_instrumented(
         &self,
         plan: &PgoInstrumentPlan,
         counter_base_offset: i32,
         is_cancelled: impl Fn() -> bool,
     ) -> Result<ImageEmission, ChainedEmitError> {
+        self.emit_instrumented_with_width(
+            plan,
+            counter_base_offset,
+            PgoCounterWidth::U32,
+            is_cancelled,
+        )
+    }
+
+    /// Emit an instrumented build writing `u64` block counters starting at
+    /// `SimState` byte offset `counter_base_offset` (used by offline AOT PGO
+    /// training runs so multi-billion-cycle runs never wrap).
+    pub fn emit_instrumented_u64(
+        &self,
+        plan: &PgoInstrumentPlan,
+        counter_base_offset: i32,
+        is_cancelled: impl Fn() -> bool,
+    ) -> Result<ImageEmission, ChainedEmitError> {
+        self.emit_instrumented_with_width(
+            plan,
+            counter_base_offset,
+            PgoCounterWidth::U64,
+            is_cancelled,
+        )
+    }
+
+    /// Extract compact instrumentation metadata (without MIR) for reconstructing
+    /// an offline [`PgoFunctionProfile`] after a training run.
+    pub fn aot_instrument_meta(
+        &self,
+        name: String,
+        pre_ra_cfg_hash: u64,
+        plan: &PgoInstrumentPlan,
+    ) -> AotPgoInstrumentMeta {
+        AotPgoInstrumentMeta {
+            name,
+            pre_ra_cfg_hash,
+            post_ra_cfg_hash: compute_cfg_hash(&self.function),
+            block_ids: self.function.blocks.iter().map(|b| b.id.0).collect(),
+            counter_slots: plan.counter_slots.clone(),
+            num_counters: plan.num_counters,
+            preds: plan.preds.clone(),
+            succs: plan.succs.clone(),
+        }
+    }
+
+    fn emit_instrumented_with_width(
+        &self,
+        plan: &PgoInstrumentPlan,
+        counter_base_offset: i32,
+        counter_width: PgoCounterWidth,
+        is_cancelled: impl Fn() -> bool,
+    ) -> Result<ImageEmission, ChainedEmitError> {
+        let stride: u64 = match counter_width {
+            PgoCounterWidth::U32 => 4,
+            PgoCounterWidth::U64 => 8,
+        };
         let mut offsets = vec![None; self.function.blocks.len()];
         for (bi, &slot) in plan.counter_slots.iter().enumerate() {
             if let Some(slot) = slot {
-                let delta =
-                    i32::try_from(u64::from(slot) * 4).map_err(|_| ChainedEmitError::Analysis {
+                let delta = i32::try_from(u64::from(slot) * stride).map_err(|_| {
+                    ChainedEmitError::Analysis {
                         phase: "pgo instrumentation counter range",
                         message: "PGO counter offset exceeds i32".to_string(),
-                    })?;
+                    }
+                })?;
                 let off = counter_base_offset.checked_add(delta).ok_or_else(|| {
                     ChainedEmitError::Analysis {
                         phase: "pgo instrumentation counter range",
@@ -435,8 +779,8 @@ impl PgoFunction {
                 block_order: None,
                 cold_split_order_idx: None,
                 block_counters: Some(&offsets),
-                // Instrumented code runs for only ~2k slots before being
-                // discarded, so skip optional instruction shortening and
+                counter_width,
+                // Instrumented code skips optional instruction shortening and
                 // per-block offset extraction to minimize compilation latency.
                 skip_shorten: true,
                 skip_block_offsets: true,
@@ -455,7 +799,21 @@ impl PgoFunction {
         options: PgoEmitOptions,
         is_cancelled: impl Fn() -> bool,
     ) -> Result<Option<(ImageEmission, PgoEmitStats)>, ChainedEmitError> {
-        let mut profile = plan.reconstruct_profile(&self.function, counters);
+        let profile = plan.reconstruct_profile(&self.function, counters);
+        self.emit_pgo_with_profile(profile, options, true, is_cancelled)
+    }
+
+    /// Emit a profile-guided optimized build from an already-reconstructed
+    /// [`PgoProfile`]. When `skip_if_unchanged` is `true` (online re-emission),
+    /// returns `Ok(None)` if Tier 1 is already optimal; when `false` (AOT
+    /// first-pass emission), always emits the optimized code when executed.
+    pub fn emit_pgo_with_profile(
+        &self,
+        mut profile: PgoProfile,
+        options: PgoEmitOptions,
+        skip_if_unchanged: bool,
+        is_cancelled: impl Fn() -> bool,
+    ) -> Result<Option<(ImageEmission, PgoEmitStats)>, ChainedEmitError> {
         let entry_count = profile.entry_count();
         if entry_count == 0 {
             return Ok(None);
@@ -522,7 +880,8 @@ impl PgoFunction {
 
         // Skip re-emitting functions that have no warm/cold split, no IR
         // rewrites, and an identity block order (already optimal in Tier 1).
-        if layout.cold_split.is_none()
+        if skip_if_unchanged
+            && layout.cold_split.is_none()
             && total_rewrites == 0
             && layout.order.iter().enumerate().all(|(i, &bi)| i == bi)
         {
@@ -542,6 +901,7 @@ impl PgoFunction {
                 block_order: Some(layout.order.clone()),
                 cold_split_order_idx: layout.cold_split,
                 block_counters: None,
+                counter_width: PgoCounterWidth::U32,
                 skip_shorten: false,
                 skip_block_offsets: !options.need_block_offsets,
             },
@@ -571,6 +931,28 @@ impl PgoFunction {
             total_text_bytes,
         };
         Ok(Some((emission, stats)))
+    }
+
+    /// Emit unprofiled machine code from this blueprint (fallback when an AOT
+    /// profile has zero recorded entries or counter offsets overflow `i32`).
+    pub fn emit_plain(
+        &self,
+        need_block_offsets: bool,
+        is_cancelled: impl Fn() -> bool,
+    ) -> Result<ImageEmission, ChainedEmitError> {
+        self.emit_with_overrides(
+            &self.function,
+            &self.assignment,
+            EmitOverrides {
+                block_order: None,
+                cold_split_order_idx: None,
+                block_counters: None,
+                counter_width: PgoCounterWidth::U32,
+                skip_shorten: false,
+                skip_block_offsets: !need_block_offsets,
+            },
+            is_cancelled,
+        )
     }
 
     fn emit_with_overrides(
@@ -708,7 +1090,11 @@ fn coalesce_s8_guard_chains(
         if body_bi == next_bi || body_bi == bi || next_bi == bi {
             return None;
         }
-        if profile.block_counts[body_bi] != 0 {
+        // Coalesce guards whose body fires <= 0.25% of the time (covers zero
+        // activity in post-warmup online sampling AND reset/boot-phase activity
+        // in full-run offline AOT PGO while keeping >=99.75% fast-path skip).
+        let guard_count = profile.block_counts[bi];
+        if profile.block_counts[body_bi].saturating_mul(400) > guard_count {
             return None;
         }
         if plan
@@ -913,7 +1299,11 @@ fn coalesce_s64_guard_chains_avx(
         if body_bi == next_bi || body_bi == bi || next_bi == bi {
             return None;
         }
-        if profile.block_counts[body_bi] != 0 {
+        // Coalesce guards whose body fires <= 0.25% of the time (covers zero
+        // activity in post-warmup online sampling AND reset/boot-phase activity
+        // in full-run offline AOT PGO while keeping >=99.75% fast-path skip).
+        let guard_count = profile.block_counts[bi];
+        if profile.block_counts[body_bi].saturating_mul(400) > guard_count {
             return None;
         }
         if plan
@@ -1106,8 +1496,8 @@ fn pgo_block_order(func: &MFunction, profile: &PgoProfile, hot_pct: u64) -> PgoL
             cold_blocks: 0,
         };
     }
-    let entry = profile.entry_count();
-    if entry == 0 {
+    let ref_count = profile.reference_count();
+    if ref_count == 0 {
         return PgoLayout {
             order: (0..n).collect(),
             cold_split: None,
@@ -1126,13 +1516,17 @@ fn pgo_block_order(func: &MFunction, profile: &PgoProfile, hot_pct: u64) -> PgoL
             continue;
         }
         let hot = if hot_pct == 0 {
-            entry < 200 || c.saturating_mul(2000) >= entry
+            ref_count < 200 || c.saturating_mul(2000) >= ref_count
         } else {
-            entry < 20 || c.saturating_mul(100) >= entry.saturating_mul(hot_pct)
+            ref_count < 20 || c.saturating_mul(100) >= ref_count.saturating_mul(hot_pct)
         };
         if hot {
             is_hot[bi] = true;
-        } else {
+        } else if ref_count < 2000 || c.saturating_mul(2000) >= ref_count {
+            // Keep genuinely warm blocks (>= 0.05% of ref_count) in Tier 1;
+            // demote ultra-rare reset/init blocks (< 0.05% in long full-run
+            // AOT profiles) directly to Tier 2 (Cold) so they neither bloat
+            // warm L1i/L2 locality nor slow ExtTSP chain merging.
             is_warm[bi] = true;
         }
     }
@@ -1591,7 +1985,7 @@ pub(crate) fn eliminate_unpred_flag_publications(
     let Some(flags) = func.settle_flags.clone() else {
         return 0;
     };
-    let entry = profile.entry_count();
+    let entry = profile.reference_count();
     if entry == 0 || func.blocks.len() < 3 {
         return 0;
     }
@@ -1849,7 +2243,7 @@ pub(crate) fn eliminate_unpred_cmov_diamonds(
     plan: &SsaDestructionPlan,
     profile: &mut PgoProfile,
 ) -> usize {
-    let entry = profile.entry_count();
+    let entry = profile.reference_count();
     if entry == 0 || func.blocks.len() < 4 {
         return 0;
     }
@@ -3496,5 +3890,166 @@ mod tests {
                 assert_eq!(got_b, b, "pass-through reg b clobbered");
             }
         }
+    }
+
+    #[test]
+    fn u64_instrumentation_counts_past_u32_max_and_reconstructs_aot_profile() {
+        let mut vregs = VRegAllocator::new();
+        let v_cond = vregs.alloc();
+        let v_val = vregs.alloc();
+        let mut func = MFunction::new(vregs, vec![crate::native::mir::SpillDesc::transient(); 2]);
+
+        let mut bb0 = MBlock::new(BlockId(0));
+        bb0.push(MInst::Load {
+            dst: v_cond,
+            base: BaseReg::SimState,
+            offset: 0,
+            size: OpSize::S64,
+        });
+        bb0.push(MInst::Branch {
+            cond: v_cond,
+            true_bb: BlockId(1),
+            false_bb: BlockId(2),
+        });
+
+        let mut bb1 = MBlock::new(BlockId(1));
+        bb1.push(MInst::LoadImm {
+            dst: v_val,
+            value: 0xAA,
+        });
+        bb1.push(MInst::Store {
+            base: BaseReg::SimState,
+            offset: 8,
+            src: v_val,
+            size: OpSize::S64,
+        });
+        bb1.push(MInst::Jump { target: BlockId(3) });
+
+        let mut bb2 = MBlock::new(BlockId(2));
+        bb2.push(MInst::LoadImm {
+            dst: v_val,
+            value: 0x55,
+        });
+        bb2.push(MInst::Store {
+            base: BaseReg::SimState,
+            offset: 8,
+            src: v_val,
+            size: OpSize::S64,
+        });
+        bb2.push(MInst::Jump { target: BlockId(3) });
+
+        let mut bb3 = MBlock::new(BlockId(3));
+        bb3.push(MInst::Return);
+
+        func.blocks = vec![bb0, bb1, bb2, bb3];
+        let mut assignment = AssignmentMap::default();
+        assignment.map.insert(v_cond, PhysReg::RAX);
+        assignment.map.insert(v_val, PhysReg::RCX);
+
+        let pre_hash = compute_cfg_hash(&func);
+        let pgo_fn = PgoFunction {
+            function: func,
+            assignment,
+            spill_frame_size: 0,
+            destruction: SsaDestructionPlan::default(),
+            semantic_size: 4096,
+            image_size: 4096,
+            scratch: None,
+            arena_base: None,
+            tick_loop: false,
+            dual_entry: false,
+            check_runtime_events: false,
+        };
+        let plan = pgo_fn.plan_instrumentation();
+        let meta = pgo_fn.aot_instrument_meta("test_fn".into(), pre_hash, &plan);
+        let counter_base = 8192i32;
+        let inst = pgo_fn
+            .emit_instrumented_u64(&plan, counter_base, || false)
+            .expect("emit u64 instrumented");
+        let jit = JitCode::new(&inst.native.code).expect("jit");
+
+        let mut state = vec![0u8; 16384];
+        // Seed entry counter at u32::MAX to prove 64-bit counters never wrap.
+        let seed = u64::from(u32::MAX);
+        state[counter_base as usize..counter_base as usize + 8]
+            .copy_from_slice(&seed.to_le_bytes());
+
+        // Execute hot false branch 5 times, never take true branch.
+        for _ in 0..5 {
+            state[0..8].copy_from_slice(&0u64.to_le_bytes());
+            assert_eq!(unsafe { (jit.fn_ptr)(state.as_mut_ptr()) }, 0);
+            assert_eq!(u64::from_le_bytes(state[8..16].try_into().unwrap()), 0x55);
+        }
+
+        let counters: Vec<u64> = (0..meta.num_counters as usize)
+            .map(|i| {
+                let off = counter_base as usize + i * 8;
+                u64::from_le_bytes(state[off..off + 8].try_into().unwrap())
+            })
+            .collect();
+        let fn_profile = meta.reconstruct_function_profile(&counters);
+        assert_eq!(fn_profile.name, "test_fn");
+        assert_eq!(fn_profile.pre_ra_cfg_hash, pre_hash);
+        assert_eq!(fn_profile.block_counts[0], seed + 5);
+        assert_eq!(fn_profile.block_counts[1], 0);
+        assert_eq!(fn_profile.block_counts[2], 5);
+        assert_eq!(fn_profile.block_counts[3], 5);
+
+        // Emit AOT PGO directly from the reconstructed profile and verify BOTH
+        // hot and cold branches execute bit-exact.
+        let reconstructed = fn_profile
+            .reconstruct_for_post_ra(&pgo_fn.function)
+            .expect("reconstruct");
+        let (opt_emission, stats) = pgo_fn
+            .emit_pgo_with_profile(reconstructed, PgoEmitOptions::default(), false, || false)
+            .expect("emit aot pgo")
+            .expect("optimized");
+        assert_eq!(stats.entry_count, seed + 5);
+        let opt_jit = JitCode::new(&opt_emission.native.code).expect("opt jit");
+
+        state[0..8].copy_from_slice(&0u64.to_le_bytes());
+        assert_eq!(unsafe { (opt_jit.fn_ptr)(state.as_mut_ptr()) }, 0);
+        assert_eq!(u64::from_le_bytes(state[8..16].try_into().unwrap()), 0x55);
+
+        state[0..8].copy_from_slice(&1u64.to_le_bytes());
+        assert_eq!(unsafe { (opt_jit.fn_ptr)(state.as_mut_ptr()) }, 0);
+        assert_eq!(u64::from_le_bytes(state[8..16].try_into().unwrap()), 0xAA);
+    }
+
+    #[test]
+    fn aot_profile_reconstructs_counts_across_block_id_mapped_cfg_changes() {
+        let mut vregs = VRegAllocator::new();
+        let cond = vregs.alloc();
+        let mut func = MFunction::new(vregs, vec![crate::native::mir::SpillDesc::transient()]);
+        let mut bb0 = MBlock::new(BlockId(0));
+        bb0.push(MInst::Branch {
+            cond,
+            true_bb: BlockId(1),
+            false_bb: BlockId(2),
+        });
+        let mut bb1 = MBlock::new(BlockId(1));
+        bb1.push(MInst::Jump {
+            target: BlockId(99),
+        });
+        // Synthetic split-edge block `BlockId(99)` absent from the original profile.
+        let mut bb_split = MBlock::new(BlockId(99));
+        bb_split.push(MInst::Jump { target: BlockId(3) });
+        let mut bb2 = MBlock::new(BlockId(2));
+        bb2.push(MInst::Jump { target: BlockId(3) });
+        let mut bb3 = MBlock::new(BlockId(3));
+        bb3.push(MInst::Return);
+        func.blocks = vec![bb0, bb1, bb_split, bb2, bb3];
+
+        let profile = PgoFunctionProfile {
+            name: "split_test".into(),
+            pre_ra_cfg_hash: 0x1234,
+            post_ra_cfg_hash: 0xdead_beef, // force BlockId-mapped path
+            block_ids: vec![0, 1, 2, 3],
+            block_counts: vec![1000, 990, 10, 1000],
+        };
+        let mapped = profile
+            .reconstruct_for_post_ra(&func)
+            .expect("mapped profile");
+        assert_eq!(mapped.block_counts, vec![1000, 990, 990, 10, 1000]);
     }
 }
