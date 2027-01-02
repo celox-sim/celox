@@ -1,1 +1,6 @@
-Address Codex P1 review: encode VcDataDynAlias2 empty runs with signed varints
+Revision history for #7945:
+
+rev 2 (content) 2027-01-02 01:31 UTC — Address Codex P1 review: encode VcDataDynAlias2 empty runs with signed varints
+rev 1 (initial) 2027-01-02 01:31 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7945,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"4fb8519190079c96807ab82c73e3a42283206635","timestamp_iso":"2027-01-02T01:31:47Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"4fb8519190079c96807ab82c73e3a42283206635","new_sha":"bb2fe79c2b1ed5c3786274aec2cf5b31a6d5664f","timestamp_iso":"2027-01-02T01:31:47Z","reason":"Address Codex P1 review: encode VcDataDynAlias2 empty runs with signed varints","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/4fb8519190079c96807ab82c73e3a42283206635...bb2fe79c2b1ed5c3786274aec2cf5b31a6d5664f"}]} -->
