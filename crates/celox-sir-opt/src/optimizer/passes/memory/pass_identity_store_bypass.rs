@@ -1103,25 +1103,32 @@ fn compare_only_registers(
                 .push(Use::Terminator(&block.terminator));
         }
     }
-    // A block that stores only flags and rejoins.
-    let publishes_flags =
-        |target: BlockId| {
-            eu.blocks.get(&target).is_some_and(|block| {
-            matches!(&block.terminator, SIRTerminator::Jump(_, arguments) if arguments.is_empty())
-                && block.instructions.iter().all(|instruction| match instruction {
-                    SIRInstruction::Imm(..) => true,
-                    SIRInstruction::Store(address, ..) => {
-                        address.region == STABLE_REGION && address.absolute_addr() == flags
-                    }
-                    _ => false,
-                })
+    // A change in this comparison may skip only a silent flags update.
+    // The taken edge must resume at the very block the other edge enters.
+    let publishes_flags = |target: BlockId, resume: BlockId| {
+        eu.blocks.get(&target).is_some_and(|block| {
+            matches!(&block.terminator, SIRTerminator::Jump(join, args)
+                if *join == resume && args.is_empty())
+                && block
+                    .instructions
+                    .iter()
+                    .all(|instruction| match instruction {
+                        SIRInstruction::Imm(..) => true,
+                        SIRInstruction::Store(address, _, _, _, triggers, sites) => {
+                            address.region == STABLE_REGION
+                                && address.absolute_addr() == flags
+                                && triggers.is_empty()
+                                && sites.is_empty()
+                        }
+                        _ => false,
+                    })
         })
-        };
+    };
     // Whether `register` only decides publishing; memoized, acyclic in SSA.
     fn decides_publishing(
         register: RegisterId,
         users: &HashMap<RegisterId, Vec<Use<'_>>>,
-        publishes_flags: &dyn Fn(BlockId) -> bool,
+        publishes_flags: &dyn Fn(BlockId, BlockId) -> bool,
         memo: &mut HashMap<RegisterId, bool>,
     ) -> bool {
         if let Some(&known) = memo.get(&register) {
@@ -1141,7 +1148,7 @@ fn compare_only_registers(
                     *cond == register
                         && true_block.1.is_empty()
                         && false_block.1.is_empty()
-                        && publishes_flags(true_block.0)
+                        && publishes_flags(true_block.0, false_block.0)
                 }
                 _ => false,
             })
