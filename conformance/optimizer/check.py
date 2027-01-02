@@ -18,6 +18,7 @@ import process_rules
 import builder_rules
 import cofactor_rules
 import x86_bound_rules
+import sir_hazard_rules
 import sir_unified_rules
 import sir_pending_rules
 import sir_cache_rules
@@ -150,7 +151,9 @@ MODULES = {
         "pending_track", "pending_unseen", "pending_stable", "pending_published", "pending_working",
         "pending_triggers", "pending_sites", "pending_pure", "pending_moved", "pending_still",
         "unified_pending", "unified_count", "unified_sink", "unified_inline", "unified_first",
-        "unified_last",
+        "unified_last", "hazard_span", "hazard_initial", "hazard_staged", "hazard_sparse",
+        "hazard_published", "hazard_called", "hazard_unknown", "hazard_missing", "hazard_union",
+        "hazard_accumulate", "hazard_changed",
     ],
     "SirEquivalence": [
         "projected_parity", "valid_optimize", "bypass_empty_jump", "optimizer_correct", "divergence",
@@ -892,6 +895,18 @@ MODULES = {
         "disabled", "empty", "order", "correct", "elsewhere", "job_ok", "compose", "required_only",
         "any_roots", "restored", "all_inputs",
     ],
+    "SirHazards": [
+        "refl", "trans", "ext", "union", "left", "right", "differences", "stable", "fresh", "increase",
+        "complete", "listed", "weak", "strict", "sent", "grows", "stays", "progress", "broadcast_progress",
+        "done", "drained", "delivered", "propagated", "unchanged", "reports", "start", "maintain",
+        "converges", "fixed", "entry", "reached", "walk", "reports_all",
+    ],
+    "SirHazardFlow": [
+        "capacity", "access", "subset", "of_subset", "update_read", "fill_mono", "clipped", "sample_iff",
+        "recorded", "record_mono", "mono", "transfer_mono", "transfer_append", "monotone", "coverage",
+        "observed", "on_exit", "classified", "assigned", "full", "precise", "allocated", "initial",
+        "path_bit", "all_paths", "terminal", "above_word", "backedge", "sparse_flush", "in_flight",
+    ],
 }
 ALLOWED = {"propext", "Classical.choice", "Quot.sound"}
 
@@ -963,6 +978,72 @@ CIRCULAR_APPLY = "celox-sir-opt/src/optimizer/passes/dataflow/pass_circular_prio
 X86_DEDUP = "constants::constant_dedup"
 REGION_ROOT = "celox-sir-opt/src/optimizer/passes/control_flow/pass_guarded_region_sinking.rs"
 MUTATIONS = [
+    (
+        "hazard_span", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "let word_count = segments.count.div_ceil(64);", "let word_count = segments.count.div_ceil(32);",
+        sir_hazard_rules.RUN,
+        r"64_usize", r"32_usize",
+    ),
+    (
+        "hazard_initial", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "in_written.insert(eu.entry_block_id, vec![0; word_count]);", "in_written.insert(eu.entry_block_id, vec![1; word_count]);",
+        sir_hazard_rules.RUN,
+        r"0_u64", r"1_u64",
+    ),
+    (
+        "hazard_staged", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "update_segments(&mut written, range, true);", "update_segments(&mut written, range, false);",
+        sir_hazard_rules.RUN,
+        r"(update_segments\(copy _\d+, copy _\d+, const )true", r"\1false",
+    ),
+    (
+        "hazard_sparse", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "*base..(*base + endpoints.len() - 1),\n                                false,", "*base..(*base + endpoints.len() - 1),\n                                true,",
+        sir_hazard_rules.RUN,
+        r"(update_segments\(copy _\d+, move _\d+, const )false", r"\1true",
+    ),
+    (
+        "hazard_published", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "update_segments(&mut written, range, false);", "update_segments(&mut written, range, true);",
+        sir_hazard_rules.RUN,
+        r"(update_segments\(copy _\d+, copy _\d+, const )false", r"\1true",
+    ),
+    (
+        "hazard_called", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "update_object_segments(\n                                        &segments,\n                                        &mut written,\n                                        object.absolute_addr(),\n                                        true,", "update_object_segments(\n                                        &segments,\n                                        &mut written,\n                                        object.absolute_addr(),\n                                        false,",
+        sir_hazard_rules.RUN,
+        r"(update_object_segments\(copy _\d+, copy _\d+, move _\d+, const )true", r"\1false",
+    ),
+    (
+        "hazard_unknown", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "written.fill(u64::MAX);", "written.fill(u64::MIN);",
+        sir_hazard_rules.RUN,
+        r"(core::num::<impl u64>::)MAX", r"\1MIN",
+    ),
+    (
+        "hazard_missing", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "let is_new = !in_written.contains_key(&succ);", "let is_new = in_written.contains_key(&succ);",
+        sir_hazard_rules.PROPAGATE,
+        r"Not\((move _\d+)\)", r"\1",
+    ),
+    (
+        "hazard_union", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "let mut changed = is_new;\n            for (destination, source) in entry.iter_mut().zip(&written) {\n                let merged = *destination | *source;\n                changed |= merged != *destination;\n                *destination = merged;\n            }\n            if changed {", "let mut changed = is_new;\n            for (destination, source) in entry.iter_mut().zip(&written) {\n                let merged = *destination & *source;\n                changed |= merged != *destination;\n                *destination = merged;\n            }\n            if changed {",
+        sir_hazard_rules.PROPAGATE,
+        r"BitOr\(move", r"BitAnd(move",
+    ),
+    (
+        "hazard_accumulate", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "let mut changed = is_new;\n            for (destination, source) in entry.iter_mut().zip(&written) {\n                let merged = *destination | *source;\n                changed |= merged != *destination;\n                *destination = merged;\n            }\n            if changed {", "let mut changed = is_new;\n            for (destination, source) in entry.iter_mut().zip(&written) {\n                let merged = *destination | *source;\n                changed &= merged != *destination;\n                *destination = merged;\n            }\n            if changed {",
+        sir_hazard_rules.PROPAGATE,
+        r"BitOr\(copy", r"BitAnd(copy",
+    ),
+    (
+        "hazard_changed", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "let mut changed = is_new;\n            for (destination, source) in entry.iter_mut().zip(&written) {\n                let merged = *destination | *source;\n                changed |= merged != *destination;\n                *destination = merged;\n            }\n            if changed {", "let mut changed = is_new;\n            for (destination, source) in entry.iter_mut().zip(&written) {\n                let merged = *destination | *source;\n                changed |= merged == *destination;\n                *destination = merged;\n            }\n            if changed {",
+        sir_hazard_rules.PROPAGATE,
+        r"Ne\(copy", r"Eq(copy",
+    ),
     (
         "unified_pending", "celox-sir-opt/src/optimizer/pipeline/runner.rs",
         "if forward {\n            commit_ops::schedule_pending_writes(units);", "if sink {\n            commit_ops::schedule_pending_writes(units);",
