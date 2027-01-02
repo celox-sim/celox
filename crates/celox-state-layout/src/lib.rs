@@ -318,6 +318,41 @@ fn sort_layout_objects<A: Copy + Ord + Hash>(
     });
 }
 
+/// Apply compatible identity copies to their final stable homes. The SIR
+/// cleanup checks each edge against the resulting offsets. Copying an
+/// intermediate offset before it moves could leave two aliases sharing a
+/// home that neither of their edges identifies.
+fn apply_state_aliases<A: Copy + Eq + Hash>(
+    offsets: &mut HashMap<A, usize>,
+    aliases: &HashMap<A, A>,
+) {
+    let mut resolved = HashMap::default();
+    let mut path = Vec::new();
+    for &alias in aliases.keys() {
+        let mut current = alias;
+        let home = loop {
+            let Some(&next) = aliases.get(&current) else {
+                break offsets.get(&current).copied();
+            };
+            if let Some(&home) = resolved.get(&current) {
+                break home;
+            }
+            // A repeated visit before finding a root sees None. Leave
+            // cycles and all paths into them at their original offsets.
+            resolved.insert(current, None);
+            path.push(current);
+            current = next;
+        };
+        if let Some(offset) = home {
+            for &address in &path {
+                resolved.insert(address, Some(offset));
+                offsets.insert(address, offset);
+            }
+        }
+        path.clear();
+    }
+}
+
 /// Place sorted objects of one region starting at `start`.
 ///
 /// Objects written by no lane-partitioned unit are packed first. Every lane's
@@ -743,9 +778,8 @@ where
             merged_total_size = align_up(stable_end, 8);
         }
 
-        let mut address_aliases = requirements.state_aliases.into_iter().collect::<Vec<_>>();
-        address_aliases.sort_unstable();
-        for (alias, canonical) in address_aliases {
+        let mut address_aliases = requirements.state_aliases;
+        address_aliases.retain(|&alias, &mut canonical| {
             let alias_4state = is_4states.get(&alias).copied().unwrap_or(false);
             let canonical_4state = is_4states.get(&canonical).copied().unwrap_or(false);
             let fourstate_ok = !four_state || alias_4state == canonical_4state;
@@ -761,14 +795,12 @@ where
                     }
                 },
             );
-            if fourstate_ok
+            fourstate_ok
                 && alias_fits
                 && !ff_referenced_addresses.contains(&alias)
-                && let Some(&canonical_offset) = offsets.get(&canonical)
-            {
-                offsets.insert(alias, canonical_offset);
-            }
-        }
+                && offsets.contains_key(&canonical)
+        });
+        apply_state_aliases(&mut offsets, &address_aliases);
 
         let mut sensed_aliases = requirements.sensed_signals.into_iter().collect::<Vec<_>>();
         sensed_aliases.sort_unstable();
@@ -1065,32 +1097,36 @@ mod tests {
         assert!(requirements.is_empty());
     }
 
-    #[test]
-    fn layout_applies_aliases_from_requirements() {
-        struct AliasLayoutSource;
+    fn alias_layout(
+        aliases: &[(u32, u32)],
+        blocked: &[u32],
+        four_state: bool,
+    ) -> MemoryLayout<u32> {
+        struct AliasLayoutSource<'a> {
+            aliases: &'a [(u32, u32)],
+            blocked: &'a [u32],
+            four_state: bool,
+        }
 
-        impl LayoutSource<u32> for AliasLayoutSource {
+        impl LayoutSource<u32> for AliasLayoutSource<'_> {
             fn layout_input(&self, _mode: MemoryLayoutMode) -> LayoutInput<u32> {
                 let mut requirements = LayoutRequirements::default();
-                requirements.state_aliases_mut().insert(2, 1);
+                requirements
+                    .state_aliases_mut()
+                    .extend(self.aliases.iter().copied());
                 LayoutInput {
-                    state_objects: vec![
-                        StateObjectLayout {
-                            address: 1,
+                    state_objects: (1..=4)
+                        .map(|address| StateObjectLayout {
+                            address,
                             width: 8,
-                            is_4state: false,
-                        },
-                        StateObjectLayout {
-                            address: 2,
-                            width: 8,
-                            is_4state: false,
-                        },
-                    ],
+                            is_4state: self.four_state,
+                        })
+                        .collect(),
                     working_addresses: Vec::new(),
                     sparse_addresses: Vec::new(),
                     unpacked_arrays: HashMap::default(),
                     requirements,
-                    ff_referenced_addresses: HashSet::default(),
+                    ff_referenced_addresses: self.blocked.iter().copied().collect(),
                     num_events: 0,
                     runtime_event_sites: Vec::new(),
                     lane_writers: Default::default(),
@@ -1100,8 +1136,43 @@ mod tests {
             }
         }
 
-        let layout = MemoryLayout::build(&AliasLayoutSource, false, MemoryLayoutMode::Packed);
+        let source = AliasLayoutSource {
+            aliases,
+            blocked,
+            four_state,
+        };
+        MemoryLayout::build(&source, four_state, MemoryLayoutMode::Packed)
+    }
+
+    #[test]
+    fn layout_applies_aliases_from_requirements() {
+        let layout = alias_layout(&[(2, 1)], &[], false);
         assert_eq!(layout.offsets[&1], layout.offsets[&2]);
+    }
+
+    #[test]
+    fn alias_chain_uses_the_final_home_for_every_branch() {
+        for four_state in [false, true] {
+            let layout = alias_layout(&[(1, 3), (2, 3), (3, 4)], &[], four_state);
+            for alias in [1, 2, 3] {
+                assert_eq!(layout.offsets[&alias], layout.offsets[&4]);
+            }
+        }
+    }
+
+    #[test]
+    fn alias_chain_stops_at_a_protected_home() {
+        let layout = alias_layout(&[(1, 2), (2, 3), (3, 4)], &[3], false);
+        assert_eq!(layout.offsets[&1], layout.offsets[&3]);
+        assert_eq!(layout.offsets[&2], layout.offsets[&3]);
+        assert_ne!(layout.offsets[&3], layout.offsets[&4]);
+    }
+
+    #[test]
+    fn alias_chain_with_no_root_keeps_its_own_homes() {
+        let layout = alias_layout(&[(1, 2), (2, 3), (3, 2), (4, 4)], &[], false);
+        let distinct = (1..=4).map(|i| layout.offsets[&i]).collect::<HashSet<_>>();
+        assert_eq!(distinct.len(), 4);
     }
 
     #[test]
