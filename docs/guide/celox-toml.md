@@ -227,12 +227,17 @@ an explicit element selection. The same setting works in `[diagnostics]` and
 with `--diagnostic interface_array_parameter=warn`.
 
 
-`multiple_always_ff_drivers` defaults to `warn` (`error` in strict mode) for shared memories written by
-an `always_ff` and another edge process (IEEE 1800-2023 §9.2.2.4). With `warn`
-or `allow`, Celox stages their nonblocking writes in sparse next-state storage
-and commits dirty chunks. Ordinary `always` procedures can share a memory
-without this diagnostic. Simultaneous
-writes to the same bits from different processes have no portable ordering.
+`multiple_always_ff_drivers` defaults to `warn` (`error` in strict mode) when
+an explicit `initial` block and an `always_ff` in the same module write
+overlapping parts of a variable (IEEE 1800-2023 §9.2.2.4). With `warn` or
+`allow`, both processes run. Use an ordinary `always @(posedge clk)` if
+another process also needs to write the variable.
+
+The same diagnostic applies to overlapping memory writes by `always_ff`
+and another edge process. Celox stages their nonblocking writes in sparse
+next-state storage and commits dirty chunks. Ordinary `always` procedures
+can share a memory without this diagnostic. Simultaneous writes to the same
+bits from different processes have no portable ordering.
 
 `inferred_latch` warns about retained assignments in SystemVerilog and Veryl
 `always_comb` by default (IEEE 1800-2023 §9.2.2.2 asks tools to warn when

@@ -330,7 +330,7 @@ Celox では `bind` の接続にターゲットの `$unit` スコープの宣言
 | `interface_array_query` | 固定長の interface 配列とその部分配列への `$size`。 |
 | `interface_array_parameter` | interface 配列のパラメータ参照の省略形（`bus.WIDTH` など）。 |
 | `unpacked_port_default` | `input` ポートの既定値に非パック配列の定数を指定（23.2.2.4）。 |
-| `multiple_always_ff_drivers` | `always_ff` と別のエッジ駆動プロセスによるメモリの共有。 |
+| `multiple_always_ff_drivers` | `always_ff` と明示的な `initial` ブロックの書き込み範囲の重複、または `always_ff` と別のエッジ駆動プロセスによるメモリの共有。 |
 | `packed_to_unpacked_assignment` | 固定長非パック配列に、同じ幅のパック値をビット単位でコピー、または基数・サイズなしリテラルで全要素を充填。ポート接続も対象（7.6、10.8）。 |
 | `nonstandard_force_target` | 変数の定数ビット選択・部分選択・メンバ、パック整数型の固定長非パック配列の定数添字要素とその選択に対する手続き的な `force` と `release`（10.6.2）。配列要素では制御信号のサイズについて `forced_array` も出る場合がある。 |
 | `psprintf_alias` | `$psprintf` を `$sformatf` として処理。 |
