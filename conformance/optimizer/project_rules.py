@@ -72,6 +72,7 @@ import sir_register_rules
 import sir_runner_rules
 import sir_scatter_apply_rules
 import sir_scatter_build_rules
+import sir_scatter_driver_rules
 import sir_scatter_plan_rules
 import sir_scatter_prune_rules
 import sir_scatter_rules
@@ -523,6 +524,7 @@ def _parts(root, mir=None, originals=None):
     yield read(sir_scatter_plan_rules, SIR, passes / "dataflow/pass_packed_scatter_store.rs")
     yield read(sir_scatter_apply_rules, SIR, passes / "dataflow/pass_packed_scatter_store.rs")
     yield read(sir_scatter_prune_rules, SIR, passes / "dataflow/pass_packed_scatter_store.rs")
+    yield read(sir_scatter_driver_rules, SIR, passes / "dataflow/pass_packed_scatter_store.rs")
 
 
 def from_source(root: Path) -> str:
