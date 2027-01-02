@@ -57,6 +57,7 @@ import segment_rules
 import sink_rules
 import sir_cache_rules
 import sir_endpoint_rules
+import sir_event_merge_rules
 import sir_hazard_range_rules
 import sir_hazard_rules
 import sir_pending_rules
@@ -488,6 +489,7 @@ def _parts(root, mir=None, originals=None):
     yield read(sir_hazard_rules, SIR, passes / "memory/commit_ops.rs")
     yield read(sir_endpoint_rules, SIR, passes / "memory/commit_ops.rs")
     yield read(sir_hazard_range_rules, SIR, passes / "memory/commit_ops.rs")
+    yield read(sir_event_merge_rules, "celox-sir", crates / "celox-sir/src/transform.rs")
 
 
 def from_source(root: Path) -> str:
