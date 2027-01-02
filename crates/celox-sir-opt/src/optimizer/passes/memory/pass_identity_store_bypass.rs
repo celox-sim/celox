@@ -275,6 +275,39 @@ fn optimize_eval_comb_identity_stores(
     aliases
 }
 
+/// An FF or process read can reach a written object through several
+/// copies. For C -> B -> A, a reader of C still needs the previous settle
+/// after a write to A. Keep B's store by cutting the link into A. The
+/// other copies can still share B, and unrelated chains are unaffected.
+fn protect_external_reads(
+    aliases: &mut HashMap<AbsoluteAddr, AbsoluteAddr>,
+    existing: &HashMap<AbsoluteAddr, AbsoluteAddr>,
+    external: &ExternalAccesses,
+) {
+    if aliases.is_empty() || external.written.is_empty() {
+        return;
+    }
+    let mut read = HashSet::default();
+    for &alias in aliases.keys().chain(existing.keys()) {
+        if !external.read.contains(&alias) {
+            continue;
+        }
+        let mut address = alias;
+        while let Some(&source) = aliases.get(&address).or_else(|| existing.get(&address)) {
+            // Each reachable edge is traversed once, even with shared
+            // suffixes or cycles in a proposed alias map.
+            if !read.insert(address) {
+                break;
+            }
+            address = source;
+        }
+    }
+    aliases.retain(|alias, source| {
+        !(external.written.contains(alias)
+            || read.contains(alias) && external.written.contains(source))
+    });
+}
+
 /// Revalidate whole-object aliases against the final optimized SIR.
 ///
 /// Alias discovery runs before the final comb cleanup and fused units are
@@ -282,7 +315,7 @@ fn optimize_eval_comb_identity_stores(
 /// every remaining write to the removable side must still be the exact
 /// full-width identity recipe that justified sharing its home.
 pub(crate) fn retain_final_identity_aliases(program: &mut OptimizationContext, four_state: bool) {
-    if program.layout_requirements.is_empty() {
+    if program.layout_requirements.state_aliases().is_empty() {
         return;
     }
     let metadata = address_metadata(program);
@@ -325,10 +358,16 @@ pub(crate) fn retain_final_identity_aliases(program: &mut OptimizationContext, f
             &mut valid,
         );
     });
-    program
-        .layout_requirements
-        .state_aliases_mut()
-        .retain(|alias, _| valid.contains(alias));
+    // The final kernels and the union of all proposals may expose a
+    // chain that was absent when the individual copies were selected.
+    let external = ff_referenced_addresses(program);
+    let aliases = program.layout_requirements.state_aliases_mut();
+    aliases.retain(|alias, _| valid.contains(alias));
+    if let Some(external) = external {
+        protect_external_reads(aliases, &HashMap::default(), &external);
+    } else {
+        aliases.clear();
+    }
 }
 
 /// Run `body` over the partitioned comb units as one contiguous unit list,
@@ -1500,6 +1539,7 @@ fn select_aliases(
         }
     }
 
+    protect_external_reads(&mut aliases, existing_aliases, external);
     aliases
 }
 

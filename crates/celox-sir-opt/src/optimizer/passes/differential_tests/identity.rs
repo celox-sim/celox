@@ -270,3 +270,108 @@ fn identity_settle_compare_cannot_trigger_a_clock() {
         vec![],
     );
 }
+
+#[test]
+fn identity_chain_keeps_external_reads_at_the_previous_settle() {
+    use celox_design::{RuntimeSchema, SettlePartitions};
+
+    let a = object(STABLE_REGION);
+    let addr = |id| Addr {
+        var_id: StateObjectId(id),
+        ..a
+    };
+    let (b, c, seen, flags) = (addr(1), addr(2), addr(3), addr(4));
+    let design = identity_design(&[(a, 8), (b, 8), (c, 8), (seen, 8), (flags, 8)]);
+    let schema = RuntimeSchema {
+        settle_partitions: Some(SettlePartitions {
+            flags: flags.absolute_addr(),
+            partitions: 1,
+            marks: [a, b, c]
+                .map(|address| (address.absolute_addr(), vec![0]))
+                .into(),
+            read_bits: vec![],
+            waits: 0,
+            copies: vec![
+                (b.absolute_addr(), a.absolute_addr()),
+                (c.absolute_addr(), b.absolute_addr()),
+            ],
+            profile: false,
+        }),
+        ..Default::default()
+    };
+    let copy = |builder: &mut SIRBuilder<Addr>, dst, src| {
+        let value = builder.alloc_logic(8);
+        builder.emit(SIRInstruction::Load(value, src, SIROffset::Static(0), 8));
+        builder.emit(SIRInstruction::Store(
+            dst,
+            SIROffset::Static(0),
+            8,
+            value,
+            vec![],
+            vec![],
+        ));
+    };
+    for four in [false, true] {
+        let mut settle = SIRBuilder::new();
+        copy(&mut settle, b, a);
+        copy(&mut settle, c, b);
+        // No settle intervenes between the write to A and the read of C.
+        let mut process = SIRBuilder::new();
+        let new = process.alloc_logic(8);
+        process.emit(SIRInstruction::Imm(new, SIRValue::new(5u8)));
+        process.emit(SIRInstruction::Store(
+            a,
+            SIROffset::Static(0),
+            8,
+            new,
+            vec![],
+            vec![],
+        ));
+        copy(&mut process, seen, c);
+        let mut sir = SirProgram {
+            updates: StateUpdates {
+                observe: vec![finish(settle)],
+                ..Default::default()
+            },
+            parallel: None,
+            processes: vec![finish(process)],
+            functions: vec![],
+        };
+        let execute = |sir: &SirProgram| {
+            let mut machine = Machine::default();
+            [(); 2].map(|()| {
+                for unit in [&sir.updates.observe[0], &sir.processes[0]] {
+                    unit.verify_result().unwrap();
+                    assert_eq!(
+                        execute_unit(unit, &mut machine, &[], four),
+                        Ok(UnitExit::Return)
+                    );
+                }
+                machine.read(&seen, 0, 8)
+            })
+        };
+        let expected = execute(&sir);
+        assert_eq!(expected, [SIRValue::new(0u8), SIRValue::new(5u8)]);
+        let mut program = crate::OptimizationContext {
+            sir: &mut sir,
+            design: &design,
+            runtime_schema: &schema,
+            layout_requirements: &mut Default::default(),
+        };
+        let selected = bypass::optimize_program_identity_stores(&mut program, four);
+        // Recheck the entire proposal even if it was selected before
+        // the process was present. C can still safely share B's home.
+        program.layout_requirements.state_aliases_mut().extend([
+            (b.absolute_addr(), a.absolute_addr()),
+            (c.absolute_addr(), b.absolute_addr()),
+        ]);
+        bypass::retain_final_identity_aliases(&mut program, four);
+        let aliases = program.layout_requirements.state_aliases().clone();
+        bypass::remove_final_identity_alias_stores(&mut program, &aliases, four);
+        bypass::redirect_final_alias_accesses(&mut program, &aliases);
+        assert_eq!(execute(&sir), expected);
+        assert_eq!(aliases, selected);
+        assert_eq!(aliases.len(), 1);
+        assert_eq!(aliases.get(&c.absolute_addr()), Some(&b.absolute_addr()));
+    }
+}
