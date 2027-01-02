@@ -2,11 +2,11 @@
   "cases": [
     {
       "category": "Sequential",
-      "detail": "",
+      "detail": "semaphores::get_waits_until_enough_keys_are_put at 64:26: assert_eq order: expected 0x0, got 0x2",
       "expectation": "Simulation",
       "name": "semaphores::get_waits_until_enough_keys_are_put",
       "phase": "execute",
-      "status": "passed",
+      "status": "mismatch",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

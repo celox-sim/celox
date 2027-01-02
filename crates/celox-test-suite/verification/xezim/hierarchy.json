@@ -68,11 +68,11 @@
     },
     {
       "category": "Hierarchy",
-      "detail": "invalid design was accepted: hierarchy::test_dynamic_prefix_colon_output_port_allows_zero_lsb",
+      "detail": "xezim build exit status: 1; see <case>/build.log\nerror: <case>/source_0.sv:17:23: cannot assign logic [7:0] $[2] to 'out' of type logic [15:0]: a packed variable cannot be assigned an unpacked array (IEEE 1800-2023 §7.6)\n",
       "expectation": "CompilationError",
       "name": "hierarchy::test_dynamic_prefix_colon_output_port_allows_zero_lsb",
-      "phase": "execute",
-      "status": "unexpected_accept",
+      "phase": "compile",
+      "status": "compile_error",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -178,11 +178,11 @@
     },
     {
       "category": "Hierarchy",
-      "detail": "hierarchy::test_inactive_instance_input_output_call_adds_no_parent_driver at 207:3: assert_eq seen_o: expected 0x1, got 0x0",
+      "detail": "",
       "expectation": "Simulation",
       "name": "hierarchy::test_inactive_instance_input_output_call_adds_no_parent_driver",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

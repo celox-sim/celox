@@ -123,11 +123,11 @@
     },
     {
       "category": "Combinational",
-      "detail": "synthesizable::fixed_array_inside_membership at 936:29: assert_eq found: expected 0x1, got 0x0",
+      "detail": "",
       "expectation": "Simulation",
       "name": "synthesizable::fixed_array_inside_membership",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -145,11 +145,11 @@
     },
     {
       "category": "Combinational",
-      "detail": "synthesizable::fixed_subarray_inside_membership at 982:41: assert_eq found: expected 0x1, got 0x0",
+      "detail": "",
       "expectation": "Simulation",
       "name": "synthesizable::fixed_subarray_inside_membership",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -178,11 +178,11 @@
     },
     {
       "category": "Combinational",
-      "detail": "synthesizable::instance_array_distributes_unpacked_rows at 1006:3: assert_eq y: expected 0xd143, got 0x0",
+      "detail": "",
       "expectation": "Simulation",
       "name": "synthesizable::instance_array_distributes_unpacked_rows",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -387,7 +387,7 @@
     },
     {
       "category": "Combinational",
-      "detail": "synthesizable::type_parameter_bindings_preserve_alias_dimensions at 881:5: assert_eq t_bits: expected 0x8, got 0x4",
+      "detail": "synthesizable::type_parameter_bindings_preserve_alias_dimensions at 884:5: assert_eq element_negative: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "synthesizable::type_parameter_bindings_preserve_alias_dimensions",
       "phase": "execute",

@@ -4,6 +4,17 @@
       "category": "Functions",
       "detail": "",
       "expectation": "Simulation",
+      "name": "system_function::isunknown_comb_and_ff",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
       "name": "system_function::test_comb_function_body_bits_size_system_functions",
       "phase": "execute",
       "status": "passed",

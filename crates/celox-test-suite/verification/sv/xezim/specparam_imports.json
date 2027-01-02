@@ -13,11 +13,11 @@
     },
     {
       "category": "Sequential",
-      "detail": "specparam_imports::procedural_shadowing at 22:3: assert_eq explicit_value: expected 0x2, got 0x7",
+      "detail": "",
       "expectation": "Simulation",
       "name": "specparam_imports::procedural_shadowing",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

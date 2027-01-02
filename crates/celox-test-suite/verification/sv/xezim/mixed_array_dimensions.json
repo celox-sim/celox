@@ -24,7 +24,7 @@
     },
     {
       "category": "Types",
-      "detail": "mixed_array_dimensions::fixed_dynamic_fixed_dimensions at 22:28: assert_eq inner_size: expected 0x5, got 0x20",
+      "detail": "mixed_array_dimensions::fixed_dynamic_fixed_dimensions at 23:72: assert_eq declared: expected 0x23, got 0x0",
       "expectation": "Simulation",
       "name": "mixed_array_dimensions::fixed_dynamic_fixed_dimensions",
       "phase": "execute",
@@ -46,7 +46,7 @@
     },
     {
       "category": "Types",
-      "detail": "mixed_array_dimensions::multiple_fixed_outer_dimensions at 123:47: assert_eq saved: expected 0x2cb, got 0x0",
+      "detail": "mixed_array_dimensions::multiple_fixed_outer_dimensions at 123:47: assert_eq saved: expected 0x2cb, got 0x1",
       "expectation": "Simulation",
       "name": "mixed_array_dimensions::multiple_fixed_outer_dimensions",
       "phase": "execute",

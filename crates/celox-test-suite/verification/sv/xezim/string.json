@@ -13,11 +13,11 @@
     },
     {
       "category": "Types",
-      "detail": "string::casts_from_integral_values at 363:3: expect_output: expected [99, 97, 115, 116, 61, 91, 65, 66, 67, 93, 32, 108, 101, 110, 61, 51, 10, 110, 117, 108, 61, 91, 120, 121, 93, 32, 108, 101, 110, 61, 50, 10], got [99, 97, 115, 116, 61, 91, 65, 66, 67, 93, 32, 108, 101, 110, 61, 51, 10, 110, 117, 108, 61, 91, 120, 0, 121, 93, 32, 108, 101, 110, 61, 51, 10]",
+      "detail": "",
       "expectation": "Simulation",
       "name": "string::casts_from_integral_values",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -29,6 +29,61 @@
       "name": "string::character_access",
       "phase": "execute",
       "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "string::character_nba_edge at 951:53: assert_eq same: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "string::character_nba_edge",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "string::character_nba_fixed_array at 934:27: assert_eq same: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "string::character_nba_fixed_array",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "string::character_nba_order at 900:52: assert_eq after_nba: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "string::character_nba_order",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "string::character_nba_timing at 1010:25: assert_eq delayed: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "string::character_nba_timing",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "string::character_nba_unknown_array_index at 972:40: assert_eq same: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "string::character_nba_unknown_array_index",
+      "phase": "execute",
+      "status": "mismatch",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -68,7 +123,7 @@
     },
     {
       "category": "Types",
-      "detail": "string::current_string_array_queries at 607:50: assert_eq selected_ok: expected 0x1, got 0x0",
+      "detail": "string::current_string_array_queries at 674:50: assert_eq selected_ok: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "string::current_string_array_queries",
       "phase": "execute",
@@ -79,7 +134,7 @@
     },
     {
       "category": "Types",
-      "detail": "string::current_string_array_queries_invalid_dimension at 628:23: assert_eq past: expected 0x1, got 0x0",
+      "detail": "string::current_string_array_queries_invalid_dimension at 695:23: assert_eq past: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "string::current_string_array_queries_invalid_dimension",
       "phase": "execute",
@@ -90,7 +145,7 @@
     },
     {
       "category": "Types",
-      "detail": "string::fixed_array_bit_stream_size at 779:28: assert_eq whole_bits: expected 0x40, got 0x0",
+      "detail": "string::fixed_array_bit_stream_size at 846:28: assert_eq whole_bits: expected 0x40, got 0x0",
       "expectation": "Simulation",
       "name": "string::fixed_array_bit_stream_size",
       "phase": "execute",
@@ -101,7 +156,7 @@
     },
     {
       "category": "Types",
-      "detail": "string::fixed_array_bit_stream_size_conditional at 805:3: assert_eq chosen: expected 0x50, got 0x0",
+      "detail": "string::fixed_array_bit_stream_size_conditional at 872:3: assert_eq chosen: expected 0x50, got 0x0",
       "expectation": "Simulation",
       "name": "string::fixed_array_bit_stream_size_conditional",
       "phase": "execute",
@@ -226,11 +281,11 @@
     },
     {
       "category": "Types",
-      "detail": "",
+      "detail": "xezim testbench failed: exit status: 1; see runtime.log and protocol.log\n",
       "expectation": "Simulation",
       "name": "string::fixed_array_mutations",
       "phase": "execute",
-      "status": "passed",
+      "status": "runtime_error",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -282,6 +337,39 @@
     },
     {
       "category": "Types",
+      "detail": "string::fixed_array_subroutine_calls at 29:27: assert_eq ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "string::fixed_array_subroutine_calls",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "string::fixed_array_subroutine_result_select at 47:27: assert_eq ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "string::fixed_array_subroutine_result_select",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "string::fixed_array_subroutine_suspension",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "",
       "expectation": "Simulation",
       "name": "string::fixed_array_survives_heap_collections",
@@ -304,7 +392,7 @@
     },
     {
       "category": "Types",
-      "detail": "string::fixed_string_array_inside at 723:27: assert_eq ok: expected 0x1, got 0x0",
+      "detail": "string::fixed_string_array_inside at 790:27: assert_eq ok: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "string::fixed_string_array_inside",
       "phase": "execute",
@@ -315,22 +403,22 @@
     },
     {
       "category": "Types",
-      "detail": "string::fixed_string_subarray_inside at 742:27: assert_eq result: expected 0x5, got 0x0",
+      "detail": "",
       "expectation": "Simulation",
       "name": "string::fixed_string_subarray_inside",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
     },
     {
       "category": "Types",
-      "detail": "string::foreach_iterates_the_characters at 472:74: assert_eq before_b: expected 0x2, got 0x1",
+      "detail": "",
       "expectation": "Simulation",
       "name": "string::foreach_iterates_the_characters",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -370,9 +458,20 @@
     },
     {
       "category": "Types",
-      "detail": "string::runtime_bit_stream_size at 652:28: assert_eq live_bits: expected 0x18, got 0x400",
+      "detail": "string::runtime_bit_stream_size at 721:3: assert_eq selected_bits: expected 0x30, got 0x400",
       "expectation": "Simulation",
       "name": "string::runtime_bit_stream_size",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "string::string_array_field_selector_copy_out at 1051:3: assert_eq good: expected 0x7, got 0x6",
+      "expectation": "Simulation",
+      "name": "string::string_array_field_selector_copy_out",
       "phase": "execute",
       "status": "mismatch",
       "stronger_than_sv": false,
@@ -392,7 +491,7 @@
     },
     {
       "category": "Types",
-      "detail": "string::string_inside_ranges at 689:27: assert_eq result: expected 0x1ff, got 0x142",
+      "detail": "string::string_inside_ranges at 756:27: assert_eq result: expected 0x1ff, got 0x142",
       "expectation": "Simulation",
       "name": "string::string_inside_ranges",
       "phase": "execute",
@@ -403,7 +502,7 @@
     },
     {
       "category": "Types",
-      "detail": "string::string_inside_ranges_combinational at 703:27: assert_eq matched: expected 0x1, got 0x0",
+      "detail": "string::string_inside_ranges_combinational at 770:27: assert_eq matched: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "string::string_inside_ranges_combinational",
       "phase": "execute",
@@ -414,7 +513,7 @@
     },
     {
       "category": "Types",
-      "detail": "string::string_inside_sets at 584:3: expect_output: expected [49, 32, 48, 32, 49, 10, 49, 32, 49, 32, 49, 10, 49, 32, 49, 10, 99, 97, 115, 101, 32, 110, 117, 108, 10], got [49, 32, 48, 32, 49, 10, 49, 32, 49, 32, 49, 10, 49, 32, 48, 10, 99, 97, 115, 101, 32, 110, 111, 110, 101, 10]",
+      "detail": "string::string_inside_sets at 651:3: expect_output: expected [49, 32, 48, 32, 49, 10, 49, 32, 49, 32, 49, 10, 49, 32, 49, 10, 99, 97, 115, 101, 32, 110, 117, 108, 10], got [49, 32, 48, 32, 49, 10, 49, 32, 49, 32, 49, 10, 49, 32, 48, 10, 99, 97, 115, 101, 32, 110, 111, 110, 101, 10]",
       "expectation": "Simulation",
       "name": "string::string_inside_sets",
       "phase": "execute",
@@ -452,72 +551,6 @@
       "name": "string::strings_survive_heap_collections",
       "phase": "execute",
       "status": "passed",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Types",
-      "detail": "string::character_nba_edge at 951:53: assert_eq same: expected 0x1, got 0x0",
-      "expectation": "Simulation",
-      "name": "string::character_nba_edge",
-      "phase": "execute",
-      "status": "mismatch",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Types",
-      "detail": "string::character_nba_fixed_array at 934:27: assert_eq same: expected 0x1, got 0x0",
-      "expectation": "Simulation",
-      "name": "string::character_nba_fixed_array",
-      "phase": "execute",
-      "status": "mismatch",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Types",
-      "detail": "string::character_nba_order at 900:52: assert_eq after_nba: expected 0x1, got 0x0",
-      "expectation": "Simulation",
-      "name": "string::character_nba_order",
-      "phase": "execute",
-      "status": "mismatch",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Types",
-      "detail": "string::character_nba_timing at 1010:25: assert_eq delayed: expected 0x1, got 0x0",
-      "expectation": "Simulation",
-      "name": "string::character_nba_timing",
-      "phase": "execute",
-      "status": "mismatch",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Types",
-      "detail": "string::character_nba_unknown_array_index at 972:40: assert_eq same: expected 0x1, got 0x0",
-      "expectation": "Simulation",
-      "name": "string::character_nba_unknown_array_index",
-      "phase": "execute",
-      "status": "mismatch",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Types",
-      "detail": "string::string_array_field_selector_copy_out at 1051:3: assert_eq good: expected 0x7, got 0x6",
-      "expectation": "Simulation",
-      "name": "string::string_array_field_selector_copy_out",
-      "phase": "execute",
-      "status": "mismatch",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

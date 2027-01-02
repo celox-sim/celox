@@ -13,11 +13,55 @@
     },
     {
       "category": "Combinational",
-      "detail": "net_strengths::implicit_pull_and_supply_drivers at 151:5: assert_eq y: expected 0xa, got 0xZ",
+      "detail": "",
       "expectation": "Simulation",
       "name": "net_strengths::implicit_pull_and_supply_drivers",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "net_strengths::released_drivers_yield_to_pulls",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "net_strengths::shared_inout_net_readback",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "net_strengths::three_state_gate_ambiguous_enables",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "net_strengths::three_state_gate_arrays_with_pulls",
+      "phase": "execute",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
