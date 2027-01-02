@@ -553,6 +553,49 @@ fn promotes_fully_defined_working_joins_after_seed_dse_and_type_mixing() {
 }
 
 #[test]
+fn working_seed_survives_other_publications_and_call_writes_on_a_passthrough_path() {
+    let stable = address(0);
+    let other = address_in_instance(1);
+    for write in [
+        SIRInstruction::Commit(other, stable, SIROffset::Static(0), 8, vec![]),
+        SIRInstruction::Call {
+            function: celox_sir::FunctionId(0),
+            frame: RegisterId(0),
+            args: vec![],
+            outputs: vec![],
+            dst: None,
+            effects: std::sync::Arc::new(celox_sir::CallEffects {
+                writes: vec![stable],
+                ..Default::default()
+            }),
+        },
+    ] {
+        let mut eu = working_reset_diamond(true, false);
+        eu.blocks.get_mut(&BlockId(2)).unwrap().instructions = vec![write];
+        // Leave just the apply in the join so writeback can move to each edge.
+        eu.blocks
+            .get_mut(&BlockId(3))
+            .unwrap()
+            .instructions
+            .retain(|i| matches!(i, SIRInstruction::Commit(..)));
+        eu.verify_result().unwrap();
+        assert!(promote_eval_apply_working_round_trips(&mut eu));
+        eu.verify_result().unwrap();
+
+        let [SIRInstruction::Load(seed, source, _, 8)] =
+            eu.blocks[&BlockId(0)].instructions.as_slice()
+        else {
+            panic!("the load must stay at the seed");
+        };
+        assert_eq!(*source, stable);
+        assert!(matches!(
+            eu.blocks[&BlockId(2)].instructions.as_slice(),
+            [_, SIRInstruction::Store(dst, _, 8, value, _, _)] if *dst == stable && value == seed
+        ));
+    }
+}
+
+#[test]
 fn keeps_seedless_working_storage_when_a_path_has_no_definition() {
     let mut eu = working_reset_diamond(false, true);
     eu.blocks.get_mut(&BlockId(2)).unwrap().instructions.clear();
