@@ -423,6 +423,9 @@ scheduling and the Rust frontend are outside this theorem.
 | [Working and sparse storage](SirSparseKinds.lean) | Determine both publication modes by whether each staged address occurs, instead of asking the caller to reproduce the trial flags. |
 | [Reused sparse scratch storage](SirSparseReuse.lean) | Relate the two invocations of an unmodified sparse object after other edits, including writes from more than one evaluation. |
 | [Complete parallel publication traces](SirSparseProgram.lean) | Derive the chosen addresses and compare all stable state, failure and observation traces with scratch reused across events. |
+| [Packed scatter access bounds](SirScatterBounds.lean) | Relate the checked dynamic and static lane accesses to their byte footprints, including unaligned tails and overflow. |
+| [Scatter rewrite decisions and arithmetic](SirScatterIndex.lean) | Derive each selector test and the scalar or element index from the recovered keys. Account for modular arithmetic and both directions of the bias. |
+| [Packed scatter store effects](SirScatterStore.lean) | Compare the MSB-first concat of per-lane muxes to a base copy followed by the selected update, with arbitrary payload and mask bits and repeated destinations. |
 
 IEEE 1800-2023 §§4.6, 4.9.4 and 10.4.2 require sampling the right-hand side and the target before performing a nonblocking update. A sparse next-state object represents the previously stable contents with each staged write applied in execution order. Publication is untriggered and covers the whole object. This model assumes an event batch with no intervening writer of its stable objects.
 
