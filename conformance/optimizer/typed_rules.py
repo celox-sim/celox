@@ -13,7 +13,10 @@ from functools import lru_cache
 
 def compile_mir(root, out):
     result = {}
-    for crate in ("celox-backend-arm64", "celox-backend-x86", "celox-sir-opt", "celox-sir", "celox-design"):
+    for crate in (
+        "celox-backend-arm64", "celox-backend-x86", "celox-sir-opt",
+        "celox-sir", "celox-design", "celox-state-layout",
+    ):
         path = out / f"{crate}.mir"
         subprocess.run(
             ["cargo", "rustc", "--locked", "-p", crate, "--lib", "--", f"--emit=mir={path}"],
@@ -31,7 +34,7 @@ def unique(items, description):
     return items[0]
 
 
-# Retain all five original dumps while alternating mutants across crates.
+# Allow room for each original compiler dump and one mutation.
 @lru_cache(maxsize=7)
 def headers(text):
     # Index each compiler dump once. Keep every occurrence so ambiguity
