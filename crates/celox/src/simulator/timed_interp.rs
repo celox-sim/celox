@@ -229,6 +229,7 @@ impl<'a> TimedInterpExecutor<'a> {
             &self.program.design,
             &self.backend,
             self.backend.layout().four_state,
+            None,
         );
         if descs.is_empty() {
             return;
@@ -882,8 +883,12 @@ impl<'a> TimedInterpExecutor<'a> {
                     &self.backend,
                     site,
                     &args,
+                    None,
                 )?;
-                if selection.descs.is_empty() && !selection.names_instances {
+                if selection.descs.is_empty()
+                    && !selection.names_instances
+                    && !selection.excluded_by_max_array
+                {
                     return Err("$dumpvars selection matches no dumpable variables".into());
                 }
                 for desc in selection.descs {

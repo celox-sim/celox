@@ -728,7 +728,8 @@ fn run_sv(
         builder.fst(path)
     } else {
         builder
-    };
+    }
+    .trace_max_array(arguments.execution.trace_max_array);
     let builder = if signal.is_some() || arguments.save_state.restore_checkpoint.is_some() {
         builder.file_system(|| Box::<checkpoint_fs::CheckpointFs>::default())
     } else {
