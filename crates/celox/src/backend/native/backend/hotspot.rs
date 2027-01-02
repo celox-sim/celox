@@ -429,7 +429,10 @@ impl HotspotCode {
                 #[cfg(target_arch = "aarch64")]
                 required_native_features: 0,
                 region_entry_offset: None,
+                #[cfg(target_arch = "x86_64")]
                 hot_text_size: emitted.hot_text_size,
+                #[cfg(target_arch = "aarch64")]
+                hot_text_size: emitted.text_size,
                 #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
                 pgo: None,
                 #[cfg(any(
