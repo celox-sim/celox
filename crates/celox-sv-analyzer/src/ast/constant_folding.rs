@@ -337,7 +337,7 @@ pub(super) fn fold_const_integral_expr_preserving_mask(
         .unwrap_or(expr)
 }
 
-fn eval_const_integral_expr_preserving_mask(
+pub(super) fn eval_const_integral_expr_preserving_mask(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     expr: &Expr,

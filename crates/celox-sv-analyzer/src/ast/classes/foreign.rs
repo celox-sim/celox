@@ -620,6 +620,7 @@ fn owner_context<'a>(
         interface_parent: None,
         instance_scope: None,
         declared_values: false,
+        interface_port_view: false,
         generate_scope: None,
     })
 }
@@ -1065,6 +1066,7 @@ fn specialize_from_facts(
             interface_parent: None,
             instance_scope: None,
             declared_values: false,
+            interface_port_view: false,
             generate_scope: None,
         };
         // The specializations the bodies of the requested ones name, such as
@@ -1329,6 +1331,7 @@ fn specialize(
         interface_parent: None,
         instance_scope: None,
         declared_values: false,
+        interface_port_view: false,
         generate_scope: None,
     };
 

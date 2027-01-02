@@ -187,6 +187,7 @@ impl ModuleBinding<'_> {
                         interface_instance: instance,
                         interface_parent: None,
                         instance_scope: None,
+                        interface_port_view: true,
                         ..tree.clone()
                     };
                     interface_ast::analyze(

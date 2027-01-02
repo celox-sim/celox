@@ -562,7 +562,10 @@ fn interface_subroutines(
     outward: &[HierarchicalSignal],
     built: &mut Subroutines,
 ) -> Converted<()> {
-    let context = AnalysisContext::unspecialized(scoped);
+    let context = AnalysisContext {
+        interface_port_view: true,
+        ..AnalysisContext::unspecialized(scoped)
+    };
     session.binds_virtual_methods = true;
     let module = interface_ast::analyze(
         &context.child(scoped, overrides),

@@ -1047,6 +1047,7 @@ fn collect_scope_names(
             BodyItemKind::Assign(_)
             | BodyItemKind::Defparam(_)
             | BodyItemKind::Specify(_)
+            | BodyItemKind::ElaborationTask(_)
             | BodyItemKind::PackageBinding(_)
             | BodyItemKind::Time(_) => {}
         }

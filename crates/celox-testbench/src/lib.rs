@@ -14,14 +14,13 @@ use std::path::PathBuf;
 mod expression;
 #[cfg(all(test, target_arch = "x86_64"))]
 mod expression_tests;
-mod format;
 pub mod lowering;
 mod value;
-pub use expression::{CompiledExpr, SelectionWindow};
-pub use format::{
+pub use celox_design::format::{
     DisplayFormatArg, FieldSpec, MAX_FIELD_WIDTH, format_display_arg, format_sized_display_arg,
     format_sv_display_arg, format_veryl_display_arg, pad_veryl_field,
 };
+pub use expression::{CompiledExpr, SelectionWindow};
 pub use value::TestbenchValue;
 
 /// Operations on a testbench-owned deque. A capacity of zero is unbounded.

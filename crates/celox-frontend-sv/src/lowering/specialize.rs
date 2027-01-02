@@ -145,7 +145,18 @@ pub(super) fn analyze_specialization(
         Some((hierarchy, access)),
     );
     if let Err(error) = &analyzed {
-        warnings.extend(crate::warning::analyzer_warnings(error.warnings()));
+        // Elaboration warnings/info attached to an error keep deferred `%m`
+        // placeholders until the caller binds the concrete instance path,
+        // after which `append_error_warnings` records them.
+        warnings.extend(
+            crate::warning::analyzer_warnings(error.warnings()).filter(|(kind, _)| {
+                !matches!(
+                    kind,
+                    crate::FrontendWarningKind::ElaborationWarning { .. }
+                        | crate::FrontendWarningKind::ElaborationInfo { .. }
+                )
+            }),
+        );
     }
     let ir = analyzed?;
     warnings.extend(crate::warning::analyzer_warnings(ir.warnings()));

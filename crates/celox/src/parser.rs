@@ -1220,6 +1220,34 @@ pub(crate) fn sv_analysis_error(
             detail,
             source_location: span_location,
         },
+        celox_frontend_sv::AnalyzerError::Elaboration {
+            diagnostic,
+            additional,
+        } => {
+            let feature = if diagnostic.severity == celox_frontend_sv::ElaborationSeverity::Fatal {
+                "elaboration $fatal"
+            } else {
+                "elaboration $error"
+            };
+            let mut detail = diagnostic.render(None);
+            for extra in &additional {
+                let text = extra.render(None);
+                let line = if text.is_empty() {
+                    format!("elaboration {}", extra.severity.task_name())
+                } else {
+                    format!("elaboration {}: {text}", extra.severity.task_name())
+                };
+                if !detail.is_empty() {
+                    detail.push('\n');
+                }
+                detail.push_str(&line);
+            }
+            ParserError::IllegalContext {
+                feature,
+                detail,
+                source_location: span_location,
+            }
+        }
         error => ParserError::IllegalContext {
             feature: "SystemVerilog analysis",
             detail: error.to_string(),

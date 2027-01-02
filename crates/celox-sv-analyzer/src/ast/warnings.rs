@@ -68,6 +68,10 @@ pub enum AnalyzerWarning {
         detail: String,
         site: Option<SourceSpan>,
     },
+    /// IEEE 1800-2023 §20.11 elaboration-time `$warning` diagnostic.
+    ElaborationWarning(crate::ir::ElaborationDiagnostic),
+    /// IEEE 1800-2023 §20.11 elaboration-time `$info` diagnostic.
+    ElaborationInfo(crate::ir::ElaborationDiagnostic),
 }
 
 pub(crate) fn append(

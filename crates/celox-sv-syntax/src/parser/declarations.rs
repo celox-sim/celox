@@ -290,14 +290,28 @@ impl Parser<'_> {
                 continue;
             }
             let item_start = self.at;
-            let checker_assertion = captured
+            let in_checker = captured
                 .last()
                 .is_some_and(|(_, category, _)| category == "checker")
-                && scopes.last() == Some(&"endchecker")
+                && scopes.last() == Some(&"endchecker");
+            let checker_assertion = in_checker
                 && (self.concurrent_checker_item(0)
                     || self.nth(1) == ":" && self.concurrent_checker_item(2));
+            let checker_elaboration_task = in_checker
+                && delimiters.is_empty()
+                && matches!(self.peek(), "$fatal" | "$error" | "$warning" | "$info");
+            if root
+                && delimiters.is_empty()
+                && matches!(self.peek(), "$fatal" | "$error" | "$warning" | "$info")
+            {
+                return Err(self.error(
+                    "elaboration system task outside a module, interface, program, or checker (IEEE 1800-2023 20.11)",
+                ));
+            }
             let kind = if checker_assertion {
                 Some(BodyItemKind::Procedure(self.module_assertion(true)?))
+            } else if checker_elaboration_task {
+                Some(BodyItemKind::ElaborationTask(self.elaboration_task()?))
             } else if self.dpi_start() {
                 Some(BodyItemKind::Dpi(self.dpi_declaration()?))
             } else if self.package_binding_start() {
@@ -718,6 +732,25 @@ impl Parser<'_> {
                     frames.push(frame);
                     continue;
                 }
+            }
+            if frame.item_start
+                && frame.delimiters.is_empty()
+                && frame.parses_items()
+                && matches!(self.peek(), "$fatal" | "$error" | "$warning" | "$info")
+            {
+                if !frame.checker_ready() && frame.unit.kind == UnitKind::Package {
+                    return Err(self.error(
+                        "elaboration system task is not allowed in a package (IEEE 1800-2023 20.11)",
+                    ));
+                }
+                let start = self.at;
+                let task = self.elaboration_task()?;
+                frame.record(self, start, BodyItemKind::ElaborationTask(task))?;
+                frame.conditional = frame.builder.active();
+                frame.prototype = false;
+                frame.item_start = true;
+                frames.push(frame);
+                continue;
             }
             if frame.item_start
                 && frame.delimiters.is_empty()
@@ -1355,6 +1388,49 @@ impl Parser<'_> {
             frames.push(frame);
         }
         unreachable!("unit parser begins with a header")
+    }
+
+    fn elaboration_task(&mut self) -> Result<ElaborationTask> {
+        let start = self.at;
+        let kind = match self.peek() {
+            "$fatal" => ElaborationTaskKind::Fatal,
+            "$error" => ElaborationTaskKind::Error,
+            "$warning" => ElaborationTaskKind::Warning,
+            "$info" => ElaborationTaskKind::Info,
+            _ => return Err(self.error("expected an elaboration system task")),
+        };
+        self.at += 1;
+        let mut has_parens = false;
+        let mut arguments = Vec::new();
+        if self.eat("(") {
+            has_parens = true;
+            if !self.eat(")") {
+                loop {
+                    if self.peek() == "." {
+                        return Err(self.error(
+                            "named arguments are not allowed in an elaboration system task (IEEE 1800-2023 20.11)",
+                        ));
+                    }
+                    if matches!(self.peek(), "," | ")") {
+                        arguments.push(None);
+                    } else {
+                        arguments.push(Some(self.expression(0)?));
+                    }
+                    if self.eat(",") {
+                        continue;
+                    }
+                    self.expect(")")?;
+                    break;
+                }
+            }
+        }
+        self.expect(";")?;
+        Ok(ElaborationTask {
+            kind,
+            has_parens,
+            arguments,
+            site_tokens: self.range(start),
+        })
     }
 
     fn specify_block(&mut self) -> Result<SpecifyBlock> {

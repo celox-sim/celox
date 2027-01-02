@@ -455,6 +455,8 @@ pub struct Module {
     module_classes: Option<crate::ir::ModuleClasses>,
     pub(crate) module_methods: crate::ir::ModuleMethods,
     pub(crate) instance_aliases: crate::ir::InstanceAliases,
+    /// Non-fatal IEEE 1800-2023 §20.11 elaboration messages (`$warning`, `$info`).
+    pub(crate) elaboration_messages: Vec<crate::ir::ElaborationDiagnostic>,
     /// The symbols of a package, for the scopes that use it.
     symbols: Option<scope::ScopeSymbols>,
 }

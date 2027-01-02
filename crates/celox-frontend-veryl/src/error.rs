@@ -579,6 +579,8 @@ impl miette::Diagnostic for ParserError {
             ParserError::IllegalContext { feature, .. } => Some(Box::new(match *feature {
                 "SystemVerilog syntax error" => "sv_syntax_error",
                 "SystemVerilog analysis" => "sv_analysis_error",
+                "elaboration $fatal" => "elaboration_fatal",
+                "elaboration $error" => "elaboration_error",
                 _ => "illegal_context",
             })),
             ParserError::Internal { .. } => Some(Box::new("internal")),
@@ -680,10 +682,11 @@ impl miette::Diagnostic for ParserError {
                 ..
             } => (
                 source_location.as_ref(),
-                if *feature == "SystemVerilog syntax error" {
-                    "syntax error here"
-                } else {
-                    "invalid here"
+                match *feature {
+                    "SystemVerilog syntax error" => "syntax error here",
+                    "elaboration $fatal" => "$fatal called here",
+                    "elaboration $error" => "$error called here",
+                    _ => "invalid here",
                 },
             ),
             ParserError::Internal {

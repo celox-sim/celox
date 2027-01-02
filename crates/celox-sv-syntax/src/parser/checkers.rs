@@ -151,7 +151,36 @@ impl Parser<'_> {
                     visible.insert(d.header.name.value().to_owned(), d);
                 }
             }
-            for &item in &unit.items {
+            let mut candidate_items = Vec::new();
+            let mut walk = unit.items.clone();
+            walk.reverse();
+            while let Some(item) = walk.pop() {
+                match &self.body_items[item.0].kind {
+                    BodyItemKind::Instance(_) => candidate_items.push(item),
+                    BodyItemKind::Region(children)
+                    | BodyItemKind::Block {
+                        items: children, ..
+                    } => {
+                        walk.extend(children.iter().rev().copied());
+                    }
+                    BodyItemKind::Conditional {
+                        then_body,
+                        otherwise,
+                        ..
+                    } => {
+                        if let Some(other) = otherwise {
+                            walk.push(*other);
+                        }
+                        walk.push(*then_body);
+                    }
+                    BodyItemKind::Case { arms, .. } => {
+                        walk.extend(arms.iter().rev().map(|arm| arm.body));
+                    }
+                    BodyItemKind::Loop { body, .. } => walk.push(*body),
+                    _ => {}
+                }
+            }
+            for item in candidate_items {
                 let BodyItemKind::Instance(id) = self.body_items[item.0].kind else {
                     continue;
                 };
@@ -199,29 +228,7 @@ impl Parser<'_> {
                 let binding = self.checker_bindings(decl, instance)?;
                 let mut items = Vec::new();
                 for &id in &decl.items {
-                    let BodyItemKind::Procedure(source) = self.body_items[id.0].kind else {
-                        return Err(self.unsupported_at(
-                            self.body_items[id.0].tokens,
-                            "checker item other than a static concurrent assertion",
-                        ));
-                    };
-                    let source = self.procedures[source.0].body;
-                    let statement = self.checker_assertion(source, &binding)?;
-                    let procedure = ProcedureId(self.procedures.len());
-                    self.procedures.push(Procedure {
-                        kind: ProcedureKind::Always,
-                        body: statement,
-                        authored_statements: self.body_membership(&[statement]),
-                        tokens: instance.tokens,
-                    });
-                    self.wrap_module_assertion(procedure);
-                    let child = BodyItemId(self.body_items.len());
-                    self.body_items.push(BodyItem {
-                        kind: BodyItemKind::Procedure(procedure),
-                        tokens: instance.tokens,
-                    });
-                    unit.procedures.push(procedure);
-                    items.push(child);
+                    items.push(self.expand_checker_item(id, instance, &binding, unit)?);
                 }
                 unit.instantiations.retain(|existing| *existing != id);
                 self.body_items[item.0].kind = BodyItemKind::CheckerInstance {
@@ -238,6 +245,120 @@ impl Parser<'_> {
             ));
         }
         Ok(())
+    }
+
+    fn expand_checker_item(
+        &mut self,
+        id: BodyItemId,
+        instance: &InstanceDeclarator,
+        binding: &Bindings,
+        unit: &mut Unit,
+    ) -> Result<BodyItemId> {
+        let item = self.body_items[id.0].clone();
+        let kind = match item.kind {
+            BodyItemKind::Procedure(source) => {
+                let source = self.procedures[source.0].body;
+                let statement = self.checker_assertion(source, binding)?;
+                let procedure = ProcedureId(self.procedures.len());
+                self.procedures.push(Procedure {
+                    kind: ProcedureKind::Always,
+                    body: statement,
+                    authored_statements: self.body_membership(&[statement]),
+                    tokens: instance.tokens,
+                });
+                self.wrap_module_assertion(procedure);
+                unit.procedures.push(procedure);
+                BodyItemKind::Procedure(procedure)
+            }
+            BodyItemKind::ElaborationTask(task) => {
+                let mut arguments = Vec::with_capacity(task.arguments.len());
+                for arg in task.arguments {
+                    arguments.push(match arg {
+                        Some(expr) => Some(self.checker_expr(expr, binding)?),
+                        None => None,
+                    });
+                }
+                BodyItemKind::ElaborationTask(ElaborationTask {
+                    kind: task.kind,
+                    has_parens: task.has_parens,
+                    arguments,
+                    site_tokens: task.site_tokens,
+                })
+            }
+            BodyItemKind::Region(children) => {
+                let mut mapped = Vec::with_capacity(children.len());
+                for child in children {
+                    mapped.push(self.expand_checker_item(child, instance, binding, unit)?);
+                }
+                BodyItemKind::Region(mapped)
+            }
+            BodyItemKind::Block {
+                leading_label,
+                label,
+                end_label,
+                items: children,
+            } => {
+                let mut mapped = Vec::with_capacity(children.len());
+                for child in children {
+                    mapped.push(self.expand_checker_item(child, instance, binding, unit)?);
+                }
+                BodyItemKind::Block {
+                    leading_label,
+                    label,
+                    end_label,
+                    items: mapped,
+                }
+            }
+            BodyItemKind::Conditional {
+                condition,
+                then_body,
+                otherwise,
+            } => {
+                let condition = self.checker_expr(condition, binding)?;
+                let then_body = self.expand_checker_item(then_body, instance, binding, unit)?;
+                let otherwise = match otherwise {
+                    Some(other) => Some(self.expand_checker_item(other, instance, binding, unit)?),
+                    None => None,
+                };
+                BodyItemKind::Conditional {
+                    condition,
+                    then_body,
+                    otherwise,
+                }
+            }
+            BodyItemKind::Case { selector, arms } => {
+                let selector = self.checker_expr(selector, binding)?;
+                let mut mapped_arms = Vec::with_capacity(arms.len());
+                for arm in arms {
+                    let mut labels = Vec::with_capacity(arm.labels.len());
+                    for label in arm.labels {
+                        labels.push(self.checker_expr(label, binding)?);
+                    }
+                    let body = self.expand_checker_item(arm.body, instance, binding, unit)?;
+                    mapped_arms.push(GenerateCaseArm {
+                        labels,
+                        colon: arm.colon,
+                        body,
+                    });
+                }
+                BodyItemKind::Case {
+                    selector,
+                    arms: mapped_arms,
+                }
+            }
+            _ => {
+                return Err(self.unsupported_at(
+                    item.tokens,
+                    "checker item other than a static concurrent assertion or elaboration system task",
+                ));
+            }
+        };
+        let child = BodyItemId(self.body_items.len());
+        self.body_items.push(BodyItem {
+            kind,
+            tokens: instance.tokens,
+        });
+        Ok(child)
     }
     fn checker_bindings(
         &mut self,

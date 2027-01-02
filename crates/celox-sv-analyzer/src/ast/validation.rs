@@ -1111,6 +1111,11 @@ impl Facts {
                 constant_roots.extend(items.iter().filter_map(|item| item.value));
             }
         }
+        for item in &native.body_items {
+            if let BodyItemKind::ElaborationTask(task) = &item.kind {
+                constant_roots.extend(task.arguments.iter().flatten().copied());
+            }
+        }
         let mut select_ranges = Vec::new();
         let mut attribute_queries = Vec::new();
         let mut attribute_members = HashMap::default();
@@ -1456,7 +1461,6 @@ fn validate_scope(
                         },
                     )
                 }
-                "$fatal" | "$error" | "$warning" | "$info" => Some("elaboration system task"),
                 "and" | "nand" | "or" | "nor" | "xor" | "xnor" | "buf" | "not" | "bufif0"
                 | "bufif1" | "notif0" | "notif1" | "nmos" | "pmos" | "cmos" | "rnmos" | "rpmos"
                 | "rcmos" | "tran" | "rtran" | "tranif0" | "tranif1" | "rtranif0" | "rtranif1"

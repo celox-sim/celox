@@ -566,7 +566,10 @@ fn elaborate_inner_with_tiering(
     // failure caused by a function it missed, the design is analyzed again
     // with every function lowered, which costs time but gives the result
     // without the scan, and the miss is reported.
-    if !published && let (Err(error), Some(retry_options)) = (&scheduled, retry_options) {
+    if !published
+        && let (Err(error), Some(retry_options)) = (&scheduled, retry_options)
+        && !matches!(error, FrontendError::Analyzer(err) if err.is_elaboration_failure())
+    {
         let error = error.to_string();
         let mut retried = Vec::new();
         if let Some(trace) = trace.as_deref_mut() {
@@ -607,6 +610,66 @@ fn elaborate_inner_with_tiering(
         found,
     );
     scheduled
+}
+
+fn child_instance_path(parent_path: &str, instance: &LoweredSvInstance) -> String {
+    let segment = match instance.array_index {
+        Some(index) => format!("{}[{index}]", instance.instance_name),
+        None => instance.instance_name.clone(),
+    };
+    if parent_path.is_empty() {
+        segment
+    } else {
+        format!("{parent_path}.{segment}")
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_hierarchy_elaboration_warnings(
+    module_id: ModuleId,
+    instance_path: &str,
+    keys: &HashMap<ModuleId, &LoweredSvModuleKey>,
+    module_ids: &HashMap<LoweredSvModuleKey, ModuleId>,
+    elaborated: &HashMap<ModuleId, hierarchy::ElaboratedModule>,
+    analyses: &HashMap<ModuleId, sv::Ir>,
+    discovery_analyses: &HashMap<ModuleId, sv::Ir>,
+    visiting: &mut HashSet<ModuleId>,
+    warnings: &mut Vec<crate::warning::PendingWarning>,
+) {
+    if !visiting.insert(module_id) {
+        return;
+    }
+    if let Some(key) = keys.get(&module_id)
+        && let Some(ir) = analyses
+            .get(&module_id)
+            .or_else(|| discovery_analyses.get(&module_id))
+        && let Some(source) = ir.modules().iter().find(|m| m.name() == key.name)
+    {
+        warnings.extend(crate::warning::elaboration_warnings(
+            source.elaboration_messages(),
+            instance_path,
+        ));
+    }
+    if let Some(module) = elaborated.get(&module_id) {
+        for instance in module.instances() {
+            let child_key = LoweredSvModuleKey::instance_key(instance);
+            if let Some(&child_id) = module_ids.get(&child_key) {
+                let child_path = child_instance_path(instance_path, instance);
+                emit_hierarchy_elaboration_warnings(
+                    child_id,
+                    &child_path,
+                    keys,
+                    module_ids,
+                    elaborated,
+                    analyses,
+                    discovery_analyses,
+                    visiting,
+                    warnings,
+                );
+            }
+        }
+    }
+    visiting.remove(&module_id);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -797,6 +860,13 @@ fn schedule_sources_collecting(
     let mut module_ids = HashMap::default();
     module_ids.insert(root_key.clone(), root_id);
     let mut specialization_parents = HashMap::default();
+    let root_instance_path = if hidden_root {
+        String::new()
+    } else {
+        authored_top.to_string()
+    };
+    let mut instance_paths = HashMap::default();
+    instance_paths.insert(root_key.clone(), root_instance_path.clone());
     let mut queue = vec![root_key.clone()];
     let mut index = 0;
     let mut elaborated = HashMap::default();
@@ -932,14 +1002,26 @@ fn schedule_sources_collecting(
                 hierarchical_modules.push(module_id);
                 specialize_module_declarations(base, &mut design, &key)?
             }
-            Err(error) => return Err(error.into()),
+            Err(mut error) => {
+                if let Some(path) = instance_paths.get(&key)
+                    && !path.is_empty()
+                {
+                    error.bind_elaboration_instance_path(path);
+                }
+                return Err(error.into());
+            }
         };
         let module = elaborated.entry(module_id).or_insert(module);
+        let parent_path = instance_paths.get(&key).cloned().unwrap_or_default();
         for instance in module.instances() {
             let child_key = LoweredSvModuleKey::instance_key(instance);
             if !analyzed.contains_key(&child_key.name) {
                 return Err(unsupported_sv_instance(child_key.name.clone()).into());
             }
+            let child_path = child_instance_path(&parent_path, instance);
+            instance_paths
+                .entry(child_key.clone())
+                .or_insert(child_path);
             if !module_ids.contains_key(&child_key) {
                 register_specialization_parent(&child_key, &key, &mut specialization_parents)?;
                 let child_id = ModuleId(module_ids.len());
@@ -1249,7 +1331,15 @@ fn schedule_sources_collecting(
                                     }
                                 }
                             }
-                            _ => return Err(error.into()),
+                            _ => {
+                                let mut error = error;
+                                if let Some(path) = instance_paths.get(key)
+                                    && !path.is_empty()
+                                {
+                                    error.bind_elaboration_instance_path(path);
+                                }
+                                return Err(error.into());
+                            }
                         },
                     }
                 };
@@ -1415,7 +1505,15 @@ fn schedule_sources_collecting(
                 &elaborated,
             )),
             &mut Vec::new(),
-        )?;
+        )
+        .map_err(|mut error| {
+            if let Some(path) = instance_paths.get(key)
+                && !path.is_empty()
+            {
+                error.bind_elaboration_instance_path(path);
+            }
+            error
+        })?;
         analyses.insert(module_id, ir);
     }
     // The elaboration served to resolve the hierarchical names, and below
@@ -1656,6 +1754,17 @@ fn schedule_sources_collecting(
             module.packages = packages.clone();
         }
     }
+    emit_hierarchy_elaboration_warnings(
+        root_id,
+        &root_instance_path,
+        &keys,
+        &module_ids,
+        &elaborated,
+        &analyses,
+        &discovery_analyses,
+        &mut HashSet::default(),
+        warnings,
+    );
     // Virtual member references and module-class dispatch use the same
     // concrete instance numbers on both execution paths.
     let mut hierarchy = None;

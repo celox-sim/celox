@@ -957,6 +957,38 @@ impl SetupCheck {
     }
 }
 
+/// The kind of an elaboration system task (IEEE 1800-2023 20.11).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum ElaborationTaskKind {
+    Fatal,
+    Error,
+    Warning,
+    Info,
+}
+
+impl ElaborationTaskKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Fatal => "$fatal",
+            Self::Error => "$error",
+            Self::Warning => "$warning",
+            Self::Info => "$info",
+        }
+    }
+}
+
+/// An elaboration-time severity system task item (IEEE 1800-2023 20.11).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ElaborationTask {
+    pub kind: ElaborationTaskKind,
+    /// Whether an argument list `(...)` was written.
+    pub has_parens: bool,
+    /// Positional argument slots (`None` for omitted comma-separated slots).
+    pub arguments: Vec<Option<ExprId>>,
+    /// Source tokens of the authored task call (preserved across checker expansion).
+    pub site_tokens: TokenRange,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum BodyItemKind {
     Data(DataDeclarationId),
@@ -976,6 +1008,8 @@ pub enum BodyItemKind {
     Defparam(Vec<DefparamAssignment>),
     /// Specify block with its privately scoped parameters and module paths (30.3).
     Specify(SpecifyBlock),
+    /// Elaboration-time severity system task (`$fatal`, `$error`, `$warning`, `$info`, 20.11).
+    ElaborationTask(ElaborationTask),
     Procedure(ProcedureId),
     Subroutine(SubroutineId),
     TypeAlias(TypeAliasId),

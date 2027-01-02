@@ -165,6 +165,9 @@ Rust の `.allow_inferred_latches(true)` と JavaScript の `allowInferredLatche
 `allow` で警告を抑制しても、ポートへの書き込みはエラーになります。
 関数やタスクの仮引数には適用されません。
 
+`elaboration_warning` と `elaboration_info` は IEEE 1800-2023 §20.11 のエラボレーション時
+`$warning` / `$info` システムタスクに対応する診断です。`--compile-only` を含むエラボレーション時に報告され、`strict = true` では自動的にエラーへ昇格しませんが、コード別の明示指定で `allow`（抑制）や `error`（エラー化）にできます。
+
 `interface_array_query` の既定値は `warn`（strict mode では `error`）です。`warn` または `allow` で、固定長の interface 配列と添字で選択した部分配列に対する `$size` を互換拡張として許可します。IEEE 1800-2023 §20.7 の対象はデータ配列であり、interface インスタンスはデータオブジェクトではありません。省略可能な次元引数は既知の整数定数に限ります。この拡張によって interface ハンドルに packed 幅が付いたり、他の配列クエリが使えるようになったりすることはありません。
 
 ```toml

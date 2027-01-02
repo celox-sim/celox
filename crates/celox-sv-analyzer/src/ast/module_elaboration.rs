@@ -6,6 +6,7 @@ mod bodies;
 mod constants;
 mod declarations;
 mod design_dispatch;
+mod elaboration_tasks;
 mod finish;
 mod implicit_nets;
 pub(in crate::ast) mod link;
@@ -95,6 +96,12 @@ struct ScopeElaboration<'a> {
     /// bodies, checked with the other subroutines (see
     /// `procedural::BodyState::assertion_callees`).
     assertion_callees: Vec<String>,
+    /// Non-fatal IEEE 1800-2023 §20.11 elaboration messages (`$warning`, `$info`).
+    elaboration_messages: Vec<crate::ir::ElaborationDiagnostic>,
+    /// Failing IEEE 1800-2023 §20.11 elaboration messages (`$error`, `$fatal`).
+    elaboration_errors: Vec<crate::ir::ElaborationDiagnostic>,
+    /// Tasks deferred until port/signal shapes are declared.
+    deferred_elaboration_tasks: Vec<elaboration_tasks::DeferredElaborationTask>,
 }
 
 impl<'a> ScopeElaboration<'a> {
@@ -147,6 +154,9 @@ impl<'a> ScopeElaboration<'a> {
             ff_processes: Vec::new(),
             initial_processes: Vec::new(),
             assertion_callees: Vec::new(),
+            elaboration_messages: Vec::new(),
+            elaboration_errors: Vec::new(),
+            deferred_elaboration_tasks: Vec::new(),
         }
     }
 }
@@ -399,6 +409,7 @@ impl Module {
             let parameterized = scope.constants(syntax_tree, session)?;
             let syntax_tree = &parameterized;
             scope.reject_ignored_constructs(syntax_tree, session)?;
+            scope.elaboration_tasks_early(syntax_tree, session)?;
             scope.ports_and_signals(syntax_tree, session)?;
             let block_statics = procedural::locals::block_statics(
                 syntax_tree,
@@ -416,6 +427,7 @@ impl Module {
             scope.subroutine_arguments(syntax_tree, session)?;
             let (array_initial_processes, packed_pattern_values) =
                 scope.array_parameter_values(syntax_tree, session)?;
+            scope.elaboration_tasks_late(syntax_tree, session)?;
             scope.instances(syntax_tree, session)?;
             scope.functions(syntax_tree, session, packed_pattern_values)?;
             // The specializations other scopes ask of the package's class
@@ -706,6 +718,9 @@ impl ScopeSnapshot {
             ff_processes: Vec::new(),
             initial_processes: Vec::new(),
             assertion_callees: Vec::new(),
+            elaboration_messages: Vec::new(),
+            elaboration_errors: Vec::new(),
+            deferred_elaboration_tasks: Vec::new(),
         }
     }
 }

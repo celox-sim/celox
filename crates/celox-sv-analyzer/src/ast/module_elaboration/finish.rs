@@ -157,6 +157,16 @@ impl ScopeElaboration<'_> {
             // The imports of the scope's blocks bind there only.
             block_imports: HashMap::default(),
             block_calls: HashMap::default(),
+            elaboration_messages: if self.exports == Exports::All {
+                self.imported
+                    .elaboration_messages
+                    .iter()
+                    .cloned()
+                    .chain(self.elaboration_messages.iter().cloned())
+                    .collect()
+            } else {
+                Vec::new()
+            },
         })
     }
 
@@ -627,6 +637,18 @@ impl ScopeElaboration<'_> {
             signals.push(module_overrides::identity_signal());
         }
 
+        let elaboration_messages: Vec<_> = self
+            .imported
+            .elaboration_messages
+            .iter()
+            .cloned()
+            .map(|mut msg| {
+                msg.module = self.name.clone();
+                msg
+            })
+            .chain(self.elaboration_messages)
+            .collect();
+
         Module {
             name: self.name,
             program: self.program,
@@ -681,6 +703,7 @@ impl ScopeElaboration<'_> {
             symbolic_functions: self.functions,
             declaration_subroutines: self.declaration_subroutines,
             imported_parameters,
+            elaboration_messages,
             symbols,
         }
     }
