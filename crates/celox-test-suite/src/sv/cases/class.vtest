@@ -6567,6 +6567,75 @@ endmodule
 "#)
   (top Top) (run_until 0) (assert_eq checks 1023))
 
+; An inline constraint sees the randomized class's inherited enum
+; labels before the caller's variables (IEEE 1800-2023 18.7). A
+; restricted identifier list or local:: can select the caller instead.
+(case inline_constraint_class_constants
+  (source "inline_labels.sv" #"
+package items;
+    class Request;
+        typedef enum logic signed [3:0] {READ=2, WRITE=-3} operation;
+        rand operation op;
+        rand int addr;
+    endclass
+    class Burst extends Request;
+    endclass
+endpackage
+module Top(output int direct, qualified, restricted, bypass);
+    import items::*;
+    initial begin
+        Burst tr;
+        int WRITE, target;
+        tr = new;
+        WRITE = 2;
+        target = 33;
+        if (tr.randomize() with { op == WRITE; addr == local::target; })
+            direct = tr.op + tr.addr;
+        if (tr.randomize() with { op == Request::WRITE; })
+            qualified = tr.op;
+        if (tr.randomize() with (op) { op == WRITE; })
+            restricted = tr.op;
+        if (tr.randomize() with { op == local::WRITE; })
+            bypass = tr.op;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq direct 30) (assert_eq qualified 0xfffffffd)
+  (assert_eq restricted 2) (assert_eq bypass 2))
+
+; A constant can hide an inherited property or be hidden by one.
+; Resolve this, super and a class qualifier in the selected scope.
+(case inline_constraint_constant_shadowing
+  (source "inline_shadow.sv" #"
+class Base;
+    typedef enum int { WRITE=5 } command;
+    int addr = 4;
+    rand int op;
+endclass
+class Derived extends Base;
+    int WRITE = 9;
+    localparam int addr = 7;
+endclass
+module Top(output int bare, current, parent, scoped);
+    initial begin
+        Derived tr;
+        tr = new;
+        if (tr.randomize() with { op == WRITE + addr; })
+            bare = tr.op;
+        if (tr.randomize() with { op == this.WRITE + this.addr; })
+            current = tr.op;
+        if (tr.randomize() with { op == super.WRITE + super.addr; })
+            parent = tr.op;
+        if (tr.randomize() with { op == Base::WRITE + Derived::addr; })
+            scoped = tr.op;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq bare 16) (assert_eq current 16)
+  (assert_eq parent 9) (assert_eq scoped 12))
+
 ; An element of an array of the caller, as `buffer[i]` or `vals[2]`, at a
 ; position a name of the caller or a literal gives, is a value the call
 ; supplies, read as the call starts (IEEE 1800-2023 18.7): an element of a
