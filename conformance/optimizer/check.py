@@ -18,6 +18,7 @@ import process_rules
 import builder_rules
 import cofactor_rules
 import x86_bound_rules
+import sir_event_merge_rules
 import sir_hazard_range_rules
 import sir_endpoint_rules
 import sir_hazard_rules
@@ -158,7 +159,8 @@ MODULES = {
         "hazard_accumulate", "hazard_changed", "endpoint_inputs", "endpoint_staged", "endpoint_committed",
         "endpoint_omit", "endpoint_count", "endpoint_empty", "endpoint_first", "endpoint_last",
         "coalesce_discard", "coalesce_key", "coalesce_touch", "coalesce_combine", "coalesce_stop",
-        "coalesce_left", "coalesce_right",
+        "coalesce_left", "coalesce_right", "merge_singleton", "merge_highest", "merge_bound", "merge_final",
+        "merge_following", "merge_first",
     ],
     "SirEquivalence": [
         "projected_parity", "valid_optimize", "bypass_empty_jump", "optimizer_correct", "divergence",
@@ -925,6 +927,21 @@ MODULES = {
         "cons", "join_iff", "scan_iff", "scan_valid", "sorted", "inserted", "aggregate", "coverage", "valid",
         "query", "safe_iff", "arbitrary_order", "combined", "boundary",
     ],
+    "SirEventGraph": [
+        "exclusive_region", "trigger_only", "clean_commit", "sparse_commit", "edge_iff", "chosen", "stops",
+        "faults", "follows", "allocated_iff", "block", "position",
+    ],
+    "SirEventMerge": [
+        "below", "split", "unique", "ahead", "behind", "left", "right", "renamed", "shifted_wire", "prepend",
+        "first_entry", "one", "next_entry", "connected", "shifted_zero", "placement", "original", "lifted",
+        "error_stop", "last_return", "link_return", "full_index",
+    ],
+    "SirEventSites": [
+        "full_read", "unique_reader", "contributes", "rejects_second", "plain", "present", "actual",
+        "graph_eq", "reads_eq", "span_eq", "guard", "one_access", "tracked", "cleared", "event_read",
+        "forward_gate", "sink_gate", "forward_index", "no_optimization", "all_roots", "all_inputs",
+        "local_keys",
+    ],
 }
 ALLOWED = {"propext", "Classical.choice", "Quot.sound"}
 
@@ -996,6 +1013,42 @@ CIRCULAR_APPLY = "celox-sir-opt/src/optimizer/passes/dataflow/pass_circular_prio
 X86_DEDUP = "constants::constant_dedup"
 REGION_ROOT = "celox-sir-opt/src/optimizer/passes/control_flow/pass_guarded_region_sinking.rs"
 MUTATIONS = [
+    (
+        "merge_singleton", "celox-sir/src/transform.rs",
+        "if units.len() == 1 {", "if units.len() != 1 {",
+        sir_event_merge_rules.MERGE,
+        r"Eq\(move (_\d+), const 1_usize\)", r"Ne(move \1, const 1_usize)",
+    ),
+    (
+        "merge_highest", "celox-sir/src/transform.rs",
+        "let max_block = eu.blocks.keys().map(|b| b.0).max().unwrap_or(0);", "let max_block = eu.blocks.keys().map(|b| b.0).min().unwrap_or(0);",
+        sir_event_merge_rules.MERGE,
+        r"(Keys<'_, BlockId, BasicBlock<A>>, \{closure@[^}]+\}> as Iterator>::)max", r"\1min",
+    ),
+    (
+        "merge_bound", "celox-sir/src/transform.rs",
+        "block_offset += max_block + 1;", "block_offset += max_block + 0;",
+        sir_event_merge_rules.MERGE,
+        r"(?s)(Keys<'_, BlockId, BasicBlock<A>>, \{closure@[^}]+\}> as Iterator>::max\(move .*?AddWithOverflow\(copy _\d+, const )1(_usize\);\s+assert\(.*?, const )1_usize", r"\g<1>0\g<2>0_usize",
+    ),
+    (
+        "merge_final", "celox-sir/src/transform.rs",
+        "let is_last = eu_idx == units.len() - 1;", "let is_last = eu_idx != units.len() - 1;",
+        sir_event_merge_rules.MERGE,
+        r"Eq\(copy (_\d+), move (_\d+)\)", r"Ne(copy \1, move \2)",
+    ),
+    (
+        "merge_following", "celox-sir/src/transform.rs",
+        "Some(entry_blocks[eu_idx + 1])", "Some(entry_blocks[eu_idx + 2])",
+        sir_event_merge_rules.MERGE,
+        r"(?s)(= &_\d+;\s+_\d+ = AddWithOverflow\(copy _\d+, const )1(_usize\);\s+assert\(.*?, const )1_usize", r"\g<1>2\g<2>2_usize",
+    ),
+    (
+        "merge_first", "celox-sir/src/transform.rs",
+        "entry_block_id: entry_blocks[0],", "entry_block_id: entry_blocks[1],",
+        sir_event_merge_rules.MERGE,
+        r"(<Vec<BlockId> as Index<usize>>::index\(move _\d+, const )0_usize", r"\g<1>1_usize",
+    ),
     (
         "coalesce_discard", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
         "fn insert(&mut self, addr: AbsoluteAddr, start: usize, end: usize) {\n        if start >= end {", "fn insert(&mut self, addr: AbsoluteAddr, start: usize, end: usize) {\n        if start < end {",
