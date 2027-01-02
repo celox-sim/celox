@@ -2005,6 +2005,12 @@ fn trace_concat_chunks_identity(
     })
 }
 
+/// The interpreter treats an unrepresentable shift as an overshift. Its
+/// low bits alone cannot identify a slice on a 32-bit target.
+fn identity_shift(value: &SIRValue) -> Option<usize> {
+    usize::try_from(sir_value_to_u64(value)?).ok()
+}
+
 /// Trace a single chunk: Load(A, off, w), Slice(Load(A), off, w), or (value >> shift) & mask.
 fn trace_chunk_source(
     reg: RegisterId,
@@ -2040,7 +2046,7 @@ fn trace_chunk_source(
                     if !v.mask.to_u64_digits().is_empty() {
                         return None;
                     }
-                    let bits = v.payload.bits() as usize;
+                    let bits = usize::try_from(v.payload.bits()).ok()?;
                     if bits == 0 {
                         return None;
                     }
@@ -2069,7 +2075,7 @@ fn trace_chunk_source(
                         return None;
                     }
                     let shift = match defs.get(shift_reg).copied()? {
-                        SIRInstruction::Imm(_, v) => sir_value_to_u64(v)? as usize,
+                        SIRInstruction::Imm(_, v) => identity_shift(v)?,
                         _ => return None,
                     };
                     match defs.get(src).copied()? {
@@ -2148,7 +2154,7 @@ fn trace_concat_identity(
                         let SIRInstruction::Imm(_, sv) = defs.get(shift_reg).copied()? else {
                             return None;
                         };
-                        let shift = sir_value_to_u64(sv)? as usize;
+                        let shift = identity_shift(sv)?;
                         // src must be a Load
                         let SIRInstruction::Load(load, addr, SIROffset::Static(0), load_width) =
                             defs.get(src).copied()?
