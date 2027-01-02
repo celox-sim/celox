@@ -764,7 +764,7 @@ dependencies = [
  "celox-testbench",
  "chrono",
  "fxhash",
- "lz4_flex 0.13.1",
+ "lz4_flex 0.14.0",
  "miniz_oxide 0.9.1",
  "num-bigint",
  "num-traits",
