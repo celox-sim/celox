@@ -18,6 +18,9 @@ import process_rules
 import builder_rules
 import cofactor_rules
 import x86_bound_rules
+import sir_call_rules
+import sir_parallel_rules
+import sir_lane_rules
 import sir_event_merge_rules
 import sir_hazard_range_rules
 import sir_endpoint_rules
@@ -160,7 +163,13 @@ MODULES = {
         "endpoint_omit", "endpoint_count", "endpoint_empty", "endpoint_first", "endpoint_last",
         "coalesce_discard", "coalesce_key", "coalesce_touch", "coalesce_combine", "coalesce_stop",
         "coalesce_left", "coalesce_right", "merge_singleton", "merge_highest", "merge_bound", "merge_final",
-        "merge_following", "merge_first",
+        "merge_following", "merge_first", "lanes_observe", "lanes_initial", "lanes_evaluate", "lanes_later",
+        "lanes_publish", "window_length", "window_error", "window_call", "window_lower", "window_default",
+        "window_upper", "window_end", "window_empty", "window_opaque", "window_count", "window_scan_left",
+        "window_scan_right", "window_uses", "window_left", "window_right", "window_offset", "window_dest",
+        "window_same", "window_last", "window_once", "window_number", "window_unique", "window_pairs",
+        "window_remaining", "window_evaluation", "window_application", "lane_call", "lane_kernel",
+        "lane_fatal",
     ],
     "SirEquivalence": [
         "projected_parity", "valid_optimize", "bypass_empty_jump", "optimizer_correct", "divergence",
@@ -942,6 +951,19 @@ MODULES = {
         "forward_gate", "sink_gate", "forward_index", "no_optimization", "all_roots", "all_inputs",
         "local_keys",
     ],
+    "SirDriverTrace": [
+        "transition", "scheduled", "canonical", "original", "correct", "batches", "source_to_runner",
+        "same_history",
+    ],
+    "SirLaneRunner": [
+        "paired", "by_unit", "assigned", "unpack", "reassemble", "forget", "unchanged", "restored", "order",
+        "ownership", "schedules", "stage", "absent", "any_order",
+    ],
+    "SirLaneGuard": [
+        "no_last", "suffix", "end_cons", "prior", "range_iff", "bounded", "call_iff", "capture_iff",
+        "no_exit", "block_clear", "finish_ok", "no_failure", "continues", "inWindow_iff", "between_exit",
+        "decomposition",
+    ],
 }
 ALLOWED = {"propext", "Classical.choice", "Quot.sound"}
 
@@ -1013,6 +1035,211 @@ CIRCULAR_APPLY = "celox-sir-opt/src/optimizer/passes/dataflow/pass_circular_prio
 X86_DEDUP = "constants::constant_dedup"
 REGION_ROOT = "celox-sir-opt/src/optimizer/passes/control_flow/pass_guarded_region_sinking.rs"
 MUTATIONS = [
+    (
+        "lane_call", "celox-sir/src/effects.rs",
+        "|effects| effects.may_fail || effects.kernel", "|effects| effects.kernel || effects.kernel",
+        sir_call_rules.failure_bits,
+        r"(copy \(\(\*_2\)\.)5(: bool\))", r"\g<1>4\2",
+    ),
+    (
+        "lane_kernel", "celox-sir/src/effects.rs",
+        "|effects| effects.may_fail || effects.kernel", "|effects| effects.may_fail || effects.may_fail",
+        sir_call_rules.failure_bits,
+        r"(copy \(\(\*_2\)\.)4(: bool\))", r"\g<1>5\2",
+    ),
+    (
+        "lane_fatal", "celox-sir/src/effects.rs",
+        "fatal_error_code: Some(_),", "fatal_error_code: None,",
+        sir_call_rules.failure_site,
+        r"(switchInt\(move _\d+\) -> \[)1(: bb\d+, )0(: bb\d+, otherwise: bb\d+\];)",
+        r"\g<1>0\g<2>1\3",
+    ),
+    (
+        "window_length", "celox-sir-opt/src/optimizer/pipeline/parallel.rs",
+        "if kernel.evaluations.len() != kernel.applications.len()", "if kernel.evaluations.len() == kernel.applications.len()",
+        sir_parallel_rules.KERNEL,
+        r"= Ne\(move", r"= Eq(move",
+    ),
+    (
+        "window_error", "celox-sir-opt/src/optimizer/pipeline/parallel.rs",
+        "matches!(block.terminator, SIRTerminator::Error(_))", "matches!(block.terminator, SIRTerminator::Return)",
+        sir_parallel_rules.BLOCK,
+        r"\[4: bb", r"[3: bb",
+    ),
+    (
+        "window_call", "celox-sir-opt/src/optimizer/pipeline/parallel.rs",
+        "block.instructions.iter().any(SIRInstruction::may_fail)", "block.instructions.iter().all(SIRInstruction::may_fail)",
+        sir_parallel_rules.BLOCK,
+        r"::any::", r"::all::",
+    ),
+    (
+        "window_lower", "celox-sir-opt/src/optimizer/pipeline/parallel.rs",
+        "rposition(can_fail)", "position(can_fail)",
+        sir_parallel_rules.KERNEL,
+        r"::rposition::", r"::position::",
+    ),
+    (
+        "window_default", "celox-sir-opt/src/optimizer/pipeline/parallel.rs",
+        "rposition(can_fail).unwrap_or(0)", "rposition(can_fail).unwrap_or(1)",
+        sir_parallel_rules.KERNEL,
+        r"(unwrap_or\(move _\d+, const )0_usize", r"\g<1>1_usize",
+    ),
+    (
+        "window_upper", "celox-sir-opt/src/optimizer/pipeline/parallel.rs",
+        ".position(can_fail)", ".rposition(can_fail)",
+        sir_parallel_rules.KERNEL,
+        r"::position::", r"::rposition::",
+    ),
+    (
+        "window_end", "celox-sir-opt/src/optimizer/pipeline/parallel.rs",
+        "|index| index + 1", "|index| index + 0",
+        sir_parallel_rules.INCLUDE,
+        r"1_usize([^;]*;\s+assert[^;]*const )1_usize", r"0_usize\g<1>0_usize",
+    ),
+    (
+        "window_empty", "celox-sir-opt/src/optimizer/pipeline/parallel.rs",
+        "if first >= end {", "if first < end {",
+        sir_parallel_rules.KERNEL,
+        r"= Ge\(copy", r"= Lt(copy",
+    ),
+    (
+        "window_opaque", "celox-sir-opt/src/optimizer/pipeline/parallel.rs",
+        "instruction.opaque_accessed_objects().is_none()", "instruction.opaque_accessed_objects().is_some()",
+        sir_parallel_rules.OPAQUE,
+        r"::is_none\(", r"::is_some(",
+    ),
+    (
+        "window_count", "celox-sir-opt/src/optimizer/pipeline/parallel.rs",
+        "*application_count.entry(object).or_default() += 1;", "*application_count.entry(object).or_default() += 2;",
+        sir_parallel_rules.KERNEL,
+        r"(= AddWithOverflow\(copy \(\*_\d+\), const )1_usize([^;]*;\s+assert[^;]*const )1_usize(?=[\s\S]*AddWithOverflow)", r"\g<1>2_usize\g<2>2_usize",
+    ),
+    (
+        "window_scan_left", "celox-sir-opt/src/optimizer/pipeline/parallel.rs",
+        "kernel.evaluations.iter().zip(&kernel.applications)", "kernel.applications.iter().zip(&kernel.applications)",
+        sir_parallel_rules.KERNEL,
+        r"(= &\(\(\*_1\)\.)0(: std::vec::Vec<celox_sir::LaneUnit[^;]+;\s+[^;]+ as Deref>::deref\([^;]+;\s+}\s+bb\d+: \{\s+[^;]+>::iter\([^;]+;\s+}\s+bb\d+: \{\s+[^;]+;\s+[^;]+ as Iterator>::zip::)", r"\g<1>1\2",
+    ),
+    (
+        "window_scan_right", "celox-sir-opt/src/optimizer/pipeline/parallel.rs",
+        "kernel.evaluations.iter().zip(&kernel.applications)", "kernel.evaluations.iter().zip(&kernel.evaluations)",
+        sir_parallel_rules.KERNEL,
+        r"(= &\(\(\*_1\)\.)1(: std::vec::Vec<celox_sir::LaneUnit[^;]+;\s+[^;]+ as Iterator>::zip::)", r"\g<1>0\2",
+    ),
+    (
+        "window_uses", "celox-sir-opt/src/optimizer/pipeline/parallel.rs",
+        "*staged_pairs.entry(object).or_default() += 1;", "*staged_pairs.entry(object).or_default() += 2;",
+        sir_parallel_rules.KERNEL,
+        r"(= AddWithOverflow\(copy \(\*_\d+\), const )1_usize([^;]*;\s+assert[^;]*const )1_usize(?![\s\S]*AddWithOverflow)", r"\g<1>2_usize\g<2>2_usize",
+    ),
+    (
+        "window_left", "celox-sir-opt/src/optimizer/pipeline/parallel.rs",
+        "let evaluation = &kernel.evaluations[index].unit;", "let evaluation = &kernel.applications[index].unit;",
+        sir_parallel_rules.KERNEL,
+        r"(= &\(\(\*_1\)\.)0(: std::vec::Vec<celox_sir::LaneUnit[^;]+;\s+[^;]+ as Index<usize>>)", r"\g<1>1\2",
+    ),
+    (
+        "window_right", "celox-sir-opt/src/optimizer/pipeline/parallel.rs",
+        "let application = &kernel.applications[index].unit;", "let application = &kernel.evaluations[index].unit;",
+        sir_parallel_rules.KERNEL,
+        r"(= &\(\(\*_1\)\.)1(: std::vec::Vec<celox_sir::LaneUnit[^;]+;\s+[^;]+ as Index<usize>>)", r"\g<1>0\2",
+    ),
+    (
+        "window_offset", "celox-sir-opt/src/optimizer/pipeline/parallel.rs",
+        "Commit(source, destination, SIROffset::Static(0), _, triggers)", "Commit(source, destination, SIROffset::Static(1), _, triggers)",
+        sir_parallel_rules.CANDIDATE,
+        r"(as Static\)\.0: usize\)\) -> \[)0:", r"\g<1>1:",
+    ),
+    (
+        "window_dest", "celox-sir-opt/src/optimizer/pipeline/parallel.rs",
+        "&& destination.region == STABLE_REGION", "&& destination.region != STABLE_REGION",
+        sir_parallel_rules.CANDIDATE,
+        r"= Eq\(move", r"= Ne(move",
+    ),
+    (
+        "window_same", "celox-sir-opt/src/optimizer/pipeline/parallel.rs",
+        "&& source.absolute_addr() == destination.absolute_addr()\n                        && triggers.is_empty()", "&& source.absolute_addr() != destination.absolute_addr()\n                        && triggers.is_empty()",
+        sir_parallel_rules.CANDIDATE,
+        r"as PartialEq>::eq\(", r"as PartialEq>::ne(",
+    ),
+    (
+        "window_last", "celox-sir-opt/src/optimizer/pipeline/parallel.rs",
+        "last_evaluation.get(object) == Some(&index)", "last_evaluation.get(object) != Some(&index)",
+        sir_parallel_rules.ACCESS,
+        r"as PartialEq>::eq\((?=[\s\S]*promoted\[1\])", r"as PartialEq>::ne(",
+    ),
+    (
+        "window_once", "celox-sir-opt/src/optimizer/pipeline/parallel.rs",
+        "application_count.get(object) == Some(&1)", "application_count.get(object) != Some(&1)",
+        sir_parallel_rules.ACCESS,
+        r"as PartialEq>::eq\((?![\s\S]*promoted\[1\])(?=[\s\S]*promoted\[0\])", r"as PartialEq>::ne(",
+    ),
+    (
+        "window_number", "celox-sir-opt/src/optimizer/pipeline/parallel.rs",
+        "application_count.get(object) == Some(&1)", "application_count.get(object) == Some(&3)",
+        sir_parallel_rules.REQUIRED,
+        r"const 1_usize", r"const 3_usize",
+    ),
+    (
+        "window_unique", "celox-sir-opt/src/optimizer/pipeline/parallel.rs",
+        "staged_pairs.get(object) == Some(&1)", "staged_pairs.get(object) != Some(&1)",
+        sir_parallel_rules.ACCESS,
+        r"as PartialEq>::eq\((?![\s\S]*promoted\[)", r"as PartialEq>::ne(",
+    ),
+    (
+        "window_pairs", "celox-sir-opt/src/optimizer/pipeline/parallel.rs",
+        "staged_pairs.get(object) == Some(&1)", "staged_pairs.get(object) == Some(&2)",
+        sir_parallel_rules.STAGED,
+        r"const 1_usize", r"const 2_usize",
+    ),
+    (
+        "window_remaining", "celox-sir-opt/src/optimizer/pipeline/parallel.rs",
+        "if destination.region == STABLE_REGION =>", "if destination.region != STABLE_REGION =>",
+        sir_parallel_rules.RETAINED,
+        r"= Eq\(move", r"= Ne(move",
+    ),
+    (
+        "window_evaluation", "celox-sir-opt/src/optimizer/pipeline/parallel.rs",
+        "rewrite_direct_publication(&mut kernel.evaluations[index].unit, &direct);", "rewrite_direct_publication(&mut kernel.applications[index].unit, &direct);",
+        sir_parallel_rules.KERNEL,
+        r"(= &mut \(\(\*_1\)\.)0(: std::vec::Vec<celox_sir::LaneUnit[^;]+;\s+[^;]+ as IndexMut<usize>>)", r"\g<1>1\2",
+    ),
+    (
+        "window_application", "celox-sir-opt/src/optimizer/pipeline/parallel.rs",
+        "rewrite_direct_publication(&mut kernel.applications[index].unit, &direct);", "rewrite_direct_publication(&mut kernel.evaluations[index].unit, &direct);",
+        sir_parallel_rules.KERNEL,
+        r"(= &mut \(\(\*_1\)\.)1(: std::vec::Vec<celox_sir::LaneUnit[^;]+;\s+[^;]+ as IndexMut<usize>>)", r"\g<1>0\2",
+    ),
+    (
+        "lanes_observe", "celox-sir-opt/src/optimizer/pipeline/parallel.rs",
+        "run_lane_units(&mut parallel.observe, comb_passes, options);", "run_lane_units(&mut parallel.observe, apply_passes, options);",
+        sir_lane_rules.RUN,
+        r"(run_lane_units\(copy _\d+, copy )_2", r"\g<1>_4",
+    ),
+    (
+        "lanes_initial", "celox-sir-opt/src/optimizer/pipeline/parallel.rs",
+        "run_lane_units(&mut kernel.evaluations, eval_only_passes, options);", "run_lane_units(&mut kernel.applications, eval_only_passes, options);",
+        sir_lane_rules.RUN,
+        r"(= &mut \(\(\*_\d+\)\.)0(: std::vec::Vec<celox_sir::LaneUnit)", r"\g<1>1\2",
+    ),
+    (
+        "lanes_evaluate", "celox-sir-opt/src/optimizer/pipeline/parallel.rs",
+        "run_lane_units(&mut kernel.evaluations, eval_only_passes, options);", "run_lane_units(&mut kernel.evaluations, apply_passes, options);",
+        sir_lane_rules.RUN,
+        r"(run_lane_units\(copy _\d+, copy )_3", r"\g<1>_4",
+    ),
+    (
+        "lanes_later", "celox-sir-opt/src/optimizer/pipeline/parallel.rs",
+        "run_lane_units(&mut kernel.applications, apply_passes, options);", "run_lane_units(&mut kernel.evaluations, apply_passes, options);",
+        sir_lane_rules.RUN,
+        r"(= &mut \(\(\*_\d+\)\.)1(: std::vec::Vec<celox_sir::LaneUnit)(?=[^;]+;\s+_\d+ = run_lane_units\(copy _\d+, copy _4,)", r"\g<1>0\2",
+    ),
+    (
+        "lanes_publish", "celox-sir-opt/src/optimizer/pipeline/parallel.rs",
+        "run_lane_units(&mut kernel.applications, apply_passes, options);", "run_lane_units(&mut kernel.applications, eval_only_passes, options);",
+        sir_lane_rules.RUN,
+        r"(run_lane_units\(copy _\d+, copy )_4", r"\g<1>_3",
+    ),
     (
         "merge_singleton", "celox-sir/src/transform.rs",
         "if units.len() == 1 {", "if units.len() != 1 {",
