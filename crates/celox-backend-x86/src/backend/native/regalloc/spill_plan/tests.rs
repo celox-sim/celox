@@ -2326,14 +2326,29 @@ fn pgo_exit_reload_costs_weight_hot_successor_over_cold_successor() {
     let logical = LogicalValues::build(&func);
     let translations = EdgeTranslations::build(&func, &cfg, &logical).unwrap();
 
-    let profile = crate::native::pgo::PgoFunctionProfile {
-        name: "exit_weight_test".into(),
-        pre_ra_cfg_hash: 0,
-        post_ra_cfg_hash: 0,
-        block_ids: vec![0, 1, 2],
-        block_counts: vec![10_000, 10_000, 0],
+    let count_for_id = |id: BlockId| -> Option<u64> {
+        match id {
+            BlockId(0) => Some(10_000),
+            BlockId(1) => Some(10_000),
+            BlockId(2) => Some(0),
+            _ => None,
+        }
     };
-    let block_counts = profile.map_block_counts_for_cfg(&func).expect("map counts");
+    let block_counts: Vec<u64> = func
+        .blocks
+        .iter()
+        .map(|block| {
+            count_for_id(block.id).unwrap_or_else(|| {
+                // Edge-split synthetic blocks inherit their single successor's count.
+                let succs = block.successors();
+                if succs.len() == 1 {
+                    count_for_id(succs[0]).unwrap_or(0)
+                } else {
+                    0
+                }
+            })
+        })
+        .collect();
     let pgo = RegallocPgoWeights::build(&cfg, &block_counts).expect("weights");
 
     let mut lazy = LazyExitReloadCosts {
