@@ -12,6 +12,9 @@ pub(super) struct VariableDimensions {
     /// A const variable or input variable counts as a variable when
     /// read (e.g. a PLA personality, 20.16.3) but is not writable.
     pub(super) read_only_variable: bool,
+    /// A procedural array parameter is substituted as bits when names
+    /// are resolved. A module array parameter has a typed signal.
+    pub(super) literal_array: bool,
     // Copies share the immutable declaration until the first shape edit.
     shape: Arc<VariableShape>,
     /// The semantic type the declaration was bound to where it is declared
@@ -53,6 +56,7 @@ impl VariableDimensions {
         Self {
             dpi: DpiFormal::default(),
             read_only_variable: false,
+            literal_array: false,
             shape: Arc::new(shape),
             binding: None,
             element: None,
@@ -68,6 +72,7 @@ impl VariableDimensions {
         let mut bound = Self {
             dpi: DpiFormal::default(),
             read_only_variable: false,
+            literal_array: false,
             shape: Arc::new(shape),
             binding: ty.binding.retained(),
             element: ty.element.retained(),
@@ -468,6 +473,7 @@ impl PartialEq for VariableDimensions {
         // enumerated type by its declaration (see `Type`).
         self.dpi == other.dpi
             && self.read_only_variable == other.read_only_variable
+            && self.literal_array == other.literal_array
             && self.shape == other.shape
             && self.element.as_ref().and_then(|element| element.identity())
                 == other

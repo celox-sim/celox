@@ -674,16 +674,102 @@ impl BodyBuilder<'_, '_, '_> {
         &mut self,
         id: celox_sv_syntax::ParameterDeclarationId,
     ) -> Result<Vec<Stmt>, AnalyzerError> {
+        // Keep consecutive scalar parameters together, but publish each
+        // array before resolving later initializers in the declaration.
+        let declaration = self.syntax().declarations().parameter_declaration(id);
+        let mut scalars = Vec::new();
+        for native in &declaration.parameters {
+            if array_parameters::declares_array(
+                native,
+                &self.tree,
+                self.session,
+                &self.dims.const_env,
+                &self.type_aliases,
+            )? {
+                self.local_scalar_parameters(&scalars)?;
+                scalars.clear();
+                self.local_array_parameter(native)?;
+            } else {
+                scalars.push(native);
+            }
+        }
+        self.local_scalar_parameters(&scalars)?;
+        Ok(Vec::new())
+    }
+
+    // A module has a signal for an unpacked array parameter. A procedural
+    // scope instead substitutes the constant storage when renaming a use
+    // and retains the declared shape for run-time indices (6.20.2, 6.20.4).
+    fn local_array_parameter(&mut self, native: &celox_sv_syntax::Parameter) -> Converted<()> {
+        let name = instances::normalize_identifier(&native.name.spelling);
+        if self.declared_here(&name) {
+            return Err(unsupported(format!(
+                "duplicate declaration of `{name}` in one scope"
+            )));
+        }
+        let mut entry = self.take_binding(&name, None, 0);
+        let Some((Some(elements), mut shape)) = array_parameters::constant_elements_and_shape(
+            native,
+            &self.tree,
+            self.session,
+            &self.dims,
+        ) else {
+            return Err(unsupported(
+                "local array parameter without constant packed elements",
+            ));
+        };
+        let members = parameters::element_member_markers(
+            &self.tree.functions,
+            &self.dims.const_env,
+            &name,
+            &shape.members,
+        );
+        // take_binding also saves this marker for $isunbounded (20.6.3).
+        self.dims
+            .const_env
+            .insert(parameters::unbounded_parameter_marker(&name), 0);
+        // Remove the new element constants before restoring an outer
+        // declaration, which can have different bounds and widths.
+        let mut remove = Vec::new();
+        for (key, value) in parameters::element_markers(&name, &elements)
+            .into_iter()
+            .chain(members)
+        {
+            self.dims.const_env.insert(key.clone(), value);
+            remove.push((key, None));
+        }
+        remove.append(&mut entry.shadowed_constants);
+        entry.shadowed_constants = remove;
+        let Expr::Literal(literal) = &elements.value else {
+            unreachable!("constant elements have a folded literal")
+        };
+        self.names
+            .local_constants
+            .insert(name.clone(), literal.clone());
+        self.dims
+            .array_parameter_values
+            .insert(name.clone(), elements.value);
+        shape.literal_array = true;
+        self.dims.insert(name, shape);
+        self.names
+            .scopes
+            .last_mut()
+            .expect("a body always has a scope")
+            .entries
+            .push(entry);
+        Ok(())
+    }
+
+    fn local_scalar_parameters(
+        &mut self,
+        authored: &[&celox_sv_syntax::Parameter],
+    ) -> Converted<()> {
+        if authored.is_empty() {
+            return Ok(());
+        }
         let mut parameters = Vec::new();
-        let authored = self
-            .tree
-            .declarations()
-            .parameter_declaration(id)
-            .parameters
-            .iter()
-            .collect::<Vec<_>>();
         parameters::parameters_from_native(
-            &authored,
+            authored,
             &self.tree,
             self.session,
             &mut parameters,
@@ -695,6 +781,11 @@ impl BodyBuilder<'_, '_, '_> {
         let mut types = parameter_types_from_const_env(&self.dims.const_env);
         for parameter in &parameters {
             let name = parameter.name();
+            if self.declared_here(name) {
+                return Err(unsupported(format!(
+                    "duplicate declaration of `{name}` in one scope"
+                )));
+            }
             let entry = self.take_binding(name, None, parameter.packed_ranges.len());
             types.remove(name);
             if !parameters::bind_parameter(
@@ -743,6 +834,6 @@ impl BodyBuilder<'_, '_, '_> {
                 .entries
                 .push(entry);
         }
-        Ok(Vec::new())
+        Ok(())
     }
 }

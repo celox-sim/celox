@@ -118,6 +118,7 @@ impl Clone for VariableDimensions {
         Self {
             dpi: self.dpi,
             read_only_variable: self.read_only_variable,
+            literal_array: self.literal_array,
             shape: self.shape.clone(),
             binding: self.binding.clone(),
             element: self.element.clone(),
