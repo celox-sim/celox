@@ -1,1 +1,6 @@
-Address both review findings. Record bounded local array parameters for $isunbounded and freeze their unpacked and packed ranges at declaration. Test restoration of a hidden unbounded scalar, runtime indexing and type queries after shadowing.
+Revision history for #7968:
+
+rev 2 (content) 2027-01-02 04:23 UTC — Address both review findings. Record bounded local array parameters for $isunbounded and freeze their unpacked and packed ranges at declaration. Test restoration of a hidden unbounded scalar, runtime indexing and type queries after shadowing.
+rev 1 (initial) 2027-01-02 04:23 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":7968,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"92e2fc8bc8abdc7d945b408c7f7ddc34b773c6af","timestamp_iso":"2027-01-02T04:23:28Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"92e2fc8bc8abdc7d945b408c7f7ddc34b773c6af","new_sha":"5644a6395ea2c59d85068d30961bd0da2fe45751","timestamp_iso":"2027-01-02T04:23:28Z","reason":"Address both review findings. Record bounded local array parameters for $isunbounded and freeze their unpacked and packed ranges at declaration. Test restoration of a hidden unbounded scalar, runtime indexing and type queries after shadowing.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/92e2fc8bc8abdc7d945b408c7f7ddc34b773c6af...5644a6395ea2c59d85068d30961bd0da2fe45751"}]} -->
