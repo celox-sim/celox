@@ -1750,6 +1750,25 @@ pub(super) fn null_access(handle: &Expr, width: usize, signed: bool) -> Expr {
     }
 }
 
+/// While binding a package or class, the instance signals may not yet
+/// be in scope. For a whole member read, the null check already carries
+/// the width and signedness of the member, including a sampled clockvar.
+pub(super) fn is_placeholder_read(then_expr: &Expr, else_expr: &Expr) -> bool {
+    matches!(
+        else_expr,
+        Expr::Call {
+            callee: Callee::Checked {
+                check: system_functions::AccessCheck::VirtualInterface,
+                ..
+            },
+            ..
+        }
+    ) && matches!(then_expr, Expr::Ident(name) if matches!(
+        VirtualInterfaceSignal::of(name),
+        Some(VirtualInterfaceSignal::Placeholder { .. })
+    ))
+}
+
 /// A read of member `member` of the interface instance that virtual
 /// interface `handle` of type `ty` denotes, with `select` applied to the
 /// member of each instance.

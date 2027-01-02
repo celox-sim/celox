@@ -93,7 +93,9 @@ pub(super) fn expr_static_width(
             then_expr,
             else_expr,
             ..
-        } if matches!(&**then_expr, Expr::Literal(text) if text == crate::DIV_ZERO_UNKNOWN_LITERAL) => {
+        } if matches!(&**then_expr, Expr::Literal(text) if text == crate::DIV_ZERO_UNKNOWN_LITERAL)
+            || virtual_interfaces::is_placeholder_read(then_expr, else_expr) =>
+        {
             expr_static_width(tree, else_expr, packed_dimensions)
         }
         Expr::Mux {
