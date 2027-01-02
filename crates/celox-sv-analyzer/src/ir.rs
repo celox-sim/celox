@@ -35,6 +35,108 @@ impl<'a> InstanceExpansion<'a> {
 
 pub use crate::ast::warnings::AnalyzerWarning;
 
+/// Severity of an IEEE 1800-2023 §20.11 elaboration system task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ElaborationSeverity {
+    Fatal,
+    Error,
+    Warning,
+    Info,
+}
+
+impl ElaborationSeverity {
+    pub fn task_name(self) -> &'static str {
+        match self {
+            Self::Fatal => "$fatal",
+            Self::Error => "$error",
+            Self::Warning => "$warning",
+            Self::Info => "$info",
+        }
+    }
+
+    pub fn is_error(self) -> bool {
+        matches!(self, Self::Fatal | Self::Error)
+    }
+}
+
+/// Segment of an evaluated IEEE 1800-2023 §20.11 elaboration message.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ElaborationTextPart {
+    Literal(String),
+    /// `%m` / `%M`: resolves to the full hierarchical scope path once the
+    /// concrete instance path is known.
+    ScopeName,
+}
+
+/// An evaluated IEEE 1800-2023 §20.11 elaboration system task diagnostic.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ElaborationDiagnostic {
+    pub severity: ElaborationSeverity,
+    /// `finish_number` (`0`, `1`, or `2`) for `$fatal`; `None` for other tasks.
+    pub finish_number: Option<u8>,
+    pub parts: Vec<ElaborationTextPart>,
+    /// Generate / interface / checker scope path relative to the owning module
+    /// specialization (empty at module root).
+    pub scope: String,
+    /// Owning module name (replaced by concrete hierarchical path when bound).
+    pub module: String,
+    /// Source span of the elaboration system task call.
+    pub site: Option<SourceSpan>,
+}
+
+impl ElaborationDiagnostic {
+    /// Full hierarchical scope path for `%m` and instance identity.
+    pub fn full_scope(&self, instance_path: Option<&str>) -> String {
+        let base = instance_path.unwrap_or(&self.module);
+        match (base.is_empty(), self.scope.is_empty()) {
+            (true, true) => String::new(),
+            (false, true) => base.to_string(),
+            (true, false) => self.scope.clone(),
+            (false, false) => format!("{base}.{}", self.scope),
+        }
+    }
+
+    /// Render the formatted message text, resolving `%m` against `instance_path`
+    /// (or `self.module` when standalone).
+    pub fn render(&self, instance_path: Option<&str>) -> String {
+        let mut out = String::new();
+        let mut scope_text: Option<String> = None;
+        for part in &self.parts {
+            match part {
+                ElaborationTextPart::Literal(text) => out.push_str(text),
+                ElaborationTextPart::ScopeName => {
+                    let scope = scope_text.get_or_insert_with(|| self.full_scope(instance_path));
+                    out.push_str(scope);
+                }
+            }
+        }
+        out
+    }
+
+    /// Bind this diagnostic to concrete hierarchical instance `instance_path`,
+    /// materializing any `%m` placeholders.
+    pub fn bind_instance_path(&mut self, instance_path: &str) {
+        let full = self.full_scope(Some(instance_path));
+        if self
+            .parts
+            .iter()
+            .any(|part| matches!(part, ElaborationTextPart::ScopeName))
+        {
+            let rendered = self.render(Some(instance_path));
+            self.parts = vec![ElaborationTextPart::Literal(rendered)];
+        }
+        self.module = full;
+        self.scope.clear();
+    }
+
+    /// Return a copy bound to concrete hierarchical instance `instance_path`.
+    pub fn with_instance_path(&self, instance_path: &str) -> Self {
+        let mut copy = self.clone();
+        copy.bind_instance_path(instance_path);
+        copy
+    }
+}
+
 /// The variable that the checks of the tags a written place's selection
 /// crosses read the place's value as: a system function output that is a
 /// class property or container element comes with checks over it, which
@@ -452,6 +554,9 @@ pub struct Module {
     /// The locals the module does not carry, as nothing it carries declares
     /// or names them, in name order (see [`Self::pruned_local`]).
     pruned_locals: Arc<[String]>,
+    /// Non-fatal IEEE 1800-2023 §20.11 elaboration system task messages
+    /// (`$warning`, `$info`) emitted while elaborating this specialization.
+    elaboration_messages: Vec<ElaborationDiagnostic>,
 }
 
 /// Interface connections before specializing the child. The child
@@ -852,6 +957,7 @@ impl Module {
             instance_aliases: InstanceAliases::default(),
             pruned_subroutines: Arc::default(),
             pruned_locals: Arc::default(),
+            elaboration_messages: Vec::new(),
         }
         .number_processes()
     }
@@ -931,6 +1037,20 @@ impl Module {
 
     pub(crate) fn with_interface_scope_names(mut self, names: Vec<String>) -> Self {
         self.interface_scope_names = names;
+        self
+    }
+
+    /// Non-fatal IEEE 1800-2023 §20.11 elaboration messages (`$warning`, `$info`)
+    /// collected in this specialization (and its bound interface instances).
+    pub fn elaboration_messages(&self) -> &[ElaborationDiagnostic] {
+        &self.elaboration_messages
+    }
+
+    pub(crate) fn with_elaboration_messages(
+        mut self,
+        messages: Vec<ElaborationDiagnostic>,
+    ) -> Self {
+        self.elaboration_messages = messages;
         self
     }
 

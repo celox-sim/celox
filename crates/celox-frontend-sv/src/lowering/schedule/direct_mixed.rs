@@ -369,6 +369,10 @@ fn prepare_direct_collecting(
             .iter()
             .find(|module| module.name() == base.name)
             .ok_or_else(|| sv::AnalyzerError::Unsupported(format!("module `{}`", base.name)))?;
+        warnings.extend(crate::warning::elaboration_warnings(
+            source.elaboration_messages(),
+            source.name(),
+        ));
         let decl = hierarchy::ElaboratedModule::from_declarations(source, &key)?;
         ff::watched_properties(source, &mut properties);
         let tasks = ff::shared_tasks(source);

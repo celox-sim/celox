@@ -200,6 +200,11 @@ It defaults to `warn` and becomes `error` in strict mode. Setting it to `allow`
 silences the warning. Writes through the port still fail. This setting
 does not affect function or task arguments.
 
+`elaboration_warning` and `elaboration_info` correspond to IEEE 1800-2023 §20.11
+elaboration-time `$warning` and `$info` system tasks. They are reported during
+elaboration (including `--compile-only`) and are not promoted by `strict = true`,
+but can still be silenced (`allow`) or promoted (`error`) explicitly by code.
+
 `interface_array_query` defaults to `warn` (`error` in strict mode). Set it to `allow` to enable it silently, or keep `warn` to enable
 `$size` on fixed-size interface arrays and index-selected subarrays as a compatibility
 extension. IEEE 1800-2023 §20.7 specifies queries on data arrays; interface

@@ -41,6 +41,10 @@ pub(crate) struct AnalysisContext<'a> {
     /// subroutines see every value name they may read in their tables, so
     /// that another one is undeclared (IEEE 1800-2023 6.6, 23.9).
     pub(super) declared_values: bool,
+    /// Whether this context is building a module's interface-port view of an
+    /// already-instantiated interface (so elaboration system tasks in the
+    /// interface body must not execute a second time).
+    pub(super) interface_port_view: bool,
     /// The instance of a generate block whose declarations are being
     /// bound, which declares types of its own (see
     /// [`types::declaring_scope`]).
@@ -67,6 +71,7 @@ impl<'a> AnalysisContext<'a> {
             interface_parent: None,
             instance_scope: None,
             declared_values: false,
+            interface_port_view: false,
             generate_scope: None,
         }
     }
@@ -86,6 +91,7 @@ impl<'a> AnalysisContext<'a> {
             interface_parent: None,
             instance_scope: None,
             declared_values: false,
+            interface_port_view: false,
             generate_scope: None,
         }
     }
@@ -109,6 +115,7 @@ impl<'a> AnalysisContext<'a> {
             interface_parent: self.interface_parent.clone(),
             instance_scope: self.instance_scope.clone(),
             declared_values: self.declared_values,
+            interface_port_view: self.interface_port_view,
             // A child is a design element of its own, outside the generate
             // blocks of this one.
             generate_scope: None,

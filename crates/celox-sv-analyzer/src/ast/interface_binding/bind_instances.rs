@@ -796,6 +796,9 @@ impl ModuleBinding<'_> {
                 self.imported
                     .initial_processes
                     .extend(bound.initial_processes.iter().cloned());
+                self.imported
+                    .elaboration_messages
+                    .extend(module.elaboration_messages);
                 self.imported.extend(&bound);
             }
         }

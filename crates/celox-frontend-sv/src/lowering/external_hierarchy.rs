@@ -554,6 +554,10 @@ fn prepare_external_hierarchy_collecting(
     }
     for ir in analyses.values() {
         for module in ir.modules() {
+            warnings.extend(crate::warning::elaboration_warnings(
+                module.elaboration_messages(),
+                module.name(),
+            ));
             if let Some(port) = module
                 .ports()
                 .iter()

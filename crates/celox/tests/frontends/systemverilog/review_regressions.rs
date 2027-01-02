@@ -7210,7 +7210,7 @@ fn rejects_unimplemented_trireg_decay_time() {
 }
 
 #[test]
-fn rejects_elaboration_system_tasks() {
+fn reports_elaboration_system_task_fatal_message() {
     let error = cranelift_build_error(
         r#"
         module Top(output logic y);
@@ -7220,8 +7220,12 @@ fn rejects_elaboration_system_tasks() {
         "#,
     );
     assert!(
-        error.contains("elaboration system task"),
+        error.contains("elaboration_fatal") && error.contains("invalid configuration"),
         "unexpected error: {error}"
+    );
+    assert!(
+        !error.contains("unsupported_feature"),
+        "should not be reported as unsupported: {error}"
     );
 }
 

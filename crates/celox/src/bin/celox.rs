@@ -761,7 +761,9 @@ fn run_sv(
                         .compile_native()
                         .map_err(|error| format!("compilation failed:\n{error}"))?;
                     report_warnings(compiled.warnings())?;
-                    if let Some(cache) = &sv_build_cache {
+                    if let Some(cache) = &sv_build_cache
+                        && !has_elaboration_diagnostics(compiled.warnings())
+                    {
                         cache.store(compiled.program_image());
                     }
                     compiled.into_program_image()
@@ -1000,7 +1002,9 @@ fn run_sv(
             } else if let Some(cache) = &sv_build_cache {
                 execute_with!(
                     builder.compile_native().and_then(|compiled| {
-                        cache.store(compiled.program_image());
+                        if !has_elaboration_diagnostics(compiled.warnings()) {
+                            cache.store(compiled.program_image());
+                        }
                         compiled.initialize()
                     }) => |_, _| Ok(u64::MAX)
                 )
@@ -2139,6 +2143,18 @@ fn compile_native_design(
         cache.store(&image);
     }
     Ok(image)
+}
+
+fn has_elaboration_diagnostics(warnings: &[celox::CompilationWarning]) -> bool {
+    use miette::Diagnostic as _;
+    warnings.iter().any(|warning| {
+        warning.code().is_some_and(|code| {
+            matches!(
+                code.to_string().as_str(),
+                "elaboration_warning" | "elaboration_info"
+            )
+        })
+    })
 }
 
 fn report_warnings(warnings: &[celox::CompilationWarning]) -> Result<(), String> {

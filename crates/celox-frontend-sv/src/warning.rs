@@ -15,12 +15,24 @@ pub struct FrontendWarning {
 }
 
 /// Located warnings identify the warning category and source call, independent
-/// of the parameter-dependent payload produced by an individual specialization.
+/// of the parameter-dependent payload produced by an individual specialization,
+/// except for user-authored IEEE 1800-2023 §20.11 elaboration messages where
+/// distinct `(instance, message)` executions at the same source site must stay
+/// distinct (e.g. loop-generate iterations or repeated module instances).
 impl PartialEq for FrontendWarning {
     fn eq(&self, other: &Self) -> bool {
         match (&self.location, &other.location) {
             (Some(left), Some(right)) => {
-                std::mem::discriminant(&self.kind) == std::mem::discriminant(&other.kind)
+                let same_kind = if matches!(
+                    self.kind,
+                    FrontendWarningKind::ElaborationWarning { .. }
+                        | FrontendWarningKind::ElaborationInfo { .. }
+                ) {
+                    self.kind == other.kind
+                } else {
+                    std::mem::discriminant(&self.kind) == std::mem::discriminant(&other.kind)
+                };
+                same_kind
                     && (&left.path, left.line, left.column)
                         == (&right.path, right.line, right.column)
             }
@@ -38,6 +50,14 @@ fn defaulted_parts(unit: bool, precision: bool) -> &'static str {
         (true, true) => "unit or precision",
         (true, false) => "unit",
         _ => "precision",
+    }
+}
+
+fn format_elaboration_notice(task: &str, message: &str) -> String {
+    if message.is_empty() {
+        format!("elaboration {task}")
+    } else {
+        format!("elaboration {task}: {message}")
     }
 }
 
@@ -168,6 +188,12 @@ pub enum FrontendWarningKind {
     /// ignored.
     #[error("semicolon after the filename of an `include directive is ignored")]
     IncludeTrailingSemicolon,
+    /// IEEE 1800-2023 §20.11 elaboration-time `$warning` diagnostic.
+    #[error("{}", format_elaboration_notice("$warning", .message))]
+    ElaborationWarning { instance: String, message: String },
+    /// IEEE 1800-2023 §20.11 elaboration-time `$info` diagnostic.
+    #[error("{}", format_elaboration_notice("$info", .message))]
+    ElaborationInfo { instance: String, message: String },
 }
 
 /// Where a warning is in the source.
@@ -328,6 +354,44 @@ pub(crate) fn analyzer_warnings(
             },
             site.clone(),
         ),
+        celox_sv_analyzer::ir::AnalyzerWarning::ElaborationWarning(diag) => (
+            FrontendWarningKind::ElaborationWarning {
+                instance: diag.full_scope(None),
+                message: diag.render(None),
+            },
+            diag.site.clone(),
+        ),
+        celox_sv_analyzer::ir::AnalyzerWarning::ElaborationInfo(diag) => (
+            FrontendWarningKind::ElaborationInfo {
+                instance: diag.full_scope(None),
+                message: diag.render(None),
+            },
+            diag.site.clone(),
+        ),
+    })
+}
+
+/// Non-fatal IEEE 1800-2023 §20.11 elaboration messages (`$warning`, `$info`)
+/// rendered for concrete hierarchical instance `instance_path`.
+pub(crate) fn elaboration_warnings<'a>(
+    messages: &'a [celox_sv_analyzer::ir::ElaborationDiagnostic],
+    instance_path: &'a str,
+) -> impl Iterator<Item = PendingWarning> + 'a {
+    let path = (!instance_path.is_empty()).then_some(instance_path);
+    messages.iter().filter_map(move |diag| {
+        let instance = diag.full_scope(path);
+        let message = diag.render(path);
+        let kind = match diag.severity {
+            celox_sv_analyzer::ir::ElaborationSeverity::Warning => {
+                FrontendWarningKind::ElaborationWarning { instance, message }
+            }
+            celox_sv_analyzer::ir::ElaborationSeverity::Info => {
+                FrontendWarningKind::ElaborationInfo { instance, message }
+            }
+            celox_sv_analyzer::ir::ElaborationSeverity::Fatal
+            | celox_sv_analyzer::ir::ElaborationSeverity::Error => return None,
+        };
+        Some((kind, diag.site.clone()))
     })
 }
 
@@ -356,7 +420,15 @@ pub(crate) fn append_unique_warnings_with_preprocessed(
         match (left.as_ref(), right.as_ref()) {
             (Some(left), Some(right)) => {
                 left == right
-                    && std::mem::discriminant(left_kind) == std::mem::discriminant(right_kind)
+                    && if matches!(
+                        left_kind,
+                        FrontendWarningKind::ElaborationWarning { .. }
+                            | FrontendWarningKind::ElaborationInfo { .. }
+                    ) {
+                        left_kind == right_kind
+                    } else {
+                        std::mem::discriminant(left_kind) == std::mem::discriminant(right_kind)
+                    }
             }
             _ => left == right && left_kind == right_kind,
         }
@@ -421,14 +493,26 @@ impl miette::Diagnostic for FrontendWarning {
             FrontendWarningKind::CovergroupBinValue { .. } => "covergroup_bin_value",
             FrontendWarningKind::IncludeTrailingSemicolon => "include_trailing_semicolon",
             FrontendWarningKind::ConstantCallScanMiss { .. } => "constant_call_scan_miss",
+            FrontendWarningKind::ElaborationWarning { .. } => "elaboration_warning",
+            FrontendWarningKind::ElaborationInfo { .. } => "elaboration_info",
         }))
     }
 
     fn severity(&self) -> Option<miette::Severity> {
-        Some(miette::Severity::Warning)
+        Some(match self.kind {
+            FrontendWarningKind::ElaborationInfo { .. } => miette::Severity::Advice,
+            _ => miette::Severity::Warning,
+        })
     }
 
     fn help<'a>(&'a self) -> Option<Box<dyn std::fmt::Display + 'a>> {
+        if matches!(
+            self.kind,
+            FrontendWarningKind::ElaborationWarning { .. }
+                | FrontendWarningKind::ElaborationInfo { .. }
+        ) {
+            return None;
+        }
         Some(Box::new(match self.kind {
             FrontendWarningKind::DrivenInputPort { .. } => {
                 "declare the port inout for bidirectional net connectivity (IEEE 1800-2023 23.3.3.1)"
@@ -511,6 +595,8 @@ impl miette::Diagnostic for FrontendWarning {
             FrontendWarningKind::IncludeTrailingSemicolon => {
                 "IEEE 1800-2023 22.4 allows only white space or a comment after the filename; remove the semicolon, or silence with include_trailing_semicolon=allow"
             }
+            FrontendWarningKind::ElaborationWarning { .. }
+            | FrontendWarningKind::ElaborationInfo { .. } => unreachable!(),
         }))
     }
 
@@ -556,6 +642,8 @@ impl miette::Diagnostic for FrontendWarning {
             FrontendWarningKind::NoCoverageDatabase { .. } => "has no effect",
             FrontendWarningKind::CovergroupBinValue { .. } => "written here",
             FrontendWarningKind::IncludeTrailingSemicolon => "ignored semicolon",
+            FrontendWarningKind::ElaborationWarning { .. } => "$warning called here",
+            FrontendWarningKind::ElaborationInfo { .. } => "$info called here",
         };
         Some(Box::new(std::iter::once(
             miette::LabeledSpan::new_with_span(Some(label.to_string()), location.span),

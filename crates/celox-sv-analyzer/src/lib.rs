@@ -151,6 +151,15 @@ pub enum AnalyzerError {
     Parse(String),
     #[error("Unsupported SystemVerilog construct: {0}")]
     Unsupported(String),
+    /// IEEE 1800-2023 §20.11 elaboration-time `$fatal` or `$error` failure.
+    #[error("{}", format_elaboration_error(.diagnostic, .additional))]
+    Elaboration {
+        diagnostic: Box<ir::ElaborationDiagnostic>,
+        additional: Vec<ir::ElaborationDiagnostic>,
+    },
+    /// Invalid arguments to an elaboration system task (IEEE 1800-2023 20.11).
+    #[error("invalid {task} elaboration system task: {detail}")]
+    InvalidElaborationTask { task: &'static str, detail: String },
     /// A use excluded by the rules for specify parameters (IEEE 1800-2023 6.20.5).
     #[error("specparam `{name}` {reason} (IEEE 1800-2023 6.20.5)")]
     InvalidSpecparamUse { name: String, reason: &'static str },
@@ -636,6 +645,45 @@ impl AnalyzerError {
         matches!(self.source_error(), Self::Unsupported(_))
     }
 
+    /// Whether this failure came from an executed `$fatal` or `$error`
+    /// elaboration system task (IEEE 1800-2023 20.11).
+    pub fn is_elaboration_failure(&self) -> bool {
+        matches!(self.source_error(), Self::Elaboration { .. })
+    }
+
+    /// Bind any `%m` placeholders in an elaboration failure (and any attached
+    /// elaboration warnings/info) to concrete hierarchical instance path
+    /// `instance_path`.
+    pub fn bind_elaboration_instance_path(&mut self, instance_path: &str) {
+        match self {
+            Self::WithWarnings { error, warnings } => {
+                error.bind_elaboration_instance_path(instance_path);
+                for warning in warnings {
+                    match warning {
+                        ir::AnalyzerWarning::ElaborationWarning(diag)
+                        | ir::AnalyzerWarning::ElaborationInfo(diag) => {
+                            diag.bind_instance_path(instance_path);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Self::WithLocation { error, .. } => {
+                error.bind_elaboration_instance_path(instance_path);
+            }
+            Self::Elaboration {
+                diagnostic,
+                additional,
+            } => {
+                diagnostic.bind_instance_path(instance_path);
+                for extra in additional {
+                    extra.bind_instance_path(instance_path);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// The underlying source error, without its separately reported diagnostics.
     pub fn into_error(self) -> Self {
         match self {
@@ -665,6 +713,26 @@ impl AnalyzerError {
             .find(|(prefix, _)| construct.starts_with(prefix))
             .map_or(SV_FRONTEND_TRACKING_ISSUE, |&(_, issue)| issue)
     }
+}
+
+fn format_elaboration_error(
+    diagnostic: &ir::ElaborationDiagnostic,
+    additional: &[ir::ElaborationDiagnostic],
+) -> String {
+    let format_one = |diag: &ir::ElaborationDiagnostic| {
+        let rendered = diag.render(None);
+        if rendered.is_empty() {
+            format!("elaboration {}", diag.severity.task_name())
+        } else {
+            format!("elaboration {}: {rendered}", diag.severity.task_name())
+        }
+    };
+    let mut text = format_one(diagnostic);
+    for extra in additional {
+        text.push('\n');
+        text.push_str(&format_one(extra));
+    }
+    text
 }
 
 /// What follows the first `": "` of `text` that comes right after

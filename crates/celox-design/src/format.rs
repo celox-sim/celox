@@ -8,12 +8,12 @@ pub struct DisplayFormatArg<'a> {
     pub signed: bool,
     pub is_string: bool,
     /// Interpret the payload as IEEE bits rather than an integral value.
-    pub float_precision: Option<celox_design::FloatPrecision>,
+    pub float_precision: Option<crate::FloatPrecision>,
 }
 
 fn integer_float_bits(arg: &DisplayFormatArg<'_>) -> BigUint {
-    BigUint::from(celox_design::eval_float_unary(
-        celox_design::FloatUnaryOp::ToSigned {
+    BigUint::from(crate::eval_float_unary(
+        crate::FloatUnaryOp::ToSigned {
             width: 64,
             round: true,
         },
@@ -25,8 +25,8 @@ fn numeric_float(arg: &DisplayFormatArg<'_>) -> f64 {
     if let Some(precision) = arg.float_precision {
         let bits = arg.value.to_u64().unwrap_or(0);
         return match precision {
-            celox_design::FloatPrecision::F32 => f32::from_bits(bits as u32) as f64,
-            celox_design::FloatPrecision::F64 => f64::from_bits(bits),
+            crate::FloatPrecision::F32 => f32::from_bits(bits as u32) as f64,
+            crate::FloatPrecision::F64 => f64::from_bits(bits),
         };
     }
     let mut value = masked_value(arg.value, arg.width);
@@ -397,12 +397,7 @@ pub fn format_sv_display_arg(arg: &DisplayFormatArg<'_>, spec: char, field: Fiel
         return pad_veryl_field(format_strength(arg), spec, field);
     }
     if matches!(spec, 'u' | 'z') {
-        return celox_design::unformatted_integral_bytes(
-            arg.value,
-            arg.mask,
-            arg.width,
-            spec == 'z',
-        );
+        return crate::unformatted_integral_bytes(arg.value, arg.mask, arg.width, spec == 'z');
     }
     if spec == 's' && !has_mask(arg) {
         // Integral %s is right-justified byte data; omit leading zero bytes
@@ -1040,7 +1035,7 @@ mod tests {
 #[cfg(test)]
 mod floating_tests {
     use super::*;
-    use celox_design::FloatPrecision;
+    use crate::FloatPrecision;
     fn real(value: f64, format: &str) -> String {
         let bits = BigUint::from(value.to_bits());
         let arg = DisplayFormatArg {

@@ -44,6 +44,10 @@ impl Module {
         &self.interface_scope_names
     }
 
+    pub(crate) fn elaboration_messages(&self) -> &[crate::ir::ElaborationDiagnostic] {
+        &self.elaboration_messages
+    }
+
     pub(crate) fn interface_handles(&self) -> &[crate::ir::InterfaceHandle] {
         &self.interface_handles
     }

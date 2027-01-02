@@ -7,7 +7,7 @@ impl ScopeElaboration<'_> {
     /// parameters, which hide a constant of the same name of a package it
     /// uses (IEEE 1800-2023 26.3), its enumeration members and the
     /// constants of those packages.
-    fn enum_constant_types(&self) -> HashMap<String, semantic_types::ConstantType> {
+    pub(super) fn enum_constant_types(&self) -> HashMap<String, semantic_types::ConstantType> {
         let mut constant_types = self.imported.constant_types.clone();
         constant_types.extend(self.enum_constants.declarations.clone());
         parameters::hide_constant_types(&mut constant_types, &self.parameters);

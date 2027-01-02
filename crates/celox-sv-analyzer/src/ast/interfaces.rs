@@ -4151,6 +4151,7 @@ impl InterfaceDecl {
             }
             native::BodyItemKind::Assign(_)
             | native::BodyItemKind::Procedure(_)
+            | native::BodyItemKind::ElaborationTask(_)
             | native::BodyItemKind::Region(_)
             | native::BodyItemKind::Block { .. }
             | native::BodyItemKind::Conditional { .. }
@@ -4169,7 +4170,6 @@ impl InterfaceDecl {
                     }
                     self.items.push(Item::Process(span));
                 }
-                "$fatal" | "$error" | "$warning" | "$info" => self.items.push(Item::Process(span)),
                 "interconnect" => {
                     return Err(unsupported(format!(
                         "interconnect in interface `{}`",

@@ -303,6 +303,7 @@ fn publish(
             module.generated_parameters().clone(),
         )
         .with_interface_scope_names(module.interface_scope_names().to_vec())
+        .with_elaboration_messages(module.elaboration_messages().to_vec())
         .with_interface_handles(
             module.interface_handles().to_vec(),
             module.interface_port_arrays.clone(),

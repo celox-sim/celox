@@ -12,6 +12,7 @@ use std::{
 };
 
 pub mod edges;
+pub mod format;
 pub mod schedule;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

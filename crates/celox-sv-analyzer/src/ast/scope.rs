@@ -493,6 +493,9 @@ pub(super) struct ScopeSymbols {
     /// Aliases for local subroutines and calls imported for interface bodies.
     pub local_calls: HashMap<String, String>,
     pub hierarchical_dpi: Vec<crate::ir::DpiImport>,
+    /// Non-fatal IEEE 1800-2023 §20.11 elaboration messages exported by bound
+    /// interface instances into their host scope.
+    pub elaboration_messages: Vec<crate::ir::ElaborationDiagnostic>,
 }
 
 /// The compilation unit a scope takes only if a specialization it takes
@@ -1042,6 +1045,7 @@ impl ScopeSymbols {
             hierarchical_subroutines: self.hierarchical_subroutines.clone(),
             local_calls: self.local_calls.clone(),
             hierarchical_dpi: self.hierarchical_dpi.clone(),
+            elaboration_messages: Vec::new(),
             declarations_only: self.declarations_only,
             interface_instances: self.interface_instances.clone(),
             interface_types: self.interface_types.clone(),

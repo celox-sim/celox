@@ -1054,6 +1054,7 @@ impl Packages {
                 let overrides = HashMap::default();
                 let context = AnalysisContext {
                     declared_values: true,
+                    interface_port_view: true,
                     ..AnalysisContext::unspecialized(&scoped)
                 };
                 let session = &mut Session::with_packages(self, &mut self.design());
@@ -1750,6 +1751,7 @@ fn analyze_package(
         interface_parent: None,
         instance_scope: None,
         declared_values: true,
+        interface_port_view: false,
         generate_scope: None,
     };
     let tree = &context;
@@ -1791,6 +1793,7 @@ fn package_context<'t>(tree: &'t SyntaxTree) -> AnalysisContext<'t> {
         interface_parent: None,
         instance_scope: None,
         declared_values: true,
+        interface_port_view: false,
         generate_scope: None,
     }
 }
