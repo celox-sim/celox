@@ -33,19 +33,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "aae1277d39aeec15cb388266ecc24b11c80469deae6067e17a1a7aa9e5c1f234"
 
 [[package]]
-name = "ahash"
-version = "0.8.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5a15f179cd60c4584b8a8c596927aadc462e27f2ca70c04e0071964a73ba7a75"
-dependencies = [
- "cfg-if",
- "getrandom 0.3.4",
- "once_cell",
- "version_check",
- "zerocopy",
-]
-
-[[package]]
 name = "aho-corasick"
 version = "1.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -777,6 +764,8 @@ dependencies = [
  "celox-testbench",
  "chrono",
  "fxhash",
+ "lz4_flex 0.13.1",
+ "miniz_oxide 0.9.1",
  "num-bigint",
  "num-traits",
  "serde",
@@ -784,7 +773,6 @@ dependencies = [
  "thiserror",
  "tracing",
  "vcd",
- "wavefst",
  "wellen",
 ]
 
@@ -5360,18 +5348,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "503b6b35edf5f4dd672a2a3104a377744f340d65d10d4214546fe6892f956f93"
 dependencies = [
  "wast",
-]
-
-[[package]]
-name = "wavefst"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bb883c247faf4c0900b6aa717e8fff03e3ea6b1b560b82a0dcf33813dea0361a"
-dependencies = [
- "ahash",
- "lz4_flex 0.14.0",
- "num_enum",
- "thiserror",
 ]
 
 [[package]]
