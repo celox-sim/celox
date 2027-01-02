@@ -1,5 +1,74 @@
 # Changelog
 
+## 0.20.1 (2027-01-02)
+
+## What's Changed
+* fix(dpi): bind programs with ports nested in modules by @tignear in https://github.com/celox-sim/celox/pull/7898
+* fix(dpi): bind program callbacks in their enclosing interfaces by @tignear in https://github.com/celox-sim/celox/pull/7899
+* feat(sv): bind clocking events to covergroup ref arguments by @tignear in https://github.com/celox-sim/celox/pull/7905
+* fix(sv): keep interface parameter bounds in hierarchical calls by @tignear in https://github.com/celox-sim/celox/pull/7908
+* fix(sv): resolve calls to interface subroutines across instances by @tignear in https://github.com/celox-sim/celox/pull/7909
+* feat(sv): track covergroup ref arguments through variable updates by @tignear in https://github.com/celox-sim/celox/pull/7910
+* fix(sv): evaluate class property event gates at each occurrence by @tignear in https://github.com/celox-sim/celox/pull/7916
+* fix(sv): follow interface ports in hierarchical calls by @tignear in https://github.com/celox-sim/celox/pull/7914
+* fix(dpi): bind calls through ports of nested interfaces by @tignear in https://github.com/celox-sim/celox/pull/7915
+* chore(deps): update dependency cocotbext-axi to v0.1.30 by @renovate[bot] in https://github.com/celox-sim/celox/pull/7862
+* feat(sv): bind covergroup input arguments in clocking events by @tignear in https://github.com/celox-sim/celox/pull/7919
+* feat(sv): follow nested class handles in covergroup events by @tignear in https://github.com/celox-sim/celox/pull/7922
+* feat(sv): construct embedded covergroups through a class handle by @tignear in https://github.com/celox-sim/celox/pull/7924
+* feat(sv): bind omitted covergroup reference arguments by @tignear in https://github.com/celox-sim/celox/pull/7926
+* feat(sv): preserve wide enumerators in coverage bins by @tignear in https://github.com/celox-sim/celox/pull/7928
+* fix(sv): keep assertion history out of tiered waveforms by @tignear in https://github.com/celox-sim/celox/pull/7930
+* fix(sir): propagate fatal capture exits to calls and publication by @tignear in https://github.com/celox-sim/celox/pull/7931
+* fix(sir): require identity stores before every possible exit by @tignear in https://github.com/celox-sim/celox/pull/7932
+* fix(sir): keep the full shift count when recognizing identity copies by @tignear in https://github.com/celox-sim/celox/pull/7933
+* test(formal): verify required sparse publication and per-occurrence SIR passes by @tignear in https://github.com/celox-sim/celox/pull/7940
+* test(formal): verify SIR manager dispatch and reuse across cached groups by @tignear in https://github.com/celox-sim/celox/pull/7942
+* test(formal): verify pending-write scheduling and complete-event dispatch by @tignear in https://github.com/celox-sim/celox/pull/7943
+* fix(sv): warn about initial writes to always_ff targets by @tignear in https://github.com/celox-sim/celox/pull/7934
+* test(xezim): update the reference simulator to 0.12.0 by @tignear in https://github.com/celox-sim/celox/pull/7935
+* fix(sir): recheck destination reads in every identity projection by @tignear in https://github.com/celox-sim/celox/pull/7937
+* fix(sir): restrict settle snapshot comparisons to silent flag updates by @tignear in https://github.com/celox-sim/celox/pull/7938
+* fix(sv): resolve cast operands read through virtual clocking blocks by @tignear in https://github.com/celox-sim/celox/pull/7944
+* perf(fst): replace wavefst with pure-Rust streaming zlib FST encoder by @tignear in https://github.com/celox-sim/celox/pull/7945
+* feat(waveform): add opt-in trace_max_array filter for large unpacked arrays by @tignear in https://github.com/celox-sim/celox/pull/7946
+* test(formal): verify the SIR pending-write worklist on cyclic graphs by @tignear in https://github.com/celox-sim/celox/pull/7952
+* test(formal): prove segment and interval queries for SIR publication by @tignear in https://github.com/celox-sim/celox/pull/7953
+* test(formal): derive SIR publication guards from complete event control flow by @tignear in https://github.com/celox-sim/celox/pull/7954
+* fix(sir): keep the last settled value across external alias chains by @tignear in https://github.com/celox-sim/celox/pull/7951
+* fix(sv): schedule writers of shared edge storage together by @tignear in https://github.com/celox-sim/celox/pull/7956
+* test(formal): verify lane ordering and failure guards in SIR publication by @tignear in https://github.com/celox-sim/celox/pull/7962
+* test(formal): prove the dense SIR publication trial across lane schedules by @tignear in https://github.com/celox-sim/celox/pull/7963
+* test(formal): derive SIR publication checks and working-slot selection by @tignear in https://github.com/celox-sim/celox/pull/7964
+* fix(deps): update rust crate lz4_flex to 0.14 by @renovate[bot] in https://github.com/celox-sim/celox/pull/7959
+* test(formal): compose SIR register relocation and publication edits by @tignear in https://github.com/celox-sim/celox/pull/7969
+* test(formal): verify dense SIR publication with reused scratch storage by @tignear in https://github.com/celox-sim/celox/pull/7970
+* test(formal): derive SIR sparse publication sites and marks by @tignear in https://github.com/celox-sim/celox/pull/7974
+* test(formal): prove SIR sparse publication on mixed lane schedules by @tignear in https://github.com/celox-sim/celox/pull/7975
+* test(formal): verify complete observable SIR publication with slot reuse by @tignear in https://github.com/celox-sim/celox/pull/7976
+* fix(sv): bind local unpacked array parameters before indexing by @tignear in https://github.com/celox-sim/celox/pull/7968
+* chore(deps): update rust crate lz4_flex to v0.14.2 by @renovate[bot] in https://github.com/celox-sim/celox/pull/7973
+* test(formal): verify packed scatter addresses and store effects by @tignear in https://github.com/celox-sim/celox/pull/7979
+* test(formal): verify packed scatter matching over typed SIR by @tignear in https://github.com/celox-sim/celox/pull/7980
+* test(formal): verify packed scatter replacement through complete request traces by @tignear in https://github.com/celox-sim/celox/pull/7981
+* fix(sv): accept property arguments in interfaces with clocking modports by @tignear in https://github.com/celox-sim/celox/pull/7984
+* test(formal): verify the generated SIR scatter graph and its cleanup by @tignear in https://github.com/celox-sim/celox/pull/7985
+* test(formal): prove packed scatter SSA and convergence by @tignear in https://github.com/celox-sim/celox/pull/7986
+* test(formal): compose sequential and parallel late SIR schedules by @tignear in https://github.com/celox-sim/celox/pull/7987
+* fix(layout): resolve SIR alias chains before sharing stable storage by @tignear in https://github.com/celox-sim/celox/pull/7992
+* fix(sv): resolve class constants in inline constraints by @tignear in https://github.com/celox-sim/celox/pull/7991
+* test(formal): verify physical storage resolution for SIR aliases by @tignear in https://github.com/celox-sim/celox/pull/7995
+* fix(sv): follow virtual interfaces in automatic level waits by @tignear in https://github.com/celox-sim/celox/pull/7996
+* fix(sir): preserve working seed values across stable writes by @tignear in https://github.com/celox-sim/celox/pull/7998
+* fix(sir): preserve observations when moving phi writebacks by @tignear in https://github.com/celox-sim/celox/pull/8000
+* chore(deps): update rust toolchain to 93a5aa0 by @renovate[bot] in https://github.com/celox-sim/celox/pull/8002
+* feat(backend-x86): add 64-bit AOT PGO instrumentation and profile-guided regalloc by @tignear in https://github.com/celox-sim/celox/pull/8005
+* feat(native): add offline AOT PGO profile format, compilation, and runtime API by @tignear in https://github.com/celox-sim/celox/pull/8006
+* feat(cli): add --pgo-profile-generate and --pgo-profile-use flags by @tignear in https://github.com/celox-sim/celox/pull/8007
+
+
+**Full Changelog**: https://github.com/celox-sim/celox/compare/v0.20.0...v0.20.1
+
 ## 0.20.0 (2027-01-01)
 
 ## What's Changed
