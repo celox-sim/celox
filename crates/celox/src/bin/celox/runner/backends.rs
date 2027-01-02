@@ -74,6 +74,8 @@ pub(super) fn run_native(
         sim.settle_profile(),
         None,
     )?;
+    write_pgo_profile(opts.pgo_profile_generate.as_deref(), sim.pgo_profile())
+        .map_err(|message| RunError::InvalidConfigurationOwned { message })?;
     let jit_execute_elapsed = sim
         .finish_native_execution_timing()
         .map(|timing| timing.elapsed());

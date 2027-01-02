@@ -9,6 +9,7 @@ use libloading::{Library, Symbol};
 use veryl_metadata::Metadata;
 
 /// Compile numeric parameters with an explicit four-state simulation mode.
+#[allow(clippy::too_many_arguments)]
 pub fn compile_native_image_with_state(
     source: &Path,
     top: &str,
@@ -19,6 +20,34 @@ pub fn compile_native_image_with_state(
     parameters: &BTreeMap<String, u64>,
     four_state: bool,
     target_cpu: crate::NativeTargetCpu,
+) -> Result<(NativeProgramImage, Vec<CompilationWarning>), String> {
+    compile_native_image_with_pgo(
+        source,
+        top,
+        policy,
+        legacy_empty_reductions,
+        level,
+        access,
+        parameters,
+        four_state,
+        target_cpu,
+        crate::NativePgoMode::Auto,
+    )
+}
+
+/// Compile numeric parameters with explicit four-state and offline PGO modes.
+#[allow(clippy::too_many_arguments)]
+pub fn compile_native_image_with_pgo(
+    source: &Path,
+    top: &str,
+    policy: DiagnosticPolicy,
+    legacy_empty_reductions: bool,
+    level: crate::OptLevel,
+    access: crate::SignalAccessOptions,
+    parameters: &BTreeMap<String, u64>,
+    four_state: bool,
+    target_cpu: crate::NativeTargetCpu,
+    native_pgo: crate::NativePgoMode,
 ) -> Result<(NativeProgramImage, Vec<CompilationWarning>), String> {
     let compiled = if let Ok(metadata_path) = Metadata::search_from(source) {
         let mut metadata = Metadata::load(&metadata_path)
@@ -47,7 +76,8 @@ pub fn compile_native_image_with_state(
             .observable_updates(true)
             .signal_access(access.clone())
             .opt_level(level)
-            .target_cpu(target_cpu);
+            .target_cpu(target_cpu)
+            .native_pgo_mode(native_pgo);
         parameters
             .iter()
             .fold(builder, |builder, (name, value)| {
@@ -65,7 +95,8 @@ pub fn compile_native_image_with_state(
             .observable_updates(true)
             .signal_access(access.clone())
             .opt_level(level)
-            .target_cpu(target_cpu);
+            .target_cpu(target_cpu)
+            .native_pgo_mode(native_pgo);
         parameters
             .iter()
             .fold(builder, |builder, (name, value)| {
