@@ -58,6 +58,7 @@ pub(super) fn limit_live_through_clobber(
     Ok(())
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn init_usual(
     func: &MFunction,
@@ -68,6 +69,31 @@ pub(super) fn init_usual(
     edge_translations: &EdgeTranslations,
     block: usize,
     registers: usize,
+) -> LogicalSet {
+    init_usual_with_pgo(
+        func,
+        cfg,
+        next_use,
+        planning_recipes,
+        plan,
+        edge_translations,
+        block,
+        registers,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn init_usual_with_pgo(
+    func: &MFunction,
+    cfg: &NormalizedCfg,
+    next_use: &NextUseAnalysis,
+    planning_recipes: &PlanningRecipes,
+    plan: &SpillPlan,
+    edge_translations: &EdgeTranslations,
+    block: usize,
+    registers: usize,
+    pgo: Option<&RegallocPgoWeights>,
 ) -> LogicalSet {
     let processed = cfg.predecessors[block]
         .iter()
@@ -93,6 +119,13 @@ pub(super) fn init_usual(
             }
         }
     }
+    let total_pred_weight: u128 = match pgo {
+        Some(pgo) => processed
+            .iter()
+            .map(|&pred| pgo.pred_weight(pred, block, &processed))
+            .sum(),
+        None => processed.len() as u128,
+    };
     let mut candidates = frequency
         .keys()
         .copied()
@@ -100,24 +133,31 @@ pub(super) fn init_usual(
             let mut keep_cost = 0u128;
             let mut drop_cost = 0u128;
             for &predecessor in &processed {
+                let weight = match pgo {
+                    Some(pgo) => pgo.pred_weight(predecessor, block, &processed),
+                    None => 1,
+                };
                 let predecessor_value = edge_translations.to_predecessor(predecessor, block, value);
                 if plan.w_exit[predecessor].contains(&predecessor_value) {
                     if !plan.s_exit[predecessor].contains(&predecessor_value) {
-                        drop_cost = drop_cost
-                            .saturating_add(u128::from(spill_cost(func, predecessor_value)));
+                        drop_cost = drop_cost.saturating_add(
+                            weight.saturating_mul(u128::from(spill_cost(func, predecessor_value))),
+                        );
                     }
                 } else {
-                    keep_cost = keep_cost.saturating_add(u128::from(reload_cost_on_edge(
-                        func,
-                        planning_recipes,
-                        predecessor,
-                        block,
-                        predecessor_value,
+                    keep_cost = keep_cost.saturating_add(weight.saturating_mul(u128::from(
+                        reload_cost_on_edge(
+                            func,
+                            planning_recipes,
+                            predecessor,
+                            block,
+                            predecessor_value,
+                        ),
                     )));
                 }
             }
             if next_use.anticipated_at_entry(block, VReg(value.0)) {
-                drop_cost = drop_cost.saturating_add((processed.len() as u128).saturating_mul(
+                drop_cost = drop_cost.saturating_add(total_pred_weight.saturating_mul(
                     local_use_cluster_cost(func, next_use, planning_recipes, block, 0, value),
                 ));
             }
@@ -261,6 +301,9 @@ pub(super) trait FutureUses {
     fn next_point(&self, value: LogicalValue) -> Option<PointUse>;
     fn exit_reload_cost(&mut self, _value: LogicalValue) -> u32 {
         0
+    }
+    fn cost_scale(&self) -> u32 {
+        1
     }
 }
 
@@ -505,6 +548,10 @@ impl<'a> RemainingBlockUses<'a> {
     pub(super) fn exit_reload_cost(&mut self, value: LogicalValue) -> u32 {
         self.exit_reload_costs.cost(value)
     }
+
+    pub(super) fn cost_scale(&self) -> u32 {
+        self.exit_reload_costs.cost_scale()
+    }
 }
 
 pub(super) struct DynamicFutureUses<'view, 'data>(pub(super) &'view mut RemainingBlockUses<'data>);
@@ -520,6 +567,10 @@ impl FutureUses for DynamicFutureUses<'_, '_> {
 
     fn exit_reload_cost(&mut self, value: LogicalValue) -> u32 {
         self.0.exit_reload_cost(value)
+    }
+
+    fn cost_scale(&self) -> u32 {
+        self.0.cost_scale()
     }
 }
 
@@ -700,13 +751,14 @@ pub(super) fn eviction_cost(
     value: LogicalValue,
     future_uses: &mut impl FutureUses,
 ) -> u32 {
+    let scale = future_uses.cost_scale();
     let has_persistent_home = spilled.contains(&value);
-    let local_reload =
-        reload_cost_at_next_local_use(func, planning_recipes, value, future_uses).map(u32::from);
+    let local_reload = reload_cost_at_next_local_use(func, planning_recipes, value, future_uses)
+        .map(|cost| u32::from(cost).saturating_mul(scale));
     let reload_cost = local_reload.unwrap_or_else(|| {
         let exit_cost = future_uses.exit_reload_cost(value);
         if exit_cost == 0 {
-            u32::from(reload_cost(func, planning_recipes, value))
+            u32::from(reload_cost(func, planning_recipes, value)).saturating_mul(scale)
         } else {
             exit_cost
         }
@@ -714,14 +766,14 @@ pub(super) fn eviction_cost(
     let persistent_cost = reload_cost.saturating_add(if has_persistent_home {
         0
     } else {
-        u32::from(spill_cost(func, value))
+        u32::from(spill_cost(func, value)).saturating_mul(scale)
     });
     if has_persistent_home {
         return persistent_cost;
     }
     next_use_point_recipe(planning_recipes, value, future_uses)
         .map_or(persistent_cost, |(_, recipe_cost)| {
-            persistent_cost.min(u32::from(recipe_cost))
+            persistent_cost.min(u32::from(recipe_cost).saturating_mul(scale))
         })
 }
 

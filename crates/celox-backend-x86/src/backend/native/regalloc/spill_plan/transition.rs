@@ -6,6 +6,9 @@ use super::*;
 /// sets must not cause every block to price every successor's entire live set.
 pub(super) trait ExitReloadCosts {
     fn cost(&mut self, value: LogicalValue) -> u32;
+    fn cost_scale(&self) -> u32 {
+        1
+    }
 }
 
 #[cfg(test)]
@@ -22,11 +25,20 @@ pub(super) struct LazyExitReloadCosts<'a> {
     pub(super) recipes: &'a PlanningRecipes,
     pub(super) translations: &'a EdgeTranslations,
     pub(super) block: usize,
+    pub(super) pgo: Option<&'a RegallocPgoWeights>,
     // Released after this block, with one entry per queried eviction candidate.
     pub(super) cache: HashMap<LogicalValue, u32>,
 }
 
 impl ExitReloadCosts for LazyExitReloadCosts<'_> {
+    fn cost_scale(&self) -> u32 {
+        if self.pgo.is_some() {
+            RegallocPgoWeights::EXIT_SCALE
+        } else {
+            1
+        }
+    }
+
     fn cost(&mut self, value: LogicalValue) -> u32 {
         if let Some(&cost) = self.cache.get(&value) {
             return cost;
@@ -43,13 +55,18 @@ impl ExitReloadCosts for LazyExitReloadCosts<'_> {
             if phi_source
                 || (untranslated && self.next_use.entry[successor].contains_key(&VReg(value.0)))
             {
-                cost = cost.saturating_add(u32::from(reload_cost_on_edge(
+                let edge_reload = u32::from(reload_cost_on_edge(
                     self.func,
                     self.recipes,
                     self.block,
                     successor,
                     value,
-                )));
+                ));
+                let weighted = match self.pgo {
+                    Some(pgo) => edge_reload.saturating_mul(pgo.succ_weight(self.block, successor)),
+                    None => edge_reload,
+                };
+                cost = cost.saturating_add(weighted);
             }
         }
         self.cache.insert(value, cost);

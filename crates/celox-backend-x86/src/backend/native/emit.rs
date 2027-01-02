@@ -64,8 +64,8 @@ use operands::{
 };
 use packed_compare::{emit_packed_byte_affine_compare, emit_packed_lane_compare};
 pub use pipeline::{
-    AllocatedFunction, ImageEmission, allocate_owned_prepared_eu, emit_owned_prepared_eu,
-    emit_prepared_eu,
+    AllocatedFunction, ImageEmission, allocate_owned_prepared_eu,
+    allocate_owned_prepared_eu_with_pgo, emit_owned_prepared_eu, emit_prepared_eu,
 };
 use simd::emit_simd;
 
@@ -121,6 +121,37 @@ pub(super) const CALL_AREA_XMM_SAVE: i32 = CALL_AREA_RESULT + 8;
 const CALL_AREA_SIZE: usize = CALL_AREA_XMM_SAVE as usize + 16 * 8;
 
 impl NativeArenaLayout {
+    pub(super) fn required_state_size(
+        func: &MFunction,
+        assignment: &AssignmentMap,
+        state_size: usize,
+        spill_frame_size: u32,
+        tick_loop: bool,
+    ) -> Result<u32, EmitInputError> {
+        let frame_register = crate::native::regalloc::assignment::frame_register(func);
+        if frame_register.is_some() {
+            return u32::try_from(state_size).map_err(|_| {
+                EmitInputError::new(
+                    "EMIT.NATIVE_ARENA_RANGE",
+                    None,
+                    None,
+                    None,
+                    "simulation-state size exceeds u32",
+                )
+            });
+        }
+        let state_base = func.target_features.state_base();
+        let arena = Self::build(
+            func,
+            assignment,
+            state_size,
+            spill_frame_size,
+            state_base,
+            tick_loop,
+        )?;
+        Ok(arena.total_size)
+    }
+
     fn build(
         func: &MFunction,
         assignment: &AssignmentMap,
@@ -1356,8 +1387,18 @@ fn emit_planned(
     )
 }
 
-/// Optional overrides supplied by online JIT-PGO when emitting instrumented
-/// profiling builds or profile-guided hot/cold code layouts.
+/// Counter width used by PGO basic-block instrumentation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum PgoCounterWidth {
+    /// 32-bit `inc dword ptr [state + off]` for short online JIT-PGO sampling windows.
+    #[default]
+    U32,
+    /// 64-bit `inc qword ptr [state + off]` for full-run offline AOT PGO training.
+    U64,
+}
+
+/// Optional overrides supplied by online or offline PGO when emitting
+/// instrumented profiling builds or profile-guided hot/cold code layouts.
 #[derive(Default)]
 pub(crate) struct EmitOverrides<'a> {
     /// Explicit physical block layout order (permutation of `0..func.blocks.len()`
@@ -1368,8 +1409,10 @@ pub(crate) struct EmitOverrides<'a> {
     /// 64-byte `0xCC` barrier so hot and cold blocks never share an L1i line.
     pub(crate) cold_split_order_idx: Option<usize>,
     /// Per-block (`bi -> Option<i32>`) `SimState`-relative byte offset of a
-    /// `u32` counter to increment (`inc dword ptr [state + off]`) at block entry.
+    /// counter to increment (`inc dword/qword ptr [state + off]`) at block entry.
     pub(crate) block_counters: Option<&'a [Option<i32>]>,
+    /// Counter element width for `block_counters` (`U32` online, `U64` offline).
+    pub(crate) counter_width: PgoCounterWidth,
     /// Skip `shorten_absolute_moves` (useful for throwaway instrumented builds).
     pub(crate) skip_shorten: bool,
     /// Skip `RETURN_NEW_INSTRUCTION_OFFSETS` and per-block offset extraction
@@ -1671,7 +1714,10 @@ pub(crate) fn emit_planned_with_callees_overrides(
 
         if let Some(counter_offset) = block_counters.and_then(|counters| counters[bi]) {
             let mem = mem_operand(&context, BaseReg::SimState, counter_offset);
-            asm.inc(dword_ptr(mem))?;
+            match overrides.counter_width {
+                PgoCounterWidth::U32 => asm.inc(dword_ptr(mem))?,
+                PgoCounterWidth::U64 => asm.inc(qword_ptr(mem))?,
+            }
         }
 
         let fallthrough_continuation = block.insts[..block.insts.len() - 1]
