@@ -2826,3 +2826,74 @@ fn identity_alias_waits_for_a_copy_that_an_error_can_skip() {
         }
     }
 }
+
+fn check_identity_shift(bits: usize) {
+    let src = object(STABLE_REGION);
+    let dst = Addr {
+        var_id: StateObjectId(1),
+        ..src
+    };
+    let top = 8 - bits;
+    for large in [false, true] {
+        let mut b = SIRBuilder::new();
+        let ones = b.alloc_logic(8);
+        b.emit(SIRInstruction::Imm(ones, SIRValue::new(255u8)));
+        b.emit(SIRInstruction::Store(
+            src,
+            SIROffset::Static(0),
+            8,
+            ones,
+            vec![],
+            vec![],
+        ));
+        let input = b.alloc_logic(8);
+        b.emit(SIRInstruction::Load(input, src, SIROffset::Static(0), 8));
+        // Truncating the count to a 32-bit address would make the high
+        // chunk appear to be the missing part of a full-width copy.
+        let count = top as u64 + if large { 1u64 << 32 } else { 0 };
+        let shift = b.alloc_logic(64);
+        b.emit(SIRInstruction::Imm(shift, SIRValue::new(count)));
+        let shifted = b.alloc_logic(8);
+        b.emit(SIRInstruction::Binary(shifted, input, BinaryOp::Shr, shift));
+        let mask = b.alloc_logic(bits);
+        b.emit(SIRInstruction::Imm(mask, SIRValue::new((1u8 << bits) - 1)));
+        let high = b.alloc_logic(bits);
+        b.emit(SIRInstruction::Binary(high, shifted, BinaryOp::And, mask));
+        let mut args = vec![high];
+        for k in (0..top).step_by(bits).rev() {
+            let part = b.alloc_logic(bits);
+            b.emit(SIRInstruction::Load(part, src, SIROffset::Static(k), bits));
+            args.push(part);
+        }
+        let result = b.alloc_logic(8);
+        b.emit(SIRInstruction::Concat(result, args));
+        b.emit(SIRInstruction::Store(
+            dst,
+            SIROffset::Static(0),
+            8,
+            result,
+            vec![],
+            vec![],
+        ));
+        let expected = SIRValue::new(if large { (1u8 << top) - 1 } else { 255 });
+        check_identity_alias(
+            finish(b),
+            src,
+            dst,
+            false,
+            Ok(UnitExit::Return),
+            expected,
+            !large,
+        );
+    }
+}
+
+#[test]
+fn identity_shift_preserves_the_full_bit_index() {
+    check_identity_shift(1);
+}
+
+#[test]
+fn identity_shift_preserves_the_full_chunk_index() {
+    check_identity_shift(4);
+}
