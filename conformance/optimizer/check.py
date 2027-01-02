@@ -18,6 +18,7 @@ import process_rules
 import builder_rules
 import cofactor_rules
 import x86_bound_rules
+import sir_register_rules
 import sir_working_rules
 import sir_undefined_rules
 import sir_parallel_edit_rules
@@ -179,7 +180,10 @@ MODULES = {
         "working_allowed", "working_foreign", "working_seed", "working_publish", "working_flush",
         "working_start", "working_read", "working_sparse_read", "working_public", "working_write",
         "working_sparse_write", "working_eligible", "working_keep_seed", "working_keep_publish",
-        "working_remove", "working_redirect", "working_retain",
+        "working_remove", "working_redirect", "working_retain", "relocate_base", "relocate_op",
+        "relocate_binary", "relocate_unary", "relocate_slice", "relocate_mux", "relocate_binary_def",
+        "relocate_unary_def", "relocate_slice_def", "relocate_mux_def", "relocate_capture",
+        "relocate_packed", "relocate_dynamic",
     ],
     "SirEquivalence": [
         "projected_parity", "valid_optimize", "bypass_empty_jump", "optimizer_correct", "divergence",
@@ -282,8 +286,8 @@ MODULES = {
         "seed", "publish", "store",
     ],
     "SirDeadStores": [
-        "one", "block", "valid", "unit_sound", "sound", "pipeline", "readable", "discarded", "valid",
-        "sound", "pipeline",
+        "other_step", "one", "block", "valid", "unit_sound", "sound", "pipeline", "readable", "discarded",
+        "valid", "sound", "pipeline",
     ],
     "SirSegments": [
         "recorded", "test", "update", "marked", "bounded", "union", "le", "full", "at_slot", "safe", "track",
@@ -1024,6 +1028,34 @@ MODULES = {
         "dense_target", "sparse_target", "one_map", "remains", "stable_region", "dropped", "removed",
         "classified", "rewritten", "subtraction", "dense_iff_absent", "sparse_iff_absent",
     ],
+    "SirRegisterShift": [
+        "adds", "uses", "classify", "preserve", "packed_bits", "evaluate", "map_inputs", "map_output",
+        "preserve_site", "preserve_notifications", "preserve_slots", "unchanged", "moved", "disjoint",
+        "first", "second", "injective", "within", "arguments", "earlier", "representation", "instruction",
+        "recovered", "precise", "after_shift", "block",
+    ],
+    "SirLaneTrial": [
+        "on_pair", "from_renamed", "in_application", "candidate", "choice", "entries", "identity", "unique",
+        "identifies", "original", "absent", "verdict", "accepts", "run", "certified", "all_inputs",
+    ],
+    "SirLaneDiscipline": [
+        "unrelated", "source", "destination", "working", "stable", "sparse", "inside_slot", "skip", "load",
+        "store", "observed", "copy", "fits", "no_trigger", "no_sparse_load", "no_sparse_store", "unstaged",
+        "load_checked", "store_checked", "observed_checked", "local_copy", "directions", "copy_checked",
+        "inspect", "derive", "endpoints_ok", "modes", "both_units", "direct", "domain", "all_inputs",
+    ],
+    "SirLaneComposition": [
+        "selects", "redirect", "retained", "step", "block", "unit", "lane", "entries", "identity", "compose",
+        "commute", "idempotent", "reconstruct", "miss", "hit", "insert", "start", "inactive", "active",
+        "finish", "args", "bindings", "parameters", "fits", "no_change", "complete", "dispatch", "valid",
+        "transition", "compare", "all_inputs",
+    ],
+    "SirLanePreservation": [
+        "untouched", "independent_commit", "moved", "change", "local_check", "head", "ignore", "evolution",
+        "blocks", "rows", "body", "rules", "wellFormed", "side", "allocated", "entry", "name", "edge",
+        "successors", "same_rows", "same_graph", "same_marks", "shifted", "safe", "still_valid", "guards",
+        "after_other_edits",
+    ],
 }
 ALLOWED = {"propext", "Classical.choice", "Quot.sound"}
 
@@ -1095,6 +1127,84 @@ CIRCULAR_APPLY = "celox-sir-opt/src/optimizer/passes/dataflow/pass_circular_prio
 X86_DEDUP = "constants::constant_dedup"
 REGION_ROOT = "celox-sir-opt/src/optimizer/passes/control_flow/pass_guarded_region_sinking.rs"
 MUTATIONS = [
+    (
+        "relocate_base", "celox-sir/src/transform.rs",
+        "|register: &mut RegisterId| register.0 += ro;", "|register: &mut RegisterId| register.0 += _bo;",
+        sir_register_rules.RENAME,
+        r"&_2;([\s\S]*?closure@crates/celox-sir/src/transform[^\n]*?\{ )ro:", r"&_3;\1_bo:",
+    ),
+    (
+        "relocate_op", "celox-sir/src/transform.rs",
+        "|register: &mut RegisterId| register.0 += ro;", "|register: &mut RegisterId| register.0 -= ro;",
+        sir_register_rules.SHIFT,
+        r"AddWithOverflow([\s\S]*?attempt to compute .\{\} )\+", r"SubWithOverflow\1-",
+    ),
+    (
+        "relocate_binary", "celox-sir/src/effects.rs",
+        "Binary(_, lhs, _, rhs) => {\n                visit(lhs);", "Binary(lhs, _, _, rhs) => {\n                visit(lhs);",
+        sir_register_rules.uses,
+        r"as Binary\)\.1: RegisterId", r"as Binary).0: RegisterId",
+    ),
+    (
+        "relocate_unary", "celox-sir/src/effects.rs",
+        "Unary(_, _, source) | SIRInstruction::Slice(_, source, _, _) => {\n                visit(source);", "Unary(source, _, _) | SIRInstruction::Slice(_, source, _, _) => {\n                visit(source);",
+        sir_register_rules.uses,
+        r"as Unary\)\.2: RegisterId", r"as Unary).0: RegisterId",
+    ),
+    (
+        "relocate_slice", "celox-sir/src/effects.rs",
+        "Unary(_, _, source) | SIRInstruction::Slice(_, source, _, _) => {\n                visit(source);", "Unary(_, _, source) | SIRInstruction::Slice(source, _, _, _) => {\n                visit(source);",
+        sir_register_rules.uses,
+        r"as Slice\)\.1: RegisterId", r"as Slice).0: RegisterId",
+    ),
+    (
+        "relocate_mux", "celox-sir/src/effects.rs",
+        "Mux(_, condition, then_value, else_value) => {\n                visit(condition);", "Mux(condition, _, then_value, else_value) => {\n                visit(condition);",
+        sir_register_rules.uses,
+        r"as Mux\)\.1: RegisterId", r"as Mux).0: RegisterId",
+    ),
+    (
+        "relocate_binary_def", "celox-sir/src/effects.rs",
+        "pub fn defined_register_mut(&mut self) -> Option<&mut RegisterId> {\n        match self {\n            SIRInstruction::Imm(dst, _)\n            | SIRInstruction::Binary(dst, _, _, _)\n            | SIRInstruction::Unary(dst, _, _)", "pub fn defined_register_mut(&mut self) -> Option<&mut RegisterId> {\n        match self {\n            SIRInstruction::Imm(dst, _)\n            | SIRInstruction::Binary(_, dst, _, _)\n            | SIRInstruction::Unary(dst, _, _)",
+        sir_register_rules.defs,
+        r"as Binary\)\.0: RegisterId", r"as Binary).1: RegisterId",
+    ),
+    (
+        "relocate_unary_def", "celox-sir/src/effects.rs",
+        "pub fn defined_register_mut(&mut self) -> Option<&mut RegisterId> {\n        match self {\n            SIRInstruction::Imm(dst, _)\n            | SIRInstruction::Binary(dst, _, _, _)\n            | SIRInstruction::Unary(dst, _, _)", "pub fn defined_register_mut(&mut self) -> Option<&mut RegisterId> {\n        match self {\n            SIRInstruction::Imm(dst, _)\n            | SIRInstruction::Binary(dst, _, _, _)\n            | SIRInstruction::Unary(_, _, dst)",
+        sir_register_rules.defs,
+        r"as Unary\)\.0: RegisterId", r"as Unary).2: RegisterId",
+    ),
+    (
+        "relocate_slice_def", "celox-sir/src/effects.rs",
+        "Slice(dst, _, _, _)\n            | SIRInstruction::Mux(dst, _, _, _) => Some(dst),\n            SIRInstruction::ExternCall { dst, .. } | SIRInstruction::Call { dst, .. } => {\n                dst.as_mut()", "Slice(_, dst, _, _)\n            | SIRInstruction::Mux(dst, _, _, _) => Some(dst),\n            SIRInstruction::ExternCall { dst, .. } | SIRInstruction::Call { dst, .. } => {\n                dst.as_mut()",
+        sir_register_rules.defs,
+        r"as Slice\)\.0: RegisterId", r"as Slice).1: RegisterId",
+    ),
+    (
+        "relocate_mux_def", "celox-sir/src/effects.rs",
+        "Slice(dst, _, _, _)\n            | SIRInstruction::Mux(dst, _, _, _) => Some(dst),\n            SIRInstruction::ExternCall { dst, .. } | SIRInstruction::Call { dst, .. } => {\n                dst.as_mut()", "Slice(dst, _, _, _)\n            | SIRInstruction::Mux(_, _, dst, _) => Some(dst),\n            SIRInstruction::ExternCall { dst, .. } | SIRInstruction::Call { dst, .. } => {\n                dst.as_mut()",
+        sir_register_rules.defs,
+        r"as Mux\)\.0: RegisterId", r"as Mux).2: RegisterId",
+    ),
+    (
+        "relocate_capture", "celox-sir/src/effects.rs",
+        "CombCaptureEnableIfChanged { old, new, .. } => {\n                visit(old);", "CombCaptureEnableIfChanged { new: old, old: new, .. } => {\n                visit(old);",
+        sir_register_rules.uses,
+        r"Changed\)\.0: RegisterId([\s\S]*?Changed\)\.)1: RegisterId", r"Changed).1: RegisterId\g<1>0: RegisterId",
+    ),
+    (
+        "relocate_packed", "celox-sir/src/lib.rs",
+        "SIROffset::PackedElements { bit_offset, .. } => {\n                Some(*bit_offset)", "SIROffset::PackedElements { element_width: bit_offset, .. } => {\n                Some(*bit_offset)",
+        sir_register_rules.constant,
+        r"as PackedElements\)\.0: usize", r"as PackedElements).1: usize",
+    ),
+    (
+        "relocate_dynamic", "celox-sir/src/lib.rs",
+        "SIROffset::Dynamic(_) | SIROffset::Element { .. } | SIROffset::ElementRun { .. }\n        )", "SIROffset::Dynamic(_) | SIROffset::Element { .. } | SIROffset::PackedElements { .. }\n        )",
+        sir_register_rules.dynamic,
+        r"4: bb", r"3: bb",
+    ),
     (
         "working_full", "celox-sir-opt/src/optimizer/passes/memory/pass_eliminate_working_round_trip.rs",
         "eliminate_working_round_trip_impl(eu, false);", "eliminate_working_round_trip_impl(eu, true);",
