@@ -429,8 +429,19 @@ impl HotspotCode {
                 #[cfg(target_arch = "aarch64")]
                 required_native_features: 0,
                 region_entry_offset: None,
+                hot_text_size: emitted.hot_text_size,
                 #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
                 pgo: None,
+                #[cfg(any(
+                    feature = "x86_64-codegen",
+                    all(target_arch = "x86_64", not(feature = "arm64-codegen"))
+                ))]
+                aot_pgo_pending: None,
+                #[cfg(any(
+                    feature = "x86_64-codegen",
+                    all(target_arch = "x86_64", not(feature = "arm64-codegen"))
+                ))]
+                aot_pgo_stats: None,
             },
             caller_options.x86_options.diagnostics.perf_map,
         )?;

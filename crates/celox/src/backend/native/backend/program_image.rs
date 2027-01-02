@@ -136,8 +136,12 @@ pub struct NativeProgramImage {
     pub(super) lanes: Option<super::super::lanes::NativeLaneImage>,
     /// Serialized online JIT-PGO blueprints for x86-64 re-emission on cached loads.
     pub(super) pgo_archive: Option<Vec<u8>>,
-    /// Counter buffer byte size (`total_counters * 4`) required for online JIT-PGO.
+    /// Counter buffer byte size required for online JIT-PGO (`u32`) or offline
+    /// AOT PGO generation (`u64`).
     pub(super) pgo_counter_bytes: usize,
+    /// Serialized offline AOT PGO instrumentation metadata when compiled with
+    /// `--pgo-profile-generate`. `None` for normal and `--pgo-profile-use` images.
+    pub(super) aot_pgo_generate_meta: Option<Vec<u8>>,
     /// In-memory decoded PGO blueprints retained directly for fresh compilations
     /// (avoiding a redundant deserialize pass).
     #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
@@ -187,6 +191,7 @@ pub(super) struct PostcardNativeProgramImage {
     pub(super) lanes: Option<super::super::lanes::NativeLaneImage>,
     pub(super) pgo_archive: Option<Vec<u8>>,
     pub(super) pgo_counter_bytes: usize,
+    pub(super) aot_pgo_generate_meta: Option<Vec<u8>>,
     #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
     #[serde(skip)]
     pub(super) pgo_in_memory: Option<Arc<super::super::online_pgo::PgoProgram>>,
@@ -376,6 +381,17 @@ impl NativeProgramImage {
             .filter(|binding| binding.signal == id)
             .map(|binding| (binding.enabled, binding.value))
             .collect()
+    }
+
+    /// Whether this image embeds serialized online JIT-PGO blueprints.
+    pub fn has_online_pgo_archive(&self) -> bool {
+        self.pgo_archive.is_some()
+    }
+
+    /// Whether this image was compiled with offline AOT PGO instrumentation
+    /// (`--pgo-profile-generate`).
+    pub fn has_aot_pgo_instrumentation(&self) -> bool {
+        self.aot_pgo_generate_meta.is_some()
     }
 
     /// Every reflected signal stored at `identity`, in storage order.

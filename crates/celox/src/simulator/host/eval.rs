@@ -525,4 +525,11 @@ impl<B: SimBackend> Simulator<B> {
         let memory = unsafe { std::slice::from_raw_parts(memory, size) };
         settle.profile(memory)
     }
+
+    /// Export the collected offline AOT PGO profile when built with
+    /// [`crate::SimulatorBuilder::pgo_profile_generate`].
+    pub fn pgo_profile(&self) -> Option<crate::NativePgoProfile> {
+        let bytes = self.backend.pgo_profile_bytes()?;
+        crate::NativePgoProfile::from_bytes(&bytes).ok()
+    }
 }

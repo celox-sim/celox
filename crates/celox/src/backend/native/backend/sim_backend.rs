@@ -44,6 +44,11 @@ impl super::super::super::SimBackend for NativeBackend {
         self.pgo_poll_and_adopt(count);
     }
 
+    fn pgo_profile_bytes(&self) -> Option<Vec<u8>> {
+        self.export_pgo_profile()
+            .and_then(|profile| profile.to_bytes().ok())
+    }
+
     fn eval_comb(&mut self) -> Result<(), SimulatorErrorCode> {
         self.sync_tier3_memory();
         self.pgo.note_comb();

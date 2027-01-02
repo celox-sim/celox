@@ -34,6 +34,7 @@ mod ir;
 mod memory_file_reader;
 mod optimizer;
 mod parser;
+mod pgo_profile;
 pub(crate) mod portable;
 // Builds without the host runtime run every slot in the reference loop.
 #[cfg(feature = "host-runtime")]
@@ -77,6 +78,10 @@ pub use celox_frontend_sv::{
     FrontendWarning as SvFrontendWarning, FrontendWarningKind as SvFrontendWarningKind,
     PreprocessedSv, PreprocessedSvFile, SvPreprocessOptions, SvSourceEncoding,
     WarningLocation as SvWarningLocation,
+};
+pub use pgo_profile::{
+    NativePgoFunctionProfile, NativePgoMode, NativePgoProfile, NativePgoProfileError,
+    PGO_PROFILE_MAGIC, PGO_PROFILE_VERSION,
 };
 
 /// Preprocess SystemVerilog sources into reusable token-bearing compilation

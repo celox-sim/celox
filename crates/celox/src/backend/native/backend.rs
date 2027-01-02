@@ -294,7 +294,11 @@ pub struct SharedNativeCode {
     /// lazily decoded bytes for cached `NativeProgramImage` loads).
     #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
     pgo_source: Option<super::online_pgo::PgoSource>,
-    /// Counter buffer bytes required during the online PGO sampling window.
+    /// Offline AOT PGO instrumentation metadata when compiled with
+    /// `--pgo-profile-generate`.
+    #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
+    aot_pgo_generate: Option<super::online_pgo::aot::AotPgoGenerateImageMeta>,
+    /// Counter buffer bytes required for online JIT-PGO or offline AOT PGO generation.
     pgo_counter_bytes: usize,
     /// The function units that compile at their first call, and the stubs
     /// their table slots reach until then.
@@ -741,7 +745,14 @@ impl SharedNativeCode {
             program_image.scheduler_callee_arena_ceiling
         };
         #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
-        let (pgo_source, pgo_counter_bytes) = if let Some(in_mem) = &program_image.pgo_in_memory {
+        let aot_pgo_generate = program_image
+            .aot_pgo_generate_meta
+            .as_deref()
+            .and_then(super::online_pgo::aot::decode_generate_meta);
+        #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
+        let (pgo_source, pgo_counter_bytes) = if aot_pgo_generate.is_some() {
+            (None, program_image.pgo_counter_bytes)
+        } else if let Some(in_mem) = &program_image.pgo_in_memory {
             (
                 Some(super::online_pgo::PgoSource::InMemory(Arc::clone(in_mem))),
                 program_image.pgo_counter_bytes,
@@ -786,6 +797,8 @@ impl SharedNativeCode {
             speculative_source: None,
             #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
             pgo_source,
+            #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
+            aot_pgo_generate,
             pgo_counter_bytes,
             #[cfg(lazy_native_functions)]
             lazy_functions,
@@ -872,6 +885,38 @@ impl SharedNativeCode {
     #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
     pub(in crate::backend::native) fn pgo_counter_bytes(&self) -> usize {
         self.pgo_counter_bytes
+    }
+
+    /// Minimum live-image length in `u64` words required before executing this
+    /// shared code (covers `native_memory_size` plus the upfront 64-bit AOT PGO
+    /// counter tail when compiled in [`crate::NativePgoMode::Generate`] mode).
+    pub(crate) fn required_image_words(&self) -> usize {
+        let base_words = self.native_memory_size.div_ceil(8) + 1;
+        #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
+        if self.aot_pgo_generate.is_some() && self.pgo_counter_bytes > 0 {
+            let counter_base = self.native_memory_size.next_multiple_of(64);
+            let aot_words = counter_base
+                .saturating_add(self.pgo_counter_bytes)
+                .div_ceil(8)
+                .saturating_add(16);
+            return base_words.max(aot_words);
+        }
+        base_words
+    }
+
+    /// Zero the 64-bit AOT PGO counter tail in `memory` when this code was
+    /// compiled in [`crate::NativePgoMode::Generate`] mode.
+    fn zero_aot_pgo_counters(&self, memory: &mut MemoryImage) {
+        #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
+        if self.aot_pgo_generate.is_some() && self.pgo_counter_bytes > 0 {
+            let counter_base = self.native_memory_size.next_multiple_of(64);
+            let counter_end = counter_base.saturating_add(self.pgo_counter_bytes);
+            if let Some(slice) = memory.as_mut_bytes().get_mut(counter_base..counter_end) {
+                slice.fill(0);
+            }
+        }
+        #[cfg(not(all(target_arch = "x86_64", not(feature = "arm64-codegen"))))]
+        let _ = memory;
     }
 
     #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
@@ -1248,6 +1293,7 @@ impl NativeBackend {
         options: &SimulatorOptions,
     ) -> Result<Self, SimulatorError> {
         let lazy_tier3 = laid_out.sir.parallel.is_some()
+            && matches!(options.native_pgo, crate::NativePgoMode::Auto)
             && options.compile_lane_kernels
             && options.optimize_options.parallel_lanes() > 1
             && options.optimize_options.parallel_partition() != crate::ParallelPartition::Always
@@ -1315,7 +1361,16 @@ impl NativeBackend {
     /// Create a new backend instance from shared compiled code.
     /// Each instance gets its own simulation state memory.
     pub fn from_shared(shared: Arc<SharedNativeCode>) -> Self {
-        let mut mem_size_words = shared.native_memory_size.div_ceil(8) + 1;
+        let mut mem_size_words = shared.required_image_words();
+        let pgo_needed_words = if shared.pgo_counter_bytes > 0 {
+            let counter_base = shared.native_memory_size.next_multiple_of(64);
+            counter_base
+                .saturating_add(shared.pgo_counter_bytes)
+                .div_ceil(8)
+                .saturating_add(16)
+        } else {
+            0
+        };
         // When Tier 3 lazy parallel JIT may compile per-lane spill arenas later,
         // pre-size the state image so dynamic lane kernels activate immediately
         // without reallocating or moving the live memory image.
@@ -1333,18 +1388,10 @@ impl NativeBackend {
             // strictly above `tier1.native_memory_size` to avoid overlapping
             // `CompiledScheduler`'s spill arena.
             mem_size_words.saturating_add((mem_size_words / 4).max(4096))
-        } else if shared.pgo_counter_bytes > 0 {
-            // Pre-reserve room above `native_memory_size` for online JIT-PGO
-            // block counters so entering the sampling phase never moves memory.
-            let counter_base = shared.native_memory_size.next_multiple_of(64);
-            let needed = counter_base
-                .saturating_add(shared.pgo_counter_bytes)
-                .div_ceil(8)
-                .saturating_add(16);
-            mem_size_words.max(needed)
         } else {
             mem_size_words
-        };
+        }
+        .max(pgo_needed_words);
         let mut memory = MemoryImage::zeroed(mem_size_words);
         if reserve_words > mem_size_words {
             memory.reserve_total(reserve_words);
@@ -1431,6 +1478,10 @@ impl NativeBackend {
                 .next_multiple_of(8),
             0,
         );
+        let required_words = shared.required_image_words();
+        if memory.len_words() < required_words {
+            memory.resize_zeroed_within_capacity(required_words);
+        }
         // When Tier 3 lazy parallel JIT is enabled, expand within the existing
         // reserved capacity so trampolines can activate compiled lane kernels
         // without needing a host resize.
@@ -1438,6 +1489,7 @@ impl NativeBackend {
             let cap = memory.capacity_words();
             memory.resize_zeroed_within_capacity(cap);
         }
+        shared.zero_aot_pgo_counters(&mut memory);
         let slow_calls = shared.layout.settle_check();
         let avail_bytes = memory.len_words() * 8;
         let cap_bytes = memory.capacity_words() * 8;
@@ -1650,7 +1702,7 @@ impl NativeBackend {
     /// differ, but semantic state and trigger IDs must remain identical.
     /// The image capacity must cover the new `native_memory_size` requirement.
     pub(crate) fn replace_shared_code(&mut self, shared: Arc<SharedNativeCode>) {
-        let mem_size_words = shared.native_memory_size.div_ceil(8) + 1;
+        let mem_size_words = shared.required_image_words();
         if self.memory.len_words() < mem_size_words {
             self.memory.resize_zeroed_within_capacity(mem_size_words);
         }
@@ -1659,6 +1711,7 @@ impl NativeBackend {
             let cap = self.memory.capacity_words();
             self.memory.resize_zeroed_within_capacity(cap);
         }
+        shared.zero_aot_pgo_counters(&mut self.memory);
         self.compiled = Arc::clone(&shared);
         self.parallel_dispatch.update_code(
             Arc::clone(&shared),
@@ -1707,6 +1760,37 @@ impl NativeBackend {
         }
         if self.pgo.poll_and_advance(slots, &mut self.memory) {
             self.install_extern_functions();
+        }
+    }
+
+    /// Export the collected offline AOT PGO profile when this backend was
+    /// compiled in [`crate::NativePgoMode::Generate`] mode.
+    pub fn export_pgo_profile(&self) -> Option<crate::NativePgoProfile> {
+        #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
+        {
+            let meta = self.compiled.aot_pgo_generate.as_ref()?;
+            let counter_base = self.compiled.native_memory_size.next_multiple_of(64);
+            let raw = self.memory.as_bytes();
+            let mut functions = Vec::with_capacity(meta.entries.len());
+            for entry in &meta.entries {
+                let count = entry.meta.num_counters as usize;
+                let mut counters = Vec::with_capacity(count);
+                for i in 0..count {
+                    let byte_off = counter_base + (entry.counter_start + i) * 8;
+                    let val = raw
+                        .get(byte_off..byte_off + 8)
+                        .map(|b| u64::from_le_bytes(b.try_into().unwrap()))
+                        .unwrap_or(0);
+                    counters.push(val);
+                }
+                let reconstructed = entry.meta.reconstruct_function_profile(&counters);
+                functions.push(crate::NativePgoFunctionProfile::from_x86(reconstructed));
+            }
+            Some(crate::NativePgoProfile::from_functions(functions))
+        }
+        #[cfg(not(all(target_arch = "x86_64", not(feature = "arm64-codegen"))))]
+        {
+            None
         }
     }
 

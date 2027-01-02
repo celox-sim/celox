@@ -1828,3 +1828,136 @@ mod imp {
 }
 
 pub(crate) use imp::*;
+
+#[cfg(any(
+    feature = "x86_64-codegen",
+    all(target_arch = "x86_64", not(feature = "arm64-codegen"))
+))]
+pub(in crate::backend::native) mod aot {
+    use celox_backend_x86::native::pgo::{AotPgoInstrumentMeta, DEFAULT_HOT_PCT, PgoEmitStats};
+    use serde::{Deserialize, Serialize};
+
+    /// One instrumented function recorded in a `--pgo-profile-generate` image.
+    #[derive(Clone, Debug, Serialize, Deserialize)]
+    pub(in crate::backend::native) struct AotPgoGenerateImageEntry {
+        pub meta: AotPgoInstrumentMeta,
+        /// Start index (in `u64` elements) within the shared counter buffer.
+        pub counter_start: usize,
+    }
+
+    /// Compact metadata serialized into `NativeProgramImage::aot_pgo_generate_meta`
+    /// so `NativeBackend::export_pgo_profile` can reconstruct exact `u64` block
+    /// counts without retaining MIR blueprints.
+    #[derive(Clone, Debug, Serialize, Deserialize)]
+    pub(in crate::backend::native) struct AotPgoGenerateImageMeta {
+        pub total_counters: usize,
+        pub entries: Vec<AotPgoGenerateImageEntry>,
+    }
+
+    pub(in crate::backend::native) fn encode_generate_meta(
+        meta: &AotPgoGenerateImageMeta,
+    ) -> Option<Vec<u8>> {
+        postcard::to_allocvec(meta).ok()
+    }
+
+    pub(in crate::backend::native) fn decode_generate_meta(
+        bytes: &[u8],
+    ) -> Option<AotPgoGenerateImageMeta> {
+        postcard::from_bytes(bytes).ok()
+    }
+
+    /// Read `CELOX_PGO_HOT_PCT` (defaults to `DEFAULT_HOT_PCT`).
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "diagnostic/tuning env override shared with online JIT-PGO"
+    )]
+    pub(in crate::backend::native) fn hot_pct_from_env() -> u64 {
+        std::env::var("CELOX_PGO_HOT_PCT")
+            .ok()
+            .and_then(|val| val.trim().parse::<u64>().ok())
+            .map_or(DEFAULT_HOT_PCT, |parsed| parsed.min(100))
+    }
+
+    /// Read `CELOX_PGO_REPORT` (defaults to `false`).
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "diagnostic reporting env override shared with online JIT-PGO"
+    )]
+    pub(in crate::backend::native) fn report_enabled_from_env() -> bool {
+        std::env::var("CELOX_PGO_REPORT").ok().is_some_and(|val| {
+            let trimmed = val.trim().to_ascii_lowercase();
+            !matches!(trimmed.as_str(), "" | "0" | "false" | "off" | "no")
+        })
+    }
+
+    /// Emit a summary of AOT PGO compilation statistics to stderr when
+    /// `CELOX_PGO_REPORT=1` is active.
+    pub(in crate::backend::native) fn print_aot_report(
+        hot_pct: u64,
+        total_funcs: usize,
+        stats: &[(String, PgoEmitStats)],
+    ) {
+        let total_hot_bytes: usize = stats.iter().map(|(_, s)| s.hot_text_bytes).sum();
+        let total_bytes: usize = stats.iter().map(|(_, s)| s.total_text_bytes).sum();
+        let total_hot_bbs: usize = stats.iter().map(|(_, s)| s.hot_blocks).sum();
+        let total_warm_bbs: usize = stats.iter().map(|(_, s)| s.warm_blocks).sum();
+        let total_cold_bbs: usize = stats.iter().map(|(_, s)| s.cold_blocks).sum();
+        let total_bbs: usize = stats.iter().map(|(_, s)| s.total_blocks).sum();
+        let total_s8: usize = stats.iter().map(|(_, s)| s.coalesced_s8_guards).sum();
+        let total_s64: usize = stats.iter().map(|(_, s)| s.coalesced_s64_guards).sum();
+        let total_elim_pub: usize = stats.iter().map(|(_, s)| s.eliminated_pub_branches).sum();
+        let total_elim_cmov: usize = stats.iter().map(|(_, s)| s.eliminated_cmov_branches).sum();
+        let total_unpred: usize = stats.iter().map(|(_, s)| s.unpredictable_branches).sum();
+        let total_cmov: usize = stats.iter().map(|(_, s)| s.cmov_candidate_diamonds).sum();
+        let total_pub: usize = stats.iter().map(|(_, s)| s.unpred_pub_only).sum();
+        let total_spub: usize = stats.iter().map(|(_, s)| s.unpred_store_and_pub).sum();
+        let total_st: usize = stats.iter().map(|(_, s)| s.unpred_single_store).sum();
+        let total_guard: usize = stats.iter().map(|(_, s)| s.unpred_settle_guard).sum();
+        use std::io::Write;
+        let mut err = std::io::stderr();
+        let _ = writeln!(
+            err,
+            "CELOX_AOT_PGO_REPORT funcs={}/{} hot_pct={}% bbs=H{}/W{}/C{}/{} ({:.1}% hot) hot_bytes={:.1}KiB/{:.1}KiB ({:.1}%) coal=s8:{}+s64:{} elim=pub:{}+cmov:{} unpred={}(pub={},st+pub={},st={},guard={},cmov={})",
+            stats.len(),
+            total_funcs,
+            hot_pct,
+            total_hot_bbs,
+            total_warm_bbs,
+            total_cold_bbs,
+            total_bbs,
+            100.0 * total_hot_bbs as f64 / total_bbs.max(1) as f64,
+            total_hot_bytes as f64 / 1024.0,
+            total_bytes as f64 / 1024.0,
+            100.0 * total_hot_bytes as f64 / total_bytes.max(1) as f64,
+            total_s8,
+            total_s64,
+            total_elim_pub,
+            total_elim_cmov,
+            total_unpred,
+            total_pub,
+            total_spub,
+            total_st,
+            total_guard,
+            total_cmov,
+        );
+        for (name, s) in stats {
+            let _ = writeln!(
+                err,
+                "  AOT_PGO_FN {:40} entries={:10} H/W/C={:4}/{:4}/{:4} ({:4.1}%) hot={:6.1}KiB/{:6.1}KiB ({:4.1}%) coal=s8:{}+s64:{} unpred={}({})",
+                name,
+                s.entry_count,
+                s.hot_blocks,
+                s.warm_blocks,
+                s.cold_blocks,
+                100.0 * s.hot_blocks as f64 / s.total_blocks.max(1) as f64,
+                s.hot_text_bytes as f64 / 1024.0,
+                s.total_text_bytes as f64 / 1024.0,
+                100.0 * s.hot_text_bytes as f64 / s.total_text_bytes.max(1) as f64,
+                s.coalesced_s8_guards,
+                s.coalesced_s64_guards,
+                s.unpredictable_branches,
+                s.cmov_candidate_diamonds,
+            );
+        }
+    }
+}
