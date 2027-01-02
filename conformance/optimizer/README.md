@@ -364,6 +364,17 @@ scheduling and the Rust frontend are outside this theorem.
 | [Known bits](MirKnownExpr.lean) | Prove soundness of the projected bit and interval transfer functions. Precision may be lost without losing any reachable word. |
 | [Known bits on cycles](MirKnownAnalysis.lean) | Derive inductive facts from the computed worklist solution across repeated visits. Check assertions about a value at its definition and use sites. |
 
+| SIR event execution | Obligation |
+| --- | --- |
+| [Sparse event-tail canonicalization](SirSparse.lean) | Extract both required event families, the sparse commit predicate, the retention bits, the tail block and the disabled-optimizer route. Relate sequential publication to a simultaneous update of both planes. |
+| [Removing deferred markers](SirDeferred.lean) | Derive the tail buffer from every block, prove that removing each declaration preserves SSA, and compare the rewritten executable to a reference evaluator on arbitrary block visits. |
+| [Event execution for O0 and optimized SIR](SirEvents.lean) | Connect the extracted entry selection to execution for every request sequence. Preserve observation fallback, absent and empty groups, runtime events and divergence, and prove SSA on the resulting groups. |
+| [From event storage to builder inputs](SirEventInput.lean) | Enumerate a finite program including new publication units. Derive validity and compose required scheduling with typed SIR builder invocations over the full input trace. |
+| [SIR unit selection and shared storage](SirFocus.lean) | Select any subset of units per pass, including stages that hide private working memory. Derive validity, parameter preservation and trace equivalence for the resulting mixed schedules. |
+| [SIR entry kinds and unit occurrences](SirOccurrences.lean) | Distinguish equal units by entry, event and ordinal. Derive validity for standalone function and process bodies, including calls to the optimizer with arbitrary execution roots. |
+
+IEEE 1800-2023 §§4.6, 4.9.4 and 10.4.2 require sampling the right-hand side and the target before performing a nonblocking update. A sparse next-state object represents the previously stable contents with each staged write applied in execution order. Publication is untriggered and covers the whole object. This model assumes an event batch with no intervening writer of its stable objects.
+
 ### Connection to the Rust implementation
 
 [check.py](check.py) runs `cargo rustc --locked --lib` on the SIR, design,
