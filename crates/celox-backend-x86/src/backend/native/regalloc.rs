@@ -303,6 +303,7 @@ pub(crate) fn run_regalloc_with_label_and_trace_and_diagnostics(
         diagnostics,
         native_tick_loop,
         RegallocStrategy::Optimizing,
+        #[cfg(any(target_arch = "x86_64", feature = "cross-codegen"))]
         None,
         is_cancelled,
     )?;
@@ -333,6 +334,7 @@ pub(crate) fn run_regalloc_for_codegen(
         diagnostics,
         native_tick_loop,
         strategy,
+        #[cfg(any(target_arch = "x86_64", feature = "cross-codegen"))]
         None,
         is_cancelled,
     )
@@ -340,6 +342,7 @@ pub(crate) fn run_regalloc_for_codegen(
 
 /// Allocate the code-generation-owned MIR with an optional offline AOT PGO
 /// profile guiding spill/join cost weighting.
+#[cfg(any(target_arch = "x86_64", feature = "cross-codegen"))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_regalloc_for_codegen_with_pgo(
     func: &mut MFunction,
@@ -371,7 +374,9 @@ fn run_regalloc_in_place(
     diagnostics: &crate::NativeDiagnostics,
     native_tick_loop: bool,
     strategy: RegallocStrategy,
-    aot_pgo_profile: Option<&super::pgo::PgoFunctionProfile>,
+    #[cfg(any(target_arch = "x86_64", feature = "cross-codegen"))] aot_pgo_profile: Option<
+        &super::pgo::PgoFunctionProfile,
+    >,
     is_cancelled: impl Fn() -> bool,
 ) -> Result<RegallocResult, RegallocError> {
     // Shared borrow so the checkpoint closure and downstream callees observe
@@ -477,9 +482,12 @@ fn run_regalloc_in_place(
             }
         }
     };
+    #[cfg(any(target_arch = "x86_64", feature = "cross-codegen"))]
     let pgo_block_counts = aot_pgo_profile
         .filter(|profile| profile.entry_count() > 0)
         .and_then(|profile| profile.map_block_counts_for_cfg(func));
+    #[cfg(not(any(target_arch = "x86_64", feature = "cross-codegen")))]
+    let pgo_block_counts: Option<Vec<u64>> = None;
     let (mut assignment, mut spill_frame_size) = match baseline {
         Some(allocation) => allocation,
         None => allocate_optimizing(
