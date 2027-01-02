@@ -56,10 +56,13 @@ import sccp_rules
 import segment_rules
 import sink_rules
 import sir_cache_rules
+import sir_call_rules
 import sir_endpoint_rules
 import sir_event_merge_rules
 import sir_hazard_range_rules
 import sir_hazard_rules
+import sir_lane_rules
+import sir_parallel_rules
 import sir_pending_rules
 import sir_runner_rules
 import sir_sparse_rules
@@ -490,6 +493,9 @@ def _parts(root, mir=None, originals=None):
     yield read(sir_endpoint_rules, SIR, passes / "memory/commit_ops.rs")
     yield read(sir_hazard_range_rules, SIR, passes / "memory/commit_ops.rs")
     yield read(sir_event_merge_rules, "celox-sir", crates / "celox-sir/src/transform.rs")
+    yield read(sir_lane_rules, SIR, passes.parent / "pipeline/parallel.rs")
+    yield read(sir_parallel_rules, SIR, passes.parent / "pipeline/parallel.rs")
+    yield read(sir_call_rules, "celox-sir", crates / "celox-sir/src/effects.rs", crates / "celox-sir/src/lib.rs")
 
 
 def from_source(root: Path) -> str:
