@@ -63,9 +63,13 @@ import sir_exact_rules
 import sir_hazard_range_rules
 import sir_hazard_rules
 import sir_lane_rules
+import sir_late_join_rules
+import sir_late_lanes_rules
+import sir_late_updates_rules
 import sir_low_slice_rules
 import sir_parallel_edit_rules
 import sir_parallel_rules
+import sir_pass_calls_rules
 import sir_peel_rules
 import sir_pending_rules
 import sir_register_rules
@@ -525,6 +529,10 @@ def _parts(root, mir=None, originals=None):
     yield read(sir_scatter_apply_rules, SIR, passes / "dataflow/pass_packed_scatter_store.rs")
     yield read(sir_scatter_prune_rules, SIR, passes / "dataflow/pass_packed_scatter_store.rs")
     yield read(sir_scatter_driver_rules, SIR, passes / "dataflow/pass_packed_scatter_store.rs")
+    yield read(sir_late_lanes_rules, SIR, passes.parent / "pipeline/parallel.rs")
+    yield read(sir_pass_calls_rules, SIR, passes.parent / "pipeline/pass_manager.rs", passes)
+    yield read(sir_late_updates_rules, SIR, passes.parent / "pipeline/late.rs")
+    yield read(sir_late_join_rules, SIR, passes / "control_flow/pass_branchify_mux.rs", passes / "control_flow/pass_branchify_mux/controlled_joins.rs")
 
 
 def from_source(root: Path) -> str:
