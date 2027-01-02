@@ -199,6 +199,7 @@ pub(crate) fn supports_speculative_2s(
     // or codegen trace capture. Parallel lane deopt barriers are Phase 4.
     options.four_state
         && program.layout().four_state
+        && matches!(options.native_pgo, crate::NativePgoMode::Auto)
         && !program.layout().settle.as_ref().is_some_and(|s| s.profile)
         && !options.x86_options.baseline
         && !options.trace.native

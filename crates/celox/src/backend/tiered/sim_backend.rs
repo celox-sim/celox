@@ -69,6 +69,18 @@ impl SimBackend for TieredBackend {
         }
     }
 
+    fn pgo_profile_bytes(&self) -> Option<Vec<u8>> {
+        match &self.phase {
+            #[cfg(any(
+                target_arch = "x86_64",
+                feature = "arm64-codegen",
+                target_arch = "aarch64"
+            ))]
+            Phase::Compiled(CompiledTier::Native(native)) => native.pgo_profile_bytes(),
+            _ => None,
+        }
+    }
+
     fn layout_epoch(&self) -> u64 {
         match &self.phase {
             #[cfg(any(

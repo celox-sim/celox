@@ -662,6 +662,32 @@ impl<'a, Target> SimulatorBuilder<'a, Target> {
         self
     }
 
+    /// Enable offline AOT PGO instrumentation (`--pgo-profile-generate`) for
+    /// native compilation. After running a training simulation, call
+    /// `pgo_profile()` to extract the collected [`crate::NativePgoProfile`].
+    pub fn pgo_profile_generate(mut self, enable: bool) -> Self {
+        if enable {
+            self.options.native_pgo = crate::NativePgoMode::Generate;
+        } else if matches!(self.options.native_pgo, crate::NativePgoMode::Generate) {
+            self.options.native_pgo = crate::NativePgoMode::Auto;
+        }
+        self
+    }
+
+    /// Supply an offline AOT PGO profile (`--pgo-profile-use`) to guide native
+    /// register allocation, MIR PGO passes, and whole-image hot/cold function
+    /// placement at compile time.
+    pub fn pgo_profile_use(mut self, profile: std::sync::Arc<crate::NativePgoProfile>) -> Self {
+        self.options.native_pgo = crate::NativePgoMode::Use(profile);
+        self
+    }
+
+    /// Set the offline AOT PGO mode for native compilation explicitly.
+    pub fn native_pgo_mode(mut self, mode: crate::NativePgoMode) -> Self {
+        self.options.native_pgo = mode;
+        self
+    }
+
     /// Cut the combinational settle into partitions that run only when
     /// state they read changed ([`crate::SirPass::PartitionedSettle`]).
     ///

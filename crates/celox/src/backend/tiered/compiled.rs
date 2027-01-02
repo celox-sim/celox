@@ -30,7 +30,7 @@ impl CompiledCode {
                 feature = "arm64-codegen",
                 target_arch = "aarch64"
             ))]
-            CompiledCode::Native(shared) => shared.native_memory_size.div_ceil(8) + 1,
+            CompiledCode::Native(shared) => shared.required_image_words(),
         }
     }
 }
