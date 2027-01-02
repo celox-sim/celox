@@ -55,6 +55,8 @@ import round_rules
 import sccp_rules
 import segment_rules
 import sink_rules
+import sir_cache_rules
+import sir_runner_rules
 import sir_sparse_rules
 import split_rules
 import store_rules
@@ -474,6 +476,8 @@ def _parts(root, mir=None, originals=None):
 
 
     yield read(sir_sparse_rules, SIR, passes.parent / "pipeline/runner.rs", passes.parent / "pipeline.rs")
+    yield read(sir_runner_rules, SIR, passes.parent / "pipeline/runner.rs")
+    yield read(sir_cache_rules, SIR, passes.parent / "pipeline/cache.rs")
 
 
 def from_source(root: Path) -> str:
