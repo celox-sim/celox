@@ -89,9 +89,9 @@ pub struct CallEffects<A> {
     /// Whether it may call a native kernel, which can read and write any
     /// state: the lists above are then incomplete.
     pub kernel: bool,
-    /// Whether it may end its caller with an error: its body, or a function
-    /// it calls, may end in an [`SIRTerminator::Error`], or it may call a
-    /// native kernel, whose status nothing here knows.
+    /// Whether this function or a callee may end its caller with an error.
+    /// This includes [`SIRTerminator::Error`], fatal captures, and native
+    /// kernels whose status is unknown.
     pub may_fail: bool,
 }
 
