@@ -955,7 +955,7 @@ fn copy_encoded(out: &mut [MaybeUninit<u8>], bytes: &[u8]) {
     }
 }
 
-const BINARY: [[u8; 8]; 256] = {
+pub(crate) const BINARY: [[u8; 8]; 256] = {
     let mut table = [[b'0'; 8]; 256];
     let mut byte = 0;
     while byte < 256 {
