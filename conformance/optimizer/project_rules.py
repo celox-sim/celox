@@ -64,9 +64,12 @@ import sir_hazard_rules
 import sir_lane_rules
 import sir_parallel_edit_rules
 import sir_parallel_rules
+import sir_peel_rules
 import sir_pending_rules
 import sir_register_rules
 import sir_runner_rules
+import sir_scatter_build_rules
+import sir_scatter_rules
 import sir_sparse_rules
 import sir_undefined_rules
 import sir_unified_rules
@@ -504,6 +507,10 @@ def _parts(root, mir=None, originals=None):
     yield read(sir_undefined_rules, SIR, passes / "memory/commit_ops.rs")
     yield read(sir_working_rules, SIR, passes / "memory/pass_eliminate_working_round_trip.rs")
     yield read(sir_register_rules, "celox-sir", crates / "celox-sir/src/transform.rs", crates / "celox-sir/src/effects.rs", crates / "celox-sir/src/lib.rs")
+
+    yield read(sir_scatter_rules, SIR, passes / "dataflow/pass_packed_scatter_store.rs")
+    yield read(sir_peel_rules, SIR, passes / "dataflow/pass_packed_scatter_store.rs")
+    yield read(sir_scatter_build_rules, SIR, passes / "dataflow/pass_packed_scatter_store.rs")
 
 
 def from_source(root: Path) -> str:
