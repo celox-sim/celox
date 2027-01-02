@@ -1860,6 +1860,7 @@ pub(in crate::backend::native) mod aot {
         postcard::to_allocvec(meta).ok()
     }
 
+    #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
     pub(in crate::backend::native) fn decode_generate_meta(
         bytes: &[u8],
     ) -> Option<AotPgoGenerateImageMeta> {
