@@ -2,39 +2,24 @@
 //!
 //! Mirrors the [`VcdWriter`](crate::VcdWriter) recording contract — signal
 //! descriptions, activity-based change detection, checkpoints, byte limits
-//! and restarts — while encoding through the pure-Rust `wavefst` crate.
+//! and restarts — through a pure-Rust, WASI-compatible FST encoder using
+//! `miniz_oxide` (zlib initial frames, geometry, and time tables) and
+//! `lz4_flex` (LZ4 hierarchy and value-change chains).
 //!
 //! An FST file header carries the final timestamp and section count, so the
 //! writer patches it on every [`FstWriter::flush`] and again when finished
 //! (in [`FstWriter::into_inner`], or best-effort on drop like `BufWriter`,
 //! where errors cannot be reported). A flushed file is readable mid-run.
-//!
-//! The encoder is `wavefst` rather than `fst-writer`: the latter cannot
-//! flush except right before a time step (it panics) and produces an empty
-//! time table for a run that only ever dumps at time zero, which waveform
-//! readers built on `wellen`/`fst-reader` reject.
+
+mod encoder;
+
 use crate::vcd::{VcdExternalSignalDesc, VcdSignalDesc, VcdStatistics, copy_plane, plane_equal};
 use celox_state_layout::TRACE_GROUP_BYTES;
+use encoder::{FstEncoder, Geometry, VarType};
 use num_bigint::BigUint;
-use std::borrow::Cow;
 use std::fs::File;
 use std::io::{self, Seek, Write};
 use std::path::Path;
-use std::sync::Arc;
-#[expect(
-    clippy::disallowed_types,
-    reason = "third-party ownership: wavefst 0.4 owns the CountingWriter and has no accessor for it, so FstWriter reads its byte count through this shared counter; the atomic keeps FstWriter Send"
-)]
-use std::sync::atomic::AtomicU64;
-use std::sync::atomic::Ordering;
-use wavefst::{
-    ChainCompression, FileType, GeomEntry, Header, HierarchyCompression, ScopeType, SignalValue,
-    VarDir, VarType,
-};
-
-/// Queued value payload bound handed to the encoder; it flushes a
-/// value-change block once a dump crosses it, bounding writer memory.
-const BLOCK_BYTE_LIMIT: usize = 16 * 1024 * 1024;
 
 struct HeaderSignal {
     scope: String,
@@ -56,56 +41,16 @@ struct SignalState {
     previous_offset: usize,
 }
 
-/// Counts bytes handed to the underlying writer so `$dumplimit` can be
-/// approximated while `fst-writer` owns the stream.
-struct CountingWriter<W> {
-    inner: W,
-    #[expect(
-        clippy::disallowed_types,
-        reason = "third-party ownership: wavefst 0.4 owns the CountingWriter and has no accessor for it, so FstWriter reads its byte count through this shared counter; the atomic keeps FstWriter Send"
-    )]
-    bytes: Arc<AtomicU64>,
-}
-
-impl<W: Write> Write for CountingWriter<W> {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let count = self.inner.write(buf)?;
-        self.bytes.fetch_add(count as u64, Ordering::Relaxed);
-        Ok(count)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.inner.flush()
-    }
-}
-
-impl<W: Seek> Seek for CountingWriter<W> {
-    fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
-        self.inner.seek(pos)
-    }
-}
-
-fn fst_error(error: wavefst::Error) -> io::Error {
-    match error {
-        wavefst::Error::Io(io) => io,
-        other => io::Error::new(io::ErrorKind::InvalidData, other.to_string()),
-    }
-}
-
 pub struct FstWriter<W: Write + Seek = File> {
     /// Destination held until the header starts at the first dump, so
     /// externally supplied signals can still join the hierarchy.
     pending_output: Option<W>,
-    body: Option<wavefst::FstWriter<CountingWriter<W>>>,
-    #[expect(
-        clippy::disallowed_types,
-        reason = "third-party ownership: wavefst 0.4 owns the CountingWriter and has no accessor for it, so FstWriter reads its byte count through this shared counter; the atomic keeps FstWriter Send"
-    )]
-    bytes_written: Arc<AtomicU64>,
+    body: Option<FstEncoder<W>>,
+    block_byte_limit: usize,
     closed: bool,
     headers: Vec<HeaderSignal>,
     signals: Vec<SignalState>,
-    /// Value plane followed by mask plane for every signal, last emitted.
+    /// Last-emitted value plane (and mask plane when 4-state/external) for each signal.
     previous: Vec<u8>,
     ids: Vec<Option<u32>>,
     groups: fxhash::FxHashMap<usize, Vec<usize>>,
@@ -122,7 +67,6 @@ pub struct FstWriter<W: Write + Seek = File> {
     suspended: bool,
     byte_limit: Option<u64>,
     time_precision: celox_design::TimePrecision,
-    scratch: Vec<u8>,
     stats: VcdStatistics,
 }
 
@@ -181,10 +125,6 @@ impl<W: Write + Seek> FstWriter<W> {
         Self::from_writer_with_time_precision(writer, descs, celox_design::TimePrecision::default())
     }
 
-    #[expect(
-        clippy::disallowed_types,
-        reason = "third-party ownership: wavefst 0.4 owns the CountingWriter and has no accessor for it, so FstWriter reads its byte count through this shared counter; the atomic keeps FstWriter Send"
-    )]
     pub fn from_writer_with_time_precision(
         writer: W,
         descs: &[VcdSignalDesc],
@@ -216,29 +156,35 @@ impl<W: Write + Seek> FstWriter<W> {
                 name: desc.name.clone(),
                 width: desc.width,
             });
-            signals.push(SignalState {
-                source: if desc.width == 0 {
-                    let previous = previous_strings.len();
-                    previous_strings.push(Vec::new());
-                    Source::String {
+            let previous_offset = previous.len();
+            if desc.width == 0 {
+                let prev_index = previous_strings.len();
+                previous_strings.push(Vec::new());
+                signals.push(SignalState {
+                    source: Source::String {
                         offset: desc.offset,
-                        previous,
-                    }
-                } else {
-                    Source::Memory {
+                        previous: prev_index,
+                    },
+                    width: 0,
+                    previous_offset,
+                });
+            } else {
+                signals.push(SignalState {
+                    source: Source::Memory {
                         offset: desc.offset,
                         is_4state: desc.is_4state,
-                    }
-                },
-                width: desc.width,
-                previous_offset: previous.len(),
-            });
-            previous.resize(previous.len() + size * 2, 0);
+                    },
+                    width: desc.width,
+                    previous_offset,
+                });
+                let planes = if desc.is_4state { 2 } else { 1 };
+                previous.resize(previous_offset + size * planes, 0);
+            }
         }
         Self {
             pending_output: Some(writer),
             body: None,
-            bytes_written: Arc::new(AtomicU64::new(0)),
+            block_byte_limit: encoder::BLOCK_BYTE_LIMIT,
             closed: false,
             ids: vec![None; headers.len()],
             headers,
@@ -258,7 +204,6 @@ impl<W: Write + Seek> FstWriter<W> {
             suspended: false,
             byte_limit: None,
             time_precision,
-            scratch: Vec::new(),
             stats: VcdStatistics::default(),
         }
     }
@@ -279,8 +224,8 @@ impl<W: Write + Seek> FstWriter<W> {
     }
 
     /// Set the maximum output size requested by `$dumplimit`. Zero removes
-    /// the limit. The size is approximated by bytes written plus the
-    /// encoder's buffered estimate, checked at dump boundaries.
+    /// the limit. The size is approximated by bytes already written to the
+    /// stream, checked at dump boundaries.
     pub fn set_byte_limit(&mut self, limit: u64) {
         if self.limit_reached() {
             self.rescan_pending = true;
@@ -290,9 +235,7 @@ impl<W: Write + Seek> FstWriter<W> {
     }
 
     fn output_size(&self) -> u64 {
-        // Queued but unflushed value payload is bounded by BLOCK_BYTE_LIMIT
-        // and not observable here, so the limit can overshoot by that much.
-        self.bytes_written.load(Ordering::Relaxed)
+        self.body.as_ref().map_or(0, FstEncoder::bytes_written)
     }
 
     fn limit_reached(&self) -> bool {
@@ -308,17 +251,11 @@ impl<W: Write + Seek> FstWriter<W> {
             .pending_output
             .take()
             .expect("pending output held until the header starts");
-        let counting = CountingWriter {
-            inner: out,
-            bytes: Arc::clone(&self.bytes_written),
-        };
-        let mut header = wavefst::FstWriter::builder(counting)
-            .timescale_exponent(i32::from(self.time_precision) as i8)
-            .chain_compression(ChainCompression::Lz4)
-            .hierarchy_compression(HierarchyCompression::Lz4)
-            .block_size_limit(BLOCK_BYTE_LIMIT)
-            .build()
-            .map_err(fst_error)?;
+        let mut header = FstEncoder::with_block_byte_limit(
+            out,
+            i32::from(self.time_precision) as i8,
+            self.block_byte_limit,
+        );
         // Group signals by scope in first-seen order, as the VCD header does.
         let mut scope_order = Vec::<String>::new();
         let mut scope_groups = Vec::<Vec<usize>>::new();
@@ -334,36 +271,34 @@ impl<W: Write + Seek> FstWriter<W> {
             }
         }
         for (scope, group) in scope_order.iter().zip(scope_groups) {
-            header
-                .begin_scope(ScopeType::VcdModule, scope.clone(), None)
-                .map_err(fst_error)?;
+            header.begin_scope(scope)?;
             for signal_index in group {
                 let signal = &self.headers[signal_index];
-                let width = u32::try_from(signal.width.max(1)).map_err(|_| {
-                    io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        format!("FST signal width {} exceeds the format limit", signal.width),
-                    )
-                })?;
                 let (var_type, geometry) = match self.signals[signal_index].source {
-                    Source::String { .. } => (VarType::GenString, GeomEntry::Variable),
-                    _ => (VarType::VcdWire, GeomEntry::Fixed(width)),
+                    Source::String { .. } => (VarType::GenString, Geometry::Variable),
+                    _ => {
+                        let width = u32::try_from(signal.width.max(1))
+                            .ok()
+                            .filter(|&w| w < u32::MAX)
+                            .ok_or_else(|| {
+                                io::Error::new(
+                                    io::ErrorKind::InvalidInput,
+                                    format!(
+                                        "FST signal width {} exceeds the format limit",
+                                        signal.width
+                                    ),
+                                )
+                            })?;
+                        (VarType::VcdWire, Geometry::Fixed(width))
+                    }
                 };
-                let id = header
-                    .add_variable(var_type, VarDir::Implicit, signal.name.clone(), geometry)
-                    .map_err(fst_error)?;
+                let id = header.add_variable(var_type, &signal.name, geometry)?;
                 self.ids[signal_index] = Some(id);
             }
-            header.end_scope().map_err(fst_error)?;
+            header.end_scope()?;
         }
-        header
-            .write_header(Header {
-                version: "celox".to_string(),
-                date: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
-                file_type: FileType::Verilog,
-                ..Header::default()
-            })
-            .map_err(fst_error)?;
+        let date = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        header.write_header("celox", &date)?;
         self.body = Some(header);
         Ok(())
     }
@@ -377,9 +312,7 @@ impl<W: Write + Seek> FstWriter<W> {
         self.ensure_body()?;
         self.closed = true;
         let body = self.body.take().expect("body started by ensure_body");
-        let counting = body.finish().map_err(fst_error)?;
-        let mut inner = counting.inner;
-        inner.flush()?;
+        let inner = body.finish()?;
         Ok(Some(inner))
     }
 
@@ -387,7 +320,7 @@ impl<W: Write + Seek> FstWriter<W> {
     /// the file readable before the run ends.
     pub fn flush(&mut self) -> io::Result<()> {
         if let Some(body) = self.body.as_mut() {
-            body.flush().map_err(fst_error)?;
+            body.flush()?;
         }
         Ok(())
     }
@@ -479,8 +412,7 @@ impl<W: Write + Seek> FstWriter<W> {
         self.body
             .as_mut()
             .expect("header started")
-            .emit_change(timestamp, id, SignalValue::Bytes(Cow::Borrowed(bytes)))
-            .map_err(fst_error)?;
+            .emit_string(timestamp, id, bytes)?;
         self.stats.changes += 1;
         self.stats.value_bytes += bytes.len() as u64;
         Ok(())
@@ -525,7 +457,8 @@ impl<W: Write + Seek> FstWriter<W> {
                 (&external_bytes.0, &external_bytes.1, true)
             }
         };
-        let old = &mut self.previous[state.previous_offset..state.previous_offset + size * 2];
+        let plane_bytes = size * if track_mask { 2 } else { 1 };
+        let old = &mut self.previous[state.previous_offset..state.previous_offset + plane_bytes];
         if !force
             && plane_equal(&old[..size], value, state.width)
             && (!track_mask || plane_equal(&old[size..], mask, state.width))
@@ -539,34 +472,14 @@ impl<W: Write + Seek> FstWriter<W> {
         if state.width == 0 {
             return Ok(());
         }
-        // FST values are full-width bit strings, most significant bit first,
-        // using the VCD plane convention: a masked bit set in the value
-        // plane is `x`, clear is `z`.
-        self.scratch.clear();
-        self.scratch.resize(state.width, 0);
-        for (out, bit) in self.scratch.iter_mut().zip((0..state.width).rev()) {
-            let v = old.get(bit / 8).copied().unwrap_or(0) >> (bit % 8) & 1;
-            let m = if track_mask {
-                old[size + bit / 8] >> (bit % 8) & 1
-            } else {
-                0
-            };
-            *out = match (m, v) {
-                (0, 0) => b'0',
-                (0, _) => b'1',
-                (_, 0) => b'z',
-                _ => b'x',
-            };
-        }
         let id = self.ids[index].expect("header started before emission");
         let timestamp = self
             .last_timestamp
             .expect("timestamp begun before emission");
         let body = self.body.as_mut().expect("header started before emission");
-        // The scratch holds only `0`, `1`, `x` and `z` bytes by construction.
-        let value = std::str::from_utf8(&self.scratch).expect("ASCII bit string");
-        body.emit_change(timestamp, id, SignalValue::Vector(Cow::Borrowed(value)))
-            .map_err(fst_error)?;
+        let val_plane = &old[..size];
+        let mask_plane = track_mask.then(|| &old[size..]);
+        body.emit_planes(timestamp, id, val_plane, mask_plane)?;
         self.stats.changes += 1;
         self.stats.value_bytes += state.width as u64;
         Ok(())
@@ -660,20 +573,17 @@ impl<W: Write + Seek> FstWriter<W> {
                 }
                 let width = self.headers[index].width.max(1);
                 let id = self.ids[index].expect("header started by begin_timestamp");
-                self.scratch.clear();
-                self.scratch.resize(width, b'x');
-                let body = self.body.as_mut().expect("header started");
-                let value = std::str::from_utf8(&self.scratch).expect("ASCII bit string");
-                body.emit_change(timestamp, id, SignalValue::Vector(Cow::Borrowed(value)))
-                    .map_err(fst_error)?;
+                self.body
+                    .as_mut()
+                    .expect("header started")
+                    .emit_all_x(timestamp, id)?;
                 self.stats.changes += 1;
                 self.stats.value_bytes += width as u64;
             }
             self.body
                 .as_mut()
                 .expect("header started")
-                .emit_dump_active(timestamp, false)
-                .map_err(fst_error)?;
+                .emit_dump_active(timestamp, false)?;
         } else {
             self.emit_all(memory, external, None, true, heap)?;
             self.initial_values_written = true;
@@ -681,8 +591,7 @@ impl<W: Write + Seek> FstWriter<W> {
                 self.body
                     .as_mut()
                     .expect("header started")
-                    .emit_dump_active(timestamp, true)
-                    .map_err(fst_error)?;
+                    .emit_dump_active(timestamp, true)?;
             }
         }
         self.rescan_pending = true;
@@ -854,6 +763,25 @@ mod tests {
             .collect()
     }
 
+    fn count_vc_blocks(bytes: &[u8]) -> (usize, usize) {
+        let mut pos = 0usize;
+        let mut vc_blocks = 0usize;
+        let mut alias2_blocks = 0usize;
+        while pos < bytes.len() {
+            let btype = bytes[pos];
+            let section_len = u64::from_be_bytes(bytes[pos + 1..pos + 9].try_into().unwrap());
+            if matches!(btype, 1 | 5 | 8) {
+                vc_blocks += 1;
+            }
+            if btype == 8 {
+                alias2_blocks += 1;
+            }
+            pos += 1 + section_len as usize;
+        }
+        assert_eq!(pos, bytes.len(), "FST blocks must tile the file exactly");
+        (vc_blocks, alias2_blocks)
+    }
+
     fn write_basic() -> Vec<u8> {
         // clk: 1 bit at 0; data: 8 bits at 8 (4-state: value at 8, mask at 9).
         let descs = [
@@ -1015,5 +943,227 @@ mod tests {
             changes(std::fs::read(&second).unwrap(), "Top", "clk"),
             [(0, "1".to_string())]
         );
+    }
+
+    #[test]
+    fn round_trips_diverse_widths_two_and_four_state() {
+        let widths = [1usize, 3, 5, 7, 8, 9, 15, 16, 31, 32, 33, 64, 65, 128, 129];
+        let mut descs = Vec::new();
+        let mut offset = 0usize;
+        for &w in &widths {
+            let size = w.div_ceil(8);
+            descs.push(desc("Top", &format!("u{w}"), offset, w, false));
+            offset += size;
+            descs.push(desc("Top", &format!("f{w}"), offset, w, true));
+            offset += size * 2;
+        }
+        let mut memory = vec![0u8; offset];
+        let mut writer = FstWriter::from_writer(Cursor::new(Vec::new()), &descs);
+        writer.dump(0, &memory).unwrap();
+
+        // Populate deterministic patterns at t=10 (2-state + 4-state with x/z).
+        for (i, d) in descs.iter().enumerate() {
+            let size = d.width.div_ceil(8);
+            for b in 0..size {
+                memory[d.offset + b] = ((i * 37 + b * 13 + 0x5b) & 0xff) as u8;
+            }
+            if d.is_4state {
+                // Set a few mask bits so both x and z occur alongside 0 and 1.
+                memory[d.offset + size] = 0b0000_0101;
+            }
+        }
+        writer.dump(10, &memory).unwrap();
+        let bytes = writer.into_inner().unwrap().into_inner();
+
+        for d in &descs {
+            let expected_t10: String = (0..d.width)
+                .rev()
+                .map(|bit| {
+                    let v = (memory[d.offset + bit / 8] >> (bit % 8)) & 1;
+                    let m = if d.is_4state {
+                        (memory[d.offset + d.width.div_ceil(8) + bit / 8] >> (bit % 8)) & 1
+                    } else {
+                        0
+                    };
+                    match (m, v) {
+                        (0, 0) => '0',
+                        (0, _) => '1',
+                        (_, 0) => 'z',
+                        _ => 'x',
+                    }
+                })
+                .collect();
+            let got = changes(bytes.clone(), "Top", &d.name);
+            assert_eq!(got.len(), 2, "signal {}", d.name);
+            assert_eq!(got[0], (0, "0".repeat(d.width)), "signal {}", d.name);
+            assert_eq!(got[1], (10, expected_t10), "signal {}", d.name);
+        }
+    }
+
+    #[test]
+    fn dynamic_aliases_and_multi_block_frame_continuity() {
+        // Identical changes on a/b/c trigger VcDataDynAlias2; a small block limit
+        // forces multiple value-change blocks to exercise compressed frame continuity.
+        let descs = [
+            desc("Top", "a", 0, 16, false),
+            desc("Top", "b", 2, 16, false),
+            desc("Top", "c", 4, 16, false),
+            desc("Top", "steady", 6, 33, true),
+        ];
+        let mut writer = FstWriter::from_writer(Cursor::new(Vec::new()), &descs);
+        writer.block_byte_limit = 16;
+
+        let mut memory = vec![0u8; 24];
+        // Set steady to a 4-state pattern at t=0 and leave it unchanged across blocks.
+        memory[6] = 0b1010_0101;
+        memory[10] = 0b0000_0001; // bit 32 = 1
+        memory[11] = 0b0000_0011; // mask bits 0..1 -> bit 0 = x, bit 1 = z
+        writer.dump(0, &memory).unwrap();
+
+        for step in 1u16..=8 {
+            let val = step.wrapping_mul(0x1234).to_le_bytes();
+            memory[0..2].copy_from_slice(&val);
+            memory[2..4].copy_from_slice(&val);
+            memory[4..6].copy_from_slice(&val);
+            writer.dump(u64::from(step) * 10, &memory).unwrap();
+        }
+        let bytes = writer.into_inner().unwrap().into_inner();
+        let (vc_blocks, alias2_blocks) = count_vc_blocks(&bytes);
+        assert!(
+            vc_blocks >= 3,
+            "expected multiple VC blocks, got {vc_blocks}"
+        );
+        assert!(
+            alias2_blocks >= 1,
+            "expected VcDataDynAlias2 blocks, got {alias2_blocks}"
+        );
+
+        let a_changes = changes(bytes.clone(), "Top", "a");
+        let b_changes = changes(bytes.clone(), "Top", "b");
+        let c_changes = changes(bytes.clone(), "Top", "c");
+        assert_eq!(a_changes.len(), 9);
+        assert_eq!(a_changes, b_changes);
+        assert_eq!(a_changes, c_changes);
+
+        let steady = changes(bytes, "Top", "steady");
+        assert_eq!(steady.len(), 1);
+        assert_eq!(steady[0].0, 0);
+        assert!(steady[0].1.starts_with('1'));
+        assert!(steady[0].1.ends_with("101001zx"), "got {}", steady[0].1);
+    }
+
+    #[test]
+    fn dyn_alias2_round_trips_sparse_block_with_long_empty_runs() {
+        // 40 unchanged signals between aliased signals exercise the 32..=63
+        // empty-run signed-varint boundary in VcDataDynAlias2.
+        let mut descs = vec![desc("Top", "first", 0, 8, false)];
+        for i in 0..40usize {
+            descs.push(desc("Top", &format!("idle{i}"), i + 1, 8, false));
+        }
+        descs.push(desc("Top", "alias_tail", 41, 8, false));
+
+        let mut writer = FstWriter::from_writer(Cursor::new(Vec::new()), &descs);
+        let mut memory = vec![0u8; 42];
+        writer.dump(0, &memory).unwrap();
+        writer.flush().unwrap();
+
+        // Block 2: only `first` and `alias_tail` change identically, leaving
+        // a run of 40 unchanged handles in the middle of a VcDataDynAlias2 block.
+        memory[0] = 0xab;
+        memory[41] = 0xab;
+        writer.dump(10, &memory).unwrap();
+        memory[0] = 0xcd;
+        memory[41] = 0xcd;
+        writer.dump(20, &memory).unwrap();
+
+        let bytes = writer.into_inner().unwrap().into_inner();
+        let (vc_blocks, alias2_blocks) = count_vc_blocks(&bytes);
+        assert_eq!(vc_blocks, 2);
+        assert!(alias2_blocks >= 1, "expected VcDataDynAlias2 block");
+
+        let expected = vec![
+            (0, "00000000".to_string()),
+            (10, "10101011".to_string()),
+            (20, "11001101".to_string()),
+        ];
+        assert_eq!(changes(bytes.clone(), "Top", "first"), expected);
+        assert_eq!(changes(bytes.clone(), "Top", "alias_tail"), expected);
+        assert_eq!(
+            changes(bytes, "Top", "idle20"),
+            vec![(0, "00000000".to_string())]
+        );
+    }
+
+    #[test]
+    fn large_unpacked_memory_stays_compact_in_single_and_multi_block_modes() {
+        // Issue #7911: 524,288 x 32-bit unpacked memory (16,777,216 bits = 2 MiB)
+        // with five single-word writes previously exploded to 117,491,258 bytes
+        // across 7 value-change blocks.
+        let words = 524_288usize;
+        let mem_bytes = words * 4;
+        let descs = [
+            desc("tb", "mem", 0, words * 32, false),
+            desc("tb", "i", mem_bytes, 32, false),
+        ];
+
+        // 1. Default 16 MiB block budget: all 5 writes fit in 1 compressed block.
+        let mut memory = vec![0u8; mem_bytes + 4];
+        let mut writer = FstWriter::from_writer(Cursor::new(Vec::new()), &descs);
+        writer.dump(0, &memory).unwrap();
+        for w in 0u32..5 {
+            let off = (w as usize) * 4;
+            memory[off..off + 4].copy_from_slice(&(w + 1).to_le_bytes());
+            memory[mem_bytes..mem_bytes + 4].copy_from_slice(&w.to_le_bytes());
+            writer.dump(u64::from(w) + 1, &memory).unwrap();
+        }
+        let bytes = writer.into_inner().unwrap().into_inner();
+        let (vc_blocks, _) = count_vc_blocks(&bytes);
+        assert_eq!(vc_blocks, 1, "5 writes to 2 MiB RAM should fit in 1 block");
+        assert!(
+            bytes.len() < 128 * 1024,
+            "expected < 128 KiB FST, got {} bytes",
+            bytes.len()
+        );
+
+        // Verify every recorded timestamp and low words of `mem` through wellen.
+        let mem_changes = changes(bytes, "tb", "mem");
+        assert_eq!(mem_changes.len(), 6);
+        for (idx, (time, bits)) in mem_changes.iter().enumerate() {
+            assert_eq!(*time, idx as u64);
+            assert_eq!(bits.len(), words * 32);
+            // Word 0 lives in the rightmost 32 bits of the MSB-first bit string.
+            for w in 0..5usize {
+                let end = bits.len() - w * 32;
+                let word = u32::from_str_radix(&bits[end - 32..end], 2).unwrap();
+                let expected = if w < idx { (w + 1) as u32 } else { 0 };
+                assert_eq!(word, expected, "time={time} word={w}");
+            }
+        }
+
+        // 2. Multi-block compression: forcing a flush after every write must still
+        //    compress each 16 MiB initial frame down to ~17 KiB.
+        let mut memory = vec![0u8; mem_bytes + 4];
+        let mut writer = FstWriter::from_writer(Cursor::new(Vec::new()), &descs);
+        writer.block_byte_limit = 1024 * 1024; // 1 MiB -> flushes between timestamps
+        writer.dump(0, &memory).unwrap();
+        for w in 0u32..5 {
+            let off = (w as usize) * 4;
+            memory[off..off + 4].copy_from_slice(&(w + 1).to_le_bytes());
+            memory[mem_bytes..mem_bytes + 4].copy_from_slice(&w.to_le_bytes());
+            writer.dump(u64::from(w) + 1, &memory).unwrap();
+        }
+        let multi = writer.into_inner().unwrap().into_inner();
+        let (multi_blocks, _) = count_vc_blocks(&multi);
+        assert_eq!(
+            multi_blocks, 6,
+            "expected one VC block per timestamp (no pre/post double-flush)"
+        );
+        assert!(
+            multi.len() < 256 * 1024,
+            "6 blocks with compressed 16 MiB frames must stay < 256 KiB, got {} bytes",
+            multi.len()
+        );
+        let multi_i = changes(multi, "tb", "i");
+        assert_eq!(multi_i.len(), 5);
     }
 }
