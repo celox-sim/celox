@@ -1000,8 +1000,9 @@ MODULES = {
         "recorded", "initial", "follow", "checked",
     ],
     "SirLaneDense": [
-        "local_pending", "start", "exit", "finish_link", "step", "evaluate", "apply", "redirects",
-        "retained", "edit", "block_eq", "unit_eq", "preserves", "pair",
+        "local_cut", "local_pending", "start", "exit", "finish_link", "step", "unmodified", "evaluate",
+        "apply", "locations", "redirects", "retained", "edit", "block_eq", "rewrite_eq", "unit_eq",
+        "preserves", "pair",
     ],
     "SirLaneContext": [
         "visible_step", "visible_body", "stationary", "other_pairs", "clear_of_unused", "surrounding",
@@ -1081,6 +1082,24 @@ MODULES = {
     ],
     "SirScratchPublish": [
         "later", "center", "splice", "compare", "event", "transition", "induction_step", "all_inputs",
+    ],
+    "SirSparseEntry": [
+        "first", "later", "prepare", "read_snapshot", "seeded_of_visible", "agrees", "eval", "clean",
+        "store", "published", "reset", "decode_marker", "decoding", "erase", "opening", "flush_marker",
+    ],
+    "SirSparseMarks": [
+        "no_conflict", "defined", "store_site", "advance", "observation", "ready", "block", "start",
+        "local_actions", "transfer", "checked", "evaluate", "apply",
+    ],
+    "SirSparseEdit": [
+        "locations", "compatible_of_body", "verdict", "accepts", "evaluation", "application", "middle",
+        "outside", "kernel", "unused", "no_owner", "owner_of_trial", "parameters", "legal", "dispatch",
+        "compiled", "compare", "all_inputs",
+    ],
+    "SirSparseSites": [
+        "unrelated", "remote", "destination", "sparse_region", "no_staged_read", "store_flags", "load_ok",
+        "store_ok", "observed_ok", "foreign_ok", "direction", "copy_ok", "inspect", "derive", "endpoints_ok",
+        "no_sparse", "absent", "missing", "classify", "unused_iff", "certified", "all_inputs",
     ],
 }
 ALLOWED = {"propext", "Classical.choice", "Quot.sound"}

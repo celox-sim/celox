@@ -108,7 +108,7 @@ open RoundTrip Projected.Lanes.Window
 
 variable (l : Rewrite.Layout) (p : Range)
 
-theorem identifies {u : FiniteUnit} (ok : Regions l p) (compatibleUnit : compatible l p u)
+theorem identifies {u : FiniteUnit} (stable : l.stable p.dst) (compatibleUnit : compatible l p u)
     {a b off n : Nat} (here : .commit a b off n [] ∈ Access.code u)
     (staged : EventGraph.staged l.toGraph a) (object : l.object a = l.object p.src) :
     a = p.src ∧ b = p.dst := by
@@ -117,7 +117,7 @@ theorem identifies {u : FiniteUnit} (ok : Regions l p) (compatibleUnit : compati
   have chosenA : Rewrite.chosen l (Dense.select l p) a :=
     (Rewrite.chosen_iff l _ _).mpr ⟨staged,decide_eq_true object⟩
   have diff : a ≠ p.dst := fun h =>
-    Bool.false_ne_true ((EventGraph.exclusive_region l.toGraph ok.stable).symm.trans (h ▸ staged))
+    Bool.false_ne_true ((EventGraph.exclusive_region l.toGraph stable).symm.trans (h ▸ staged))
   by_cases notPair : a = p.src ∧ b = p.dst
   · exact notPair
   simp only [Action.decode,if_neg notPair] at keep
@@ -125,7 +125,7 @@ theorem identifies {u : FiniteUnit} (ok : Regions l p) (compatibleUnit : compati
 
 /-- Locate an actual publication in the application. A commit on
     another staged address of the same object cannot hide in Other. -/
-theorem original {ap : Lane Annotated} (ok : Regions l p) (agrees : compatible l p ap.unit.unit)
+theorem original {ap : Lane Annotated} (stable : l.stable p.dst) (agrees : compatible l p ap.unit.unit)
     (pub : Access.publishes l.toGraph (l.object p.src) ap) :
     ∃ n, .commit p.src p.dst 0 n [] ∈ Access.code ap.unit.unit := by
   obtain ⟨ins,m,yes⟩ := List.any_eq_true.mp pub
@@ -134,7 +134,7 @@ theorem original {ap : Lane Annotated} (ok : Regions l p) (agrees : compatible l
     simp only [Access.publication,staticOffset,Bool.and_eq_true,beq_iff_eq,
       List.isEmpty_iff,and_assoc] at yes
     obtain ⟨rfl,staged,_,_,rfl,obj⟩ := yes
-    obtain ⟨rfl,rfl⟩ := identifies l p ok agrees m staged obj
+    obtain ⟨rfl,rfl⟩ := identifies l p stable agrees m staged obj
     exact ⟨_,m⟩
 
 #print axioms identifies
@@ -159,7 +159,7 @@ theorem absent (ok : Regions l p) (agrees : compatible l p ap.unit.unit)
     (pub : Access.publishes l.toGraph (l.object p.src) ap) :
     trial l info ev.unit ap.unit (l.object p.src) = false ↔
       eligible l info p ev ap ∧ Checks.keep l (endpoints l ev ap) p := by
-  obtain ⟨n,m⟩ := original l p ok agrees pub
+  obtain ⟨n,m⟩ := original l p ok.stable agrees pub
   have mem : Targets.Site.commit p.src p.dst (.exact 0) n false ∈ code info ev.unit ap.unit :=
     in_application info ev.unit ap.unit m
   unfold trial remove
