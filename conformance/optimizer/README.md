@@ -384,6 +384,9 @@ scheduling and the Rust frontend are outside this theorem.
 | [SIR event segment boundaries](SirEndpoints.lean) | Extract endpoint inclusion, layout size and both exact searches. Check absolute object separation and per-segment membership for every bit of a nonempty interval. |
 | [Event-wide observation coverage](SirObservations.lean) | Relate individual object bits to the actual packed worklist. Include object writes, sparse flushes, opaque calls, control-flow exits and cross-block paths. |
 | [SIR hazard range coalescing](SirHazardRanges.lean) | Read insertion and overlap queries. Prove the coverage of the sorted, merged list for any input order, including adjacent ranges and a saturating upper endpoint. |
+| [SIR blocks and complete events](SirEventGraph.lean) | Compile finite SIR units to memory events and CFG edges, retaining sparse block keys, nonzero entries, branches, switch arms and error exits. |
+| [Combining SIR control flow](SirEventMerge.lean) | Check the rustc control graph of merge_sir_eus through merge_sir_eu_refs_with_provenance. Derive the merged hazard CFG and prove the equations for every constituent block, preserving errors and linking only normal exits. |
+| [Complete-event publication sites](SirEventSites.lean) | Compute WORKING readers, the packed hazard fixed point, and both site lists from the current SIR. Prove the tests for observations, exits and reader uniqueness, then instantiate the complete-event pipeline. |
 
 IEEE 1800-2023 §§4.6, 4.9.4 and 10.4.2 require sampling the right-hand side and the target before performing a nonblocking update. A sparse next-state object represents the previously stable contents with each staged write applied in execution order. Publication is untriggered and covers the whole object. This model assumes an event batch with no intervening writer of its stable objects.
 
