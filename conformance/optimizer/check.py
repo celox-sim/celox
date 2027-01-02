@@ -18,6 +18,7 @@ import process_rules
 import builder_rules
 import cofactor_rules
 import x86_bound_rules
+import sir_parallel_edit_rules
 import sir_call_rules
 import sir_parallel_rules
 import sir_lane_rules
@@ -169,7 +170,7 @@ MODULES = {
         "window_scan_right", "window_uses", "window_left", "window_right", "window_offset", "window_dest",
         "window_same", "window_last", "window_once", "window_number", "window_unique", "window_pairs",
         "window_remaining", "window_evaluation", "window_application", "lane_call", "lane_kernel",
-        "lane_fatal",
+        "lane_fatal", "edit_dense", "edit_sparse", "edit_same", "edit_region", "edit_keep", "edit_other",
     ],
     "SirEquivalence": [
         "projected_parity", "valid_optimize", "bypass_empty_jump", "optimizer_correct", "divergence",
@@ -964,6 +965,35 @@ MODULES = {
         "no_exit", "block_clear", "finish_ok", "no_failure", "continues", "inWindow_iff", "between_exit",
         "decomposition",
     ],
+    "SirLaneAccess": [
+        "contains", "occurrence", "touches_iff", "direct_access", "call_access", "last_fold", "last_eq",
+        "last_at", "count_fold", "one_application", "one_pair", "unshared", "unique_at", "publisher",
+        "conditions", "sides", "exclusive", "isolated", "no_unknown", "from_summary", "no_direct",
+        "allowed_reads", "preserved", "ordinary", "summarized", "sequence", "in_kernel", "early",
+        "instruction", "block", "next", "transfer_link", "unchanged",
+    ],
+    "SirLaneRewrite": [
+        "chosen_iff", "stable", "object", "omitted", "removed", "not_chosen", "unrelated", "layout_eq",
+        "unchanged", "subtract", "admitted", "endpoints", "empty_lane", "idle", "modified", "through",
+        "different", "current", "read_before_write", "immutable_inputs", "result", "distinct", "visits",
+        "from_merged", "decisions", "at_index", "each_pair", "placement", "unique_writer",
+    ],
+    "SirLaneSequence": [
+        "stationary", "append", "advance", "all_inputs", "passing", "all_pieces", "middle", "unpin",
+        "crossing", "bridge", "surrounding", "pair", "pair_trial", "dispatch", "schedules",
+    ],
+    "SirLaneFacts": [
+        "joined", "first", "chosen", "failure", "resume", "done", "included", "representative", "uniform",
+        "recorded", "initial", "follow", "checked",
+    ],
+    "SirLaneDense": [
+        "local_pending", "start", "exit", "finish_link", "step", "evaluate", "apply", "redirects",
+        "retained", "edit", "block_eq", "unit_eq", "preserves", "pair",
+    ],
+    "SirLaneContext": [
+        "visible_step", "visible_body", "stationary", "other_pairs", "clear_of_unused", "surrounding",
+        "kernel", "ext", "no_edit", "one_edit", "inactive_steps", "compare", "all_inputs",
+    ],
 }
 ALLOWED = {"propext", "Classical.choice", "Quot.sound"}
 
@@ -1035,6 +1065,42 @@ CIRCULAR_APPLY = "celox-sir-opt/src/optimizer/passes/dataflow/pass_circular_prio
 X86_DEDUP = "constants::constant_dedup"
 REGION_ROOT = "celox-sir-opt/src/optimizer/passes/control_flow/pass_guarded_region_sinking.rs"
 MUTATIONS = [
+    (
+        "edit_dense", "celox-sir-opt/src/optimizer/pipeline/parallel.rs",
+        "matches!(address.region, WORKING_REGION | SPARSE_WORKING_REGION)\n            && direct.contains", "matches!(address.region, STABLE_REGION | SPARSE_WORKING_REGION)\n            && direct.contains",
+        sir_parallel_edit_rules.STAGED,
+        r"\[1: bb", r"[0: bb",
+    ),
+    (
+        "edit_sparse", "celox-sir-opt/src/optimizer/pipeline/parallel.rs",
+        "matches!(address.region, WORKING_REGION | SPARSE_WORKING_REGION)\n            && direct.contains", "matches!(address.region, WORKING_REGION | STABLE_REGION)\n            && direct.contains",
+        sir_parallel_edit_rules.STAGED,
+        r", 2: bb", r", 0: bb",
+    ),
+    (
+        "edit_same", "celox-sir-opt/src/optimizer/pipeline/parallel.rs",
+        "source.absolute_addr() == destination.absolute_addr()\n                        && (staged(source)", "source.absolute_addr() != destination.absolute_addr()\n                        && (staged(source)",
+        sir_parallel_edit_rules.EDIT,
+        r"as PartialEq>::eq\(", r"as PartialEq>::ne(",
+    ),
+    (
+        "edit_region", "celox-sir-opt/src/optimizer/pipeline/parallel.rs",
+        "if staged(address) {\n                        address.region = STABLE_REGION;", "if staged(address) {\n                        address.region = WORKING_REGION;",
+        sir_parallel_edit_rules.EDIT,
+        r"= const celox_design::STABLE_REGION", r"= const celox_design::WORKING_REGION",
+    ),
+    (
+        "edit_keep", "celox-sir-opt/src/optimizer/pipeline/parallel.rs",
+        "address.region = STABLE_REGION;\n                    }\n                    true", "address.region = STABLE_REGION;\n                    }\n                    false",
+        sir_parallel_edit_rules.EDIT,
+        r"_0 = const true;(?![\s\S]*STABLE_REGION)", r"_0 = const false;",
+    ),
+    (
+        "edit_other", "celox-sir-opt/src/optimizer/pipeline/parallel.rs",
+        "true\n                }\n                _ => true,\n            });", "true\n                }\n                _ => false,\n            });",
+        sir_parallel_edit_rules.EDIT,
+        r"_0 = const true;(?=[\s\S]*STABLE_REGION)", r"_0 = const false;",
+    ),
     (
         "lane_call", "celox-sir/src/effects.rs",
         "|effects| effects.may_fail || effects.kernel", "|effects| effects.kernel || effects.kernel",

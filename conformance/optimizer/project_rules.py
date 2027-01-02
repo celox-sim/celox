@@ -62,6 +62,7 @@ import sir_event_merge_rules
 import sir_hazard_range_rules
 import sir_hazard_rules
 import sir_lane_rules
+import sir_parallel_edit_rules
 import sir_parallel_rules
 import sir_pending_rules
 import sir_runner_rules
@@ -496,6 +497,7 @@ def _parts(root, mir=None, originals=None):
     yield read(sir_lane_rules, SIR, passes.parent / "pipeline/parallel.rs")
     yield read(sir_parallel_rules, SIR, passes.parent / "pipeline/parallel.rs")
     yield read(sir_call_rules, "celox-sir", crates / "celox-sir/src/effects.rs", crates / "celox-sir/src/lib.rs")
+    yield read(sir_parallel_edit_rules, SIR, passes.parent / "pipeline/parallel.rs")
 
 
 def from_source(root: Path) -> str:
