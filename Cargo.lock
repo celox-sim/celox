@@ -764,7 +764,7 @@ dependencies = [
  "celox-testbench",
  "chrono",
  "fxhash",
- "lz4_flex 0.14.0",
+ "lz4_flex 0.14.2",
  "miniz_oxide 0.9.1",
  "num-bigint",
  "num-traits",
@@ -2029,7 +2029,7 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cfc1b0991a72353e4d7bdcb162f9bf480fee0abc7f25aeeebe59f74c889b2c3e"
 dependencies = [
- "lz4_flex 0.14.0",
+ "lz4_flex 0.14.2",
  "miniz_oxide 0.9.1",
  "thiserror",
 ]
@@ -2840,9 +2840,9 @@ dependencies = [
 
 [[package]]
 name = "lz4_flex"
-version = "0.14.0"
+version = "0.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ecbdfe44b1bd960b68170b417450a628c43f7cf56bb3c5317e61cb230ee7f226"
+checksum = "f56455fff36934a9500d69062aec1c77037179b6f0669e4d5d6b72b84722d6a3"
 dependencies = [
  "twox-hash",
 ]
