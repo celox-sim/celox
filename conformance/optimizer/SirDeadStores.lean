@@ -24,6 +24,58 @@ theorem load (h : Agree p f s t) (four : Bool) (signed : Nat → Bool) {a k d}
   simp only [execute, body, eq]
   exact ⟨rfl, rfl, rfl, h.write _ _⟩
 
+private theorem outside_address {a : Nat} (ok : Action.separate p a) (j : Nat) :
+    ¬p.privateCell a j := by
+  simp [Action.separate] at ok
+  simp [Publication.Range.privateCell,ok]
+
+private theorem readable {i : Instruction w} (ok : Action.independent p i) :
+    Visibility.Allowed (fun a j => ¬p.privateCell a j) (Visibility.reads i) := by
+  cases i with
+  | load => exact fun j _ _ => outside_address ok j
+  | commit => exact fun j _ _ => outside_address (Bool.and_eq_true_iff.mp ok).1 j
+  | observedStore =>
+    rw [Visibility.reads]
+    split
+    · exact outside_address ok
+    · trivial
+  | localOp op =>
+    cases op <;> try trivial
+    case other x => cases x <;> first | contradiction | trivial
+  | _ => first | contradiction | trivial
+
+private theorem passive {i : Instruction w} (ok : Action.independent p i)
+    (four : Bool) (signed : Nat → Bool) (s : Frame w) :
+    (execute four signed i s).2.2 = none ∧
+      Publication.Preserved p s (execute four signed i s).2.1 := by
+  have fixed (a k n : Nat) (x : Nat → Cell) (outside : Action.separate p a) :
+      ∀ b j, p.privateCell b j → store s.world a k n x b j = s.world b j := by
+    intro b j inside
+    have ne : b ≠ a := fun h => outside_address outside j (h ▸ inside)
+    simp [store,ne]
+  cases i with
+  | store | observedStore => exact ⟨rfl,fixed _ _ _ _ ok⟩
+  | commit a b k n =>
+    exact ⟨rfl,fixed b k n (fun j => s.world a (k+j)) (Bool.and_eq_true_iff.mp ok).2⟩
+  | localOp op =>
+    cases op <;> try exact ⟨rfl,fun _ _ _ => rfl⟩
+    case other x =>
+      cases x <;> first | contradiction | exact ⟨rfl,fun _ _ _ => rfl⟩
+  | _ => first | contradiction | exact ⟨rfl,fun _ _ _ => rfl⟩
+
+theorem other_step {i : Instruction w} (ok : (Action.other (p := p) i).legal)
+    (four : Bool) (signed : Nat → Bool) (h : Publication.Apart p s t) :
+    let a := execute four signed i s
+    let b := execute four signed i t
+    a.1 = b.1 ∧ a.2.2 = none ∧ b.2.2 = none ∧ Publication.Apart p a.2.1 b.2.1 ∧
+      Publication.Preserved p s a.2.1 ∧ Publication.Preserved p t b.2.1 := by
+  rcases Bool.or_eq_true_iff.mp ok with old|sep
+  · exact Publication.safe_step (Sink.safe_ok old) four signed h
+  have same := Visibility.execute_same four signed i ⟨h.regs,h.memory⟩ (readable sep)
+  obtain ⟨left,x⟩ := passive sep four signed s
+  obtain ⟨right,y⟩ := passive sep four signed t
+  exact ⟨same.events,left,right,⟨same.frame.regs,same.frame.world⟩,x,y⟩
+
 theorem one (four : Bool) (signed : Nat → Bool) (x : Action p w)
     (h : Agree p f s t) (legal : x.legal)
     (ok : ∀ i, p.inside i → x.op.ready i (f i)) :
@@ -52,7 +104,7 @@ theorem one (four : Bool) (signed : Nat → Bool) (x : Action p w)
     exact h.staged i bound (by simpa [Action.op, Op.ready_eq, Op.hit, lo, hi] using ok i bound)
   | other i =>
     obtain ⟨eq, l, r, rel, left, right⟩ :=
-      Publication.safe_step (i := i) (Sink.safe_ok legal) four signed h.outside
+      other_step (i := i) legal four signed h.outside
     have same : (Action.other (p := p) i).op.update f = f := by
       funext j; simp [Op.update, Op.next, Action.op]
     simp only [same, Action.target, Action.source, body, r, List.append_nil]
@@ -83,6 +135,7 @@ theorem block (four : Bool) (signed : Nat → Bool) (xs : List (Action p w))
     simp only [body, events, l, r, tail]
     exact ⟨rfl, le, re, fin⟩
 
+#print axioms other_step
 #print axioms one
 #print axioms block
 end Optimizer.Sir.Execution.RoundTrip
