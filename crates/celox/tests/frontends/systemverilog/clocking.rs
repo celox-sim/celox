@@ -396,6 +396,65 @@ endmodule
         }
     }
 
+    /// IEEE 1800-2023 6.24.1, 14.3, 25.9. Bind casts in a package before
+    /// the class has a concrete interface instance. Check extension and
+    /// the four-state to two-state conversion in each scheduler.
+    fn cast_clockvars_in_a_package_class(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+interface bus(input bit clk);
+    logic [4:0] count, bits_with_x;
+    logic signed [4:0] delta;
+    clocking mon_cb @(posedge clk);
+        input count, delta, bits_with_x;
+    endclocking
+    modport monitor(clocking mon_cb);
+endinterface
+package observers;
+    class watcher;
+        virtual bus.monitor vif;
+        task sample(output int raw, extended, resized, negative, converted);
+            @(vif.mon_cb);
+            raw = int'(vif.mon_cb.count);
+            extended = int'(vif.mon_cb.delta);
+            resized = 8'(vif.mon_cb.delta);
+            negative = signed'(vif.mon_cb.count);
+            converted = int'(vif.mon_cb.bits_with_x);
+        endtask
+    endclass
+endpackage
+module Top(output int raw, extended, resized, negative, converted);
+    import observers::*;
+    bit clk;
+    bus b(clk);
+    watcher w;
+    initial begin
+        b.count = 5'b10001;
+        b.delta = -3;
+        b.bits_with_x = 5'b1x0z1;
+        #5 clk = 1;
+    end
+    initial begin
+        w = new;
+        w.vif = b;
+        w.sample(raw, extended, resized, negative, converted);
+    end
+endmodule
+"#;
+        }
+        @build simulation(source).four_state(true);
+        sim.run_until(10).unwrap();
+        for (name, value) in [
+            ("raw", 17),
+            ("extended", -3),
+            ("resized", -3),
+            ("negative", -15),
+            ("converted", 17),
+        ] {
+            assert_eq!(sim.get(sim.signal(name)), BigUint::from(value as u32), "{name}");
+        }
+    }
+
     /// 14.13: a block with a #0 input publishes its samples together in
     /// Observed so a process woken by a change of a `#1step` input reads
     /// the `#0` inputs of the same clocking event.

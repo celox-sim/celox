@@ -124,7 +124,9 @@ fn expr_signedness_inner(
             then_expr,
             else_expr,
             ..
-        } if matches!(&**then_expr, Expr::Literal(text) if text == crate::DIV_ZERO_UNKNOWN_LITERAL) => {
+        } if matches!(&**then_expr, Expr::Literal(text) if text == crate::DIV_ZERO_UNKNOWN_LITERAL)
+            || virtual_interfaces::is_placeholder_read(then_expr, else_expr) =>
+        {
             expr_signedness_inner(
                 else_expr,
                 identifiers,
