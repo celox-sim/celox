@@ -1164,46 +1164,31 @@ fn count_register_uses(eu: &ExecutionUnit<RegionedAbsoluteAddr>) -> HashMap<Regi
     counts
 }
 
-fn ranges_overlap(
-    left_offset: usize,
-    left_width: usize,
-    right_offset: usize,
-    right_width: usize,
-) -> bool {
-    left_offset < right_offset.saturating_add(right_width)
-        && right_offset < left_offset.saturating_add(left_width)
-}
-
 fn instruction_blocks_writeback_motion(
     instruction: &SIRInstruction<RegionedAbsoluteAddr>,
     address: RegionedAbsoluteAddr,
     offset: usize,
     width: usize,
 ) -> bool {
-    let aliases = |other: &RegionedAbsoluteAddr, other_offset: &SIROffset, other_width: usize| {
-        if other.absolute_addr() != address.absolute_addr() {
-            return false;
-        }
-        match other_offset {
-            SIROffset::Static(other_offset)
-            | SIROffset::PackedElements {
-                bit_offset: other_offset,
-                ..
-            } => ranges_overlap(offset, width, *other_offset, other_width),
-            SIROffset::Dynamic(_) | SIROffset::Element { .. } | SIROffset::ElementRun { .. } => {
-                true
-            }
+    // A call can stop the unit even when it never interacts with the
+    // host. Trigger and capture effects also retain their program order.
+    if instruction.may_fail() || instruction.host_effects() != celox_sir::HostEffects::default() {
+        return true;
+    }
+    let aliases = |access: StateAccess<'_, RegionedAbsoluteAddr>| match access {
+        StateAccess::None => false,
+        StateAccess::Everything => true,
+        StateAccess::Objects(objects) => objects
+            .iter()
+            .any(|other| other.absolute_addr() == address.absolute_addr()),
+        // Keep the cross-region check. Compare bit ranges without forming
+        // an exclusive endpoint that might not fit in a usize.
+        StateAccess::Access(other) => {
+            other.addr.absolute_addr() == address.absolute_addr()
+                && access.overlaps(other.addr, offset, width)
         }
     };
-    instruction.is_host_interaction()
-        || [instruction.memory_read(), instruction.memory_write()]
-            .into_iter()
-            .flatten()
-            .any(|access| aliases(access.addr, access.offset, access.width))
-        // A call may access any part of the objects its effects list.
-        || instruction.opaque_accessed_objects().is_none_or(|mut objects| {
-            objects.any(|object| object.absolute_addr() == address.absolute_addr())
-        })
+    aliases(instruction.state_reads()) || aliases(instruction.state_writes())
 }
 
 /// A writeback whose only operand is a merge value does not need an actual
@@ -1257,6 +1242,11 @@ fn sink_phi_writebacks_to_predecessors(
                 else {
                     continue;
                 };
+                // A trigger-only store checks the alias's first byte. Its
+                // empty range and placeholder source describe no writeback.
+                if *width == 0 {
+                    continue;
+                }
                 let Some(parameter_index) = block.params.iter().position(|param| param == source)
                 else {
                     continue;

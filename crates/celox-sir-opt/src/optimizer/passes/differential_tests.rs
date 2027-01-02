@@ -148,6 +148,12 @@ impl InterpMachine<Addr> for Machine {
         Ok(())
     }
 
+    // The differential call fixtures have no frame slots.
+    fn push_frame(&mut self, base: usize, _function: celox_sir::FunctionId) -> Result<()> {
+        assert_eq!(base, 0);
+        Ok(())
+    }
+
     fn emit_runtime_event(&mut self, site: u32, args: &[SIRValue]) -> Result<()> {
         self.events.push(Event::Runtime(site, args.to_vec()));
         Ok(())
@@ -295,6 +301,187 @@ fn working_seed_is_a_snapshot_even_when_stable_changes() {
             (machine.events, machine.memory.get(&stable).cloned())
         };
         assert_eq!(observe(&after), observe(&before), "four_state={four}");
+    }
+}
+
+/// A second update is published through a block parameter. Its writeback
+/// cannot run before the first observation or before a call that may exit.
+fn check_working_writeback(fail: bool) {
+    use celox_sir::{
+        CallEffects, FrameLayout, FunctionId, FunctionUnit, interp::execute_unit_with_functions,
+    };
+    let stable = object(STABLE_REGION);
+    let working = object(WORKING_REGION);
+    let slot = |id| Addr {
+        instance_id: InstanceId(id),
+        ..stable
+    };
+    let mut callee = finish(SIRBuilder::new());
+    callee
+        .blocks
+        .get_mut(&callee.entry_block_id)
+        .unwrap()
+        .terminator = SIRTerminator::Error(7);
+    callee.verify_result().unwrap();
+    let function = FunctionUnit {
+        unit: callee,
+        frame: FrameLayout {
+            size: 0,
+            slots: vec![],
+        },
+        effects: std::sync::Arc::new(CallEffects {
+            may_fail: true,
+            ..Default::default()
+        }),
+    };
+
+    let mut b = SIRBuilder::new();
+    let value = b.alloc_bit(8, false);
+    let incoming = b.alloc_bit(8, false);
+    let frame = b.alloc_bit(32, false);
+    b.emit(SIRInstruction::Imm(value, SIRValue::new(0x35u8)));
+    b.emit(SIRInstruction::Imm(frame, SIRValue::new(0u8)));
+    let store =
+        |addr, src, sites| SIRInstruction::Store(addr, SIROffset::Static(0), 8, src, vec![], sites);
+    b.emit(store(working, value, vec![]));
+    let next = b.new_block_with(vec![incoming]);
+    b.seal_block(SIRTerminator::Jump(next, vec![value]));
+    b.switch_to_block(next);
+    if fail {
+        b.emit(SIRInstruction::Call {
+            function: FunctionId(0),
+            frame,
+            args: vec![],
+            outputs: vec![],
+            dst: None,
+            effects: function.effects.clone(),
+        });
+    } else {
+        b.emit(store(slot(1), value, vec![1]));
+    }
+    b.emit(store(slot(2), incoming, vec![2]));
+    b.emit(SIRInstruction::Commit(
+        working,
+        stable,
+        SIROffset::Static(0),
+        8,
+        vec![],
+    ));
+    let before = finish(b);
+    let mut after = before.clone();
+    assert!(crate::optimizer::promote_eval_apply_working_round_trips(
+        &mut after
+    ));
+    after.verify_result().unwrap();
+    let observe = |unit: &Unit| {
+        let mut machine = Machine::default();
+        let status = execute_unit_with_functions(
+            unit,
+            &mut machine,
+            &[],
+            false,
+            std::slice::from_ref(&function),
+        );
+        machine.memory.remove(&working);
+        (status, machine)
+    };
+    let expected = observe(&before);
+    if fail {
+        assert_eq!(expected.0, Err(InterpError::Fatal(7)));
+        assert!(expected.1.memory.is_empty() && expected.1.events.is_empty());
+    } else {
+        assert_eq!(
+            expected.1.events,
+            [Event::Capture(vec![1]), Event::Capture(vec![2])]
+        );
+    }
+    assert_eq!(observe(&after), expected);
+}
+
+#[test]
+fn working_writeback_respects_capture_order() {
+    check_working_writeback(false);
+}
+
+#[test]
+fn working_writeback_does_not_cross_a_fallible_call() {
+    check_working_writeback(true);
+}
+
+#[test]
+fn working_writeback_keeps_a_trigger_only_alias_after_its_update() {
+    let stable = object(STABLE_REGION);
+    let working = object(WORKING_REGION);
+    let signal = Addr {
+        instance_id: InstanceId(1),
+        ..stable
+    };
+    let trigger = TriggerIdWithKind {
+        kind: DomainKind::Other,
+        id: 3,
+    };
+    let mut b = SIRBuilder::new();
+    let value = b.alloc_bit(8, false);
+    let placeholder = b.alloc_bit(8, false);
+    b.emit(SIRInstruction::Imm(value, SIRValue::new(0x35u8)));
+    b.emit(SIRInstruction::Store(
+        working,
+        SIROffset::Static(0),
+        8,
+        value,
+        vec![],
+        vec![],
+    ));
+    let next = b.new_block_with(vec![placeholder]);
+    b.seal_block(SIRTerminator::Jump(next, vec![value]));
+    b.switch_to_block(next);
+    b.emit(SIRInstruction::Store(
+        signal,
+        SIROffset::Static(0),
+        8,
+        value,
+        vec![],
+        vec![],
+    ));
+    // This instruction reads the alias's first byte. Its nominal range is empty
+    // and its source register carries no value to publish.
+    b.emit(SIRInstruction::Store(
+        signal,
+        SIROffset::Static(0),
+        0,
+        placeholder,
+        vec![trigger],
+        vec![],
+    ));
+    b.emit(SIRInstruction::Commit(
+        working,
+        stable,
+        SIROffset::Static(0),
+        8,
+        vec![],
+    ));
+    let before = finish(b);
+    let mut after = before.clone();
+    assert!(crate::optimizer::promote_eval_apply_working_round_trips(
+        &mut after
+    ));
+    after.verify_result().unwrap();
+    for four in [false, true] {
+        let observe = |unit: &Unit| {
+            let mut machine = Machine::default();
+            assert_eq!(
+                execute_unit(unit, &mut machine, &[], four),
+                Ok(UnitExit::Return)
+            );
+            machine.memory.remove(&working);
+            machine
+        };
+        let expected = observe(&before);
+        assert_eq!(
+            expected.events,
+            [Event::Notify(signal, vec![trigger], SIRValue::new(0x35u8))]
+        );
+        assert_eq!(observe(&after), expected);
     }
 }
 
