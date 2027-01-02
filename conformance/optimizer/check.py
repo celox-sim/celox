@@ -18,6 +18,8 @@ import process_rules
 import builder_rules
 import cofactor_rules
 import x86_bound_rules
+import sir_unified_rules
+import sir_pending_rules
 import sir_cache_rules
 import sir_runner_rules
 import sir_sparse_rules
@@ -145,6 +147,10 @@ MODULES = {
         "runner_functionBuilder", "runner_first", "runner_second", "runner_readEntry", "runner_writeEntry",
         "runner_sinking", "runner_forwarding", "runner_compare", "runner_op", "runner_lateEntry",
         "grouping_shape", "grouping_hash", "grouping_body", "grouping_chunk", "grouping_skip",
+        "pending_track", "pending_unseen", "pending_stable", "pending_published", "pending_working",
+        "pending_triggers", "pending_sites", "pending_pure", "pending_moved", "pending_still",
+        "unified_pending", "unified_count", "unified_sink", "unified_inline", "unified_first",
+        "unified_last",
     ],
     "SirEquivalence": [
         "projected_parity", "valid_optimize", "bypass_empty_jump", "optimizer_correct", "divergence",
@@ -871,6 +877,21 @@ MODULES = {
         "position", "unique", "addr", "same_entry", "located", "whole", "tag", "step_correct",
         "schedule_correct", "off", "all_roots", "restored", "all_inputs",
     ],
+    "SirPending": ["swap", "store_zero", "zero", "unrelated", "independent", "exchange", "delay"],
+    "SirPendingOrder": [
+        "silent_iff", "normalization", "normalize_all", "local_cross", "classified", "lex", "stable",
+        "original", "target", "head", "cross_head", "extend", "invariant", "trans", "total", "insert",
+        "sorted", "unit_sound", "valid", "actual",
+    ],
+    "SirPendingEvent": [
+        "inventory", "marked", "opaque_iff", "excluded", "safe", "sound", "outside", "member", "aborted",
+        "applied", "legal", "overlap", "remote_observer", "barrier", "refuse", "no_publication",
+    ],
+    "SirUnified": [
+        "unique", "included", "absent", "visit", "loop", "skip", "prepared", "ran", "address_ok", "away",
+        "disabled", "empty", "order", "correct", "elsewhere", "job_ok", "compose", "required_only",
+        "any_roots", "restored", "all_inputs",
+    ],
 }
 ALLOWED = {"propext", "Classical.choice", "Quot.sound"}
 
@@ -942,6 +963,102 @@ CIRCULAR_APPLY = "celox-sir-opt/src/optimizer/passes/dataflow/pass_circular_prio
 X86_DEDUP = "constants::constant_dedup"
 REGION_ROOT = "celox-sir-opt/src/optimizer/passes/control_flow/pass_guarded_region_sinking.rs"
 MUTATIONS = [
+    (
+        "unified_pending", "celox-sir-opt/src/optimizer/pipeline/runner.rs",
+        "if forward {\n            commit_ops::schedule_pending_writes(units);", "if sink {\n            commit_ops::schedule_pending_writes(units);",
+        sir_unified_rules.RUN,
+        r"switchInt\(copy _3(?=\) -> \[0: bb\d+, otherwise: bb\d+\];\s+\}\s+bb\d+: \{\s+_\d+ = <[^;]+ as DerefMut>::deref_mut\(copy _\d+\)[^;]+;\s+\}\s+bb\d+: \{\s+[^}]*?schedule_pending_writes\()", r"switchInt(copy _2",
+    ),
+    (
+        "unified_count", "celox-sir-opt/src/optimizer/pipeline/runner.rs",
+        "let hazards = if units.len() == 1 {", "let hazards = if units.len() == 2 {",
+        sir_unified_rules.RUN,
+        r"Eq\(move (_\d+), const 1_usize\)", r"Eq(move \1, const 2_usize)",
+    ),
+    (
+        "unified_sink", "celox-sir-opt/src/optimizer/pipeline/runner.rs",
+        "if sink {\n            pass_commit_sinking::run_complete_event(units, &hazards);", "if forward {\n            pass_commit_sinking::run_complete_event(units, &hazards);",
+        sir_unified_rules.RUN,
+        r"switchInt\(copy _2(?=\) -> \[0: bb\d+, otherwise: bb\d+\];\s+\}\s+bb\d+: \{\s+_\d+ = <[^;]+ as DerefMut>::deref_mut\(copy _\d+\)[^;]+;\s+\}\s+bb\d+: \{\s+[^}]*?pass_commit_sinking::run_complete_event\()", r"switchInt(copy _3",
+    ),
+    (
+        "unified_inline", "celox-sir-opt/src/optimizer/pipeline/runner.rs",
+        "if forward {\n            pass_inline_commit_forwarding::run_complete_event(units, &hazards);", "if sink {\n            pass_inline_commit_forwarding::run_complete_event(units, &hazards);",
+        sir_unified_rules.RUN,
+        r"switchInt\(copy _3(?=\) -> \[0: bb\d+, otherwise: bb\d+\];\s+\}\s+bb\d+: \{\s+_\d+ = <[^;]+ as DerefMut>::deref_mut\(copy _\d+\)[^;]+;\s+\}\s+bb\d+: \{\s+[^}]*?pass_inline_commit_forwarding::run_complete_event\()", r"switchInt(copy _2",
+    ),
+    (
+        "unified_first", "celox-sir-opt/src/optimizer/passes/memory/pass_commit_sinking.rs",
+        "optimize_commit_sinking_with_hazards(unit, hazards);", "inline_commit_forwarding_with_hazards(unit, hazards);",
+        sir_unified_rules.SINK,
+        r"optimize_commit_sinking_with_hazards", r"inline_commit_forwarding_with_hazards",
+    ),
+    (
+        "unified_last", "celox-sir-opt/src/optimizer/passes/memory/pass_inline_commit_forwarding.rs",
+        "inline_commit_forwarding_with_hazards(unit, hazards);", "optimize_commit_sinking_with_hazards(unit, hazards);",
+        sir_unified_rules.INLINE,
+        r"inline_commit_forwarding_with_hazards", r"optimize_commit_sinking_with_hazards",
+    ),
+    (
+        "pending_track", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "reads\n                .filter(|a| a.region == WORKING_REGION)", "reads\n                .filter(|a| a.region != WORKING_REGION)",
+        sir_pending_rules.OBSERVE,
+        r"Eq(\(move _\d+, const celox_design::WORKING_REGION\))", r"Ne\1",
+    ),
+    (
+        "pending_unseen", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "if !observed.contains(&target) {", "if observed.contains(&target) {",
+        sir_pending_rules.RUN,
+        r"((std::collections::HashSet::<[^;]+>::contains::<[^;]+>)\([^;]+;\s+\}\s+bb\d+: \{\s+switchInt\(move _\d+\) -> \[0: )(bb\d+)(, otherwise: )(bb\d+)\];(?=\s+\}\s+bb\d+: \{\s+_\d+ = &mut _\d+;\s+_\d+ = std::collections::HashSet::<)", r"\1\5\4\3];",
+    ),
+    (
+        "pending_stable", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "if addr.region == STABLE_REGION =>\n                {\n                    let target = addr.absolute_addr();", "if addr.region != STABLE_REGION =>\n                {\n                    let target = addr.absolute_addr();",
+        sir_pending_rules.RUN,
+        r"Eq(\(move _\d+, const celox_design::STABLE_REGION\))", r"Ne\1",
+    ),
+    (
+        "pending_published", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "if publications.contains(&target) {", "if !publications.contains(&target) {",
+        sir_pending_rules.RUN,
+        r"((std::collections::HashSet::<[^;]+>::contains::<[^;]+>)\([^;]+;\s+\}\s+bb\d+: \{\s+switchInt\(move _\d+\) -> \[0: )(bb\d+)(, otherwise: )(bb\d+)\];(?=\s+\}\s+bb\d+: \{\s+_\d+ = &mut _\d+;\s+_\d+ = std::collections::HashMap::<)", r"\1\5\4\3];",
+    ),
+    (
+        "pending_working", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "if addr.region == WORKING_REGION && triggers.is_empty() && sites.is_empty()", "if addr.region != WORKING_REGION && triggers.is_empty() && sites.is_empty()",
+        sir_pending_rules.RUN,
+        r"Eq(\(move _\d+, const celox_design::WORKING_REGION\))", r"Ne\1",
+    ),
+    (
+        "pending_triggers", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "if addr.region == WORKING_REGION && triggers.is_empty() && sites.is_empty()", "if addr.region == WORKING_REGION && !triggers.is_empty() && sites.is_empty()",
+        sir_pending_rules.RUN,
+        r"((TriggerIdWithKind>::is_empty)\([^;]+;\s+\}\s+bb\d+: \{\s+switchInt\(move _\d+\) -> \[0: )(bb\d+)(, otherwise: )(bb\d+)\];", r"\1\5\4\3];",
+    ),
+    (
+        "pending_sites", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "if addr.region == WORKING_REGION && triggers.is_empty() && sites.is_empty()", "if addr.region == WORKING_REGION && triggers.is_empty() && !sites.is_empty()",
+        sir_pending_rules.RUN,
+        r"((Vec::<u32>::is_empty)\([^;]+;\s+\}\s+bb\d+: \{\s+switchInt\(move _\d+\) -> \[0: )(bb\d+)(, otherwise: )(bb\d+)\];", r"\1\5\4\3];",
+    ),
+    (
+        "pending_pure", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "_ if inst.is_pure() => {}", "_ if !inst.is_pure() => {}",
+        sir_pending_rules.RUN,
+        r"(?s)(::is_pure\([^;]+return: (bb\d+),[^;]+;.*?\s\2: \{\s+switchInt\(move _\d+\) -> \[0: )(bb\d+)(, otherwise: )(bb\d+)\];", r"\1\5\4\3];",
+    ),
+    (
+        "pending_moved", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "Some(&last) => (last, true)", "Some(&last) => (last, false)",
+        sir_pending_rules.KEY,
+        r"const true", r"const false",
+    ),
+    (
+        "pending_still", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "None => (*index, false)", "None => (*index, true)",
+        sir_pending_rules.KEY,
+        r"const false", r"const true",
+    ),
     (
         "grouping_shape", "celox-sir-opt/src/optimizer/pipeline/cache.rs",
         "class.shape == candidate_shape", "class.shape != candidate_shape",
