@@ -18,6 +18,9 @@ import process_rules
 import builder_rules
 import cofactor_rules
 import x86_bound_rules
+import sir_low_slice_rules
+import sir_selector_rules
+import sir_exact_rules
 import sir_scatter_build_rules
 import sir_peel_rules
 import sir_scatter_rules
@@ -197,7 +200,16 @@ MODULES = {
         "build_multiply", "build_origin", "build_direction", "build_plus", "build_minus", "build_skip",
         "build_units", "build_order", "build_increase", "build_decrease", "build_zero", "build_low",
         "build_lower", "build_high", "build_upper", "build_exact", "build_lane", "build_bias",
-        "build_stride", "build_intra", "build_conditional", "build_gate",
+        "build_stride", "build_intra", "build_conditional", "build_gate", "exactEval_shr", "exactEval_fits",
+        "exactEval_mask", "exactEval_minus", "exactEval_root", "exactEval_parent", "exactEval_child",
+        "exactEval_width", "exactEval_clear", "exactEval_literal", "exactEval_mode", "exactEval_slice",
+        "exactEval_shift", "exactEval_join", "exactEval_output", "exactEval_payload", "selector_op",
+        "selector_result", "selector_compare", "selector_same", "selector_root", "selector_high",
+        "selector_total", "selector_length", "selector_unknown", "selector_slice", "selector_source",
+        "selector_nonzero", "selector_extent", "selector_fit", "sliceMatch_base", "sliceMatch_match",
+        "sliceMatch_direct", "sliceMatch_initial", "sliceMatch_range", "sliceMatch_size", "sliceMatch_slice",
+        "sliceMatch_shift", "sliceMatch_distance", "sliceMatch_mask", "sliceMatch_align", "sliceMatch_merge",
+        "sliceMatch_test", "sliceMatch_finish", "sliceMatch_ones",
     ],
     "SirEquivalence": [
         "projected_parity", "valid_optimize", "bypass_empty_jump", "optimizer_correct", "divergence",
@@ -1168,6 +1180,22 @@ MODULES = {
         "lane_unique", "patch_bit", "value_eq", "write_cells", "edits_same", "selected_end", "update_cells",
         "all_inputs", "mixed_plan", "mixed", "repeated_scalar", "array_peeled", "disabled", "outside",
     ],
+    "SirExactValue": [
+        "truncate_eq", "word", "bound", "result_ok", "cut_ok", "low_ok", "cat_ok", "gather_ok", "compute_ok",
+        "def_mem", "insert_le", "spend", "progress", "write_ok", "visit_ok", "drain_ok", "evaluate_ok",
+        "all_inputs", "line_of_def", "realized", "available", "query_fits", "state_independent",
+    ],
+    "SirScatterSelector": [
+        "active", "possible", "shorter", "walk_ok", "fits_iff", "ident_known", "cut_known", "start_le",
+        "all_zero", "zero_pack", "padded", "padded_step", "selector_step", "canonical_ok", "alias_value",
+        "alias_step", "stripped_ok", "normalize_ok", "equality_result", "sides_ok", "equality_ok",
+        "observed",
+    ],
+    "SirScatterSlice": [
+        "covered", "ones", "ident_bit", "trim_bit", "shr_bit", "band_bit", "binary_ok", "step_ok",
+        "finish_ok", "resolve_ok", "low_ok", "mux_ok", "simple_ok", "gated_ok", "guarded_match",
+        "direct_match", "all_lanes",
+    ],
 }
 ALLOWED = {"propext", "Classical.choice", "Quot.sound"}
 
@@ -1239,6 +1267,276 @@ CIRCULAR_APPLY = "celox-sir-opt/src/optimizer/passes/dataflow/pass_circular_prio
 X86_DEDUP = "constants::constant_dedup"
 REGION_ROOT = "celox-sir-opt/src/optimizer/passes/control_flow/pass_guarded_region_sinking.rs"
 MUTATIONS = [
+    (
+        "sliceMatch_base", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "inner_slice == outer_slice", "inner_slice != outer_slice",
+        sir_low_slice_rules.LANE,
+        r"BitSlice as PartialEq>::eq", r"BitSlice as PartialEq>::ne",
+    ),
+    (
+        "sliceMatch_match", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "eu.register_map.get(value).map(RegisterType::width) == Some(lane_width)", "eu.register_map.get(value).map(RegisterType::width) != Some(lane_width)",
+        sir_low_slice_rules.LANE,
+        r"Option<usize> as PartialEq>::eq", r"Option<usize> as PartialEq>::ne",
+    ),
+    (
+        "sliceMatch_direct", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "eu.register_map.get(outer_true).map(RegisterType::width) != Some(lane_width)", "eu.register_map.get(outer_true).map(RegisterType::width) == Some(lane_width)",
+        sir_low_slice_rules.LANE,
+        r"Option<usize> as PartialEq>::ne", r"Option<usize> as PartialEq>::eq",
+    ),
+    (
+        "sliceMatch_initial", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "let mut offset = 0usize;", "let mut offset = 1usize;",
+        sir_low_slice_rules.RESOLVE,
+        r"const 0_usize;", r"const 1_usize;",
+    ),
+    (
+        "sliceMatch_range", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "if offset.checked_add(width)? > eu", "if offset.checked_add(width)? >= eu",
+        sir_low_slice_rules.RESOLVE,
+        r"= Gt\(", r"= Ge(",
+    ),
+    (
+        "sliceMatch_size", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "if *slice_width >= width", "if *slice_width < width",
+        sir_low_slice_rules.RESOLVE,
+        r"= Ge\(", r"= Lt(",
+    ),
+    (
+        "sliceMatch_slice", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "offset.checked_add(*slice_offset)", "offset.checked_mul(*slice_offset)",
+        sir_low_slice_rules.RESOLVE,
+        r"checked_add\(move (_\d+), move", r"checked_mul(move \1, move",
+    ),
+    (
+        "sliceMatch_shift", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "SIRInstruction::Binary(_, source, BinaryOp::Shr, amount)", "SIRInstruction::Binary(_, source, BinaryOp::Shl, amount)",
+        sir_low_slice_rules.RESOLVE,
+        r", 11: bb", r", 10: bb",
+    ),
+    (
+        "sliceMatch_distance", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "offset.checked_add(amount)", "offset.checked_mul(amount)",
+        sir_low_slice_rules.RESOLVE,
+        r"checked_add\(move (_\d+), copy (?!_4\))(_\d+)\)", r"checked_mul(move \1, copy \2)",
+    ),
+    (
+        "sliceMatch_mask", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "SIRInstruction::Binary(_, lhs, BinaryOp::And, rhs)", "SIRInstruction::Binary(_, lhs, BinaryOp::Or, rhs)",
+        sir_low_slice_rules.RESOLVE,
+        r"\[7: bb", r"[8: bb",
+    ),
+    (
+        "sliceMatch_align", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "low_mask(width) << offset", "low_mask(width) >> offset",
+        sir_low_slice_rules.RESOLVE,
+        r"Shl<usize>>::shl", r"Shr<usize>>::shr",
+    ),
+    (
+        "sliceMatch_merge", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "(&mask & &needed) != needed", "(&mask | &needed) != needed",
+        sir_low_slice_rules.RESOLVE,
+        r"BitAnd>::bitand", r"BitOr>::bitor",
+    ),
+    (
+        "sliceMatch_test", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "(&mask & &needed) != needed", "(&mask & &needed) == needed",
+        sir_low_slice_rules.RESOLVE,
+        r"BigUint as PartialEq>::ne", r"BigUint as PartialEq>::eq",
+    ),
+    (
+        "sliceMatch_finish", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "offset.checked_add(width)? <= eu", "offset.checked_add(width)? < eu",
+        sir_low_slice_rules.RESOLVE,
+        r"= Le\(", r"= Lt(",
+    ),
+    (
+        "sliceMatch_ones", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "(BigUint::one() << width) - BigUint::one()", "(BigUint::one() << width) + BigUint::one()",
+        sir_low_slice_rules.MASK,
+        r"Sub>::sub", r"Add>::add",
+    ),
+    (
+        "selector_op", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "let SIRInstruction::Binary(result, lhs, BinaryOp::Eq, rhs)", "let SIRInstruction::Binary(result, lhs, BinaryOp::Ne, rhs)",
+        sir_selector_rules.MATCH,
+        r"\[13: bb", r"[14: bb",
+    ),
+    (
+        "selector_result", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "get(result)?.width() != 1", "get(result)?.width() != 2",
+        sir_selector_rules.MATCH,
+        r"(Ne\(move _\d+, const )1_usize", r"\g<1>2_usize",
+    ),
+    (
+        "selector_compare", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "if compare_width == 0", "if compare_width != 0",
+        sir_selector_rules.MATCH,
+        r"Eq\(copy (_\d+), const 0_usize(?=[\s\S]{32,370}?HashMap)", r"Ne(copy \1, const 0_usize",
+    ),
+    (
+        "selector_same", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "get(&key_reg)?.width() != compare_width", "get(&key_reg)?.width() == compare_width",
+        sir_selector_rules.MATCH,
+        r"Ne\(move (_\d+), copy", r"Eq(move \1, copy",
+    ),
+    (
+        "selector_root", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "selector_width == 0 || !fits_width", "selector_width != 0 || !fits_width",
+        sir_selector_rules.MATCH,
+        r"Eq\(copy (_\d+), const 0_usize(?=[\s\S]{30,300}?::fits_width)", r"Ne(copy \1, const 0_usize",
+    ),
+    (
+        "selector_high", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "high.iter().any(|part|", "high.iter().all(|part|",
+        sir_selector_rules.SELECTOR,
+        r"::any::<", r"::all::<",
+    ),
+    (
+        "selector_total", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "sum.checked_add(eu.register_map.get(part)?.width())", "sum.checked_mul(eu.register_map.get(part)?.width())",
+        sir_selector_rules.SUM,
+        r"::checked_add", r"::checked_mul",
+    ),
+    (
+        "selector_length", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "get(dst).map(RegisterType::width) != Some(total)", "get(dst).map(RegisterType::width) == Some(total)",
+        sir_selector_rules.SELECTOR,
+        r"PartialEq>::ne", r"PartialEq>::eq",
+    ),
+    (
+        "selector_unknown", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "is_none_or(|value| !value.is_zero())", "is_some_and(|value| !value.is_zero())",
+        sir_selector_rules.NONZERO,
+        r"::is_none_or", r"::is_some_and",
+    ),
+    (
+        "selector_slice", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "Slice(dst, source, 0, width)", "Slice(dst, source, 1, width)",
+        sir_selector_rules.SELECTOR,
+        r"( as Slice\)\.2: usize\)\) -> \[)0:", r"\g<1>1:",
+    ),
+    (
+        "selector_source", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "*width\n                    == eu", "*width\n                    != eu",
+        sir_selector_rules.SELECTOR,
+        r"= Eq\(", r"= Ne(",
+    ),
+    (
+        "selector_nonzero", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "source.width() != 0 && destination.width()", "source.width() == 0 && destination.width()",
+        sir_selector_rules.IDENT,
+        r"= Ne\(", r"= Eq(",
+    ),
+    (
+        "selector_extent", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "destination.width() >= source.width()", "destination.width() < source.width()",
+        sir_selector_rules.IDENT,
+        r"= Ge\(", r"= Lt(",
+    ),
+    (
+        "selector_fit", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "value.bits() <= width as u64", "value.bits() > width as u64",
+        sir_selector_rules.FITS,
+        r"= Le\(", r"= Gt(",
+    ),
+    (
+        "exactEval_shr", "celox-sir-opt/src/optimizer/passes/analysis/exact_value.rs",
+        "| BinaryOp::Shr),", "| BinaryOp::Sar),",
+        sir_exact_rules.COMPUTE,
+        r", 11: bb", r", 12: bb",
+    ),
+    (
+        "exactEval_fits", "celox-sir-opt/src/optimizer/passes/analysis/exact_value.rs",
+        "value.bits() <= width", "value.bits() > width",
+        sir_exact_rules.TRUNCATE,
+        r"= Le\(", r"= Gt(",
+    ),
+    (
+        "exactEval_mask", "celox-sir-opt/src/optimizer/passes/analysis/exact_value.rs",
+        "value & ((BigUint", "value | ((BigUint",
+        sir_exact_rules.TRUNCATE,
+        r"BitAnd>::bitand", r"BitOr>::bitor",
+    ),
+    (
+        "exactEval_minus", "celox-sir-opt/src/optimizer/passes/analysis/exact_value.rs",
+        "width) - 1u8", "width) - 0u8",
+        sir_exact_rules.TRUNCATE,
+        r"1_u8", r"0_u8",
+    ),
+    (
+        "exactEval_root", "celox-sir-opt/src/optimizer/passes/analysis/exact_value.rs",
+        "vec![(root, false)]", "vec![(root, true)]",
+        sir_exact_rules.EVALUATE,
+        r"copy _2, const false", r"copy _2, const true",
+    ),
+    (
+        "exactEval_parent", "celox-sir-opt/src/optimizer/passes/analysis/exact_value.rs",
+        "pending.push((reg, true))", "pending.push((reg, false))",
+        sir_exact_rules.EVALUATE,
+        r"const true\);", r"const false);",
+    ),
+    (
+        "exactEval_child", "celox-sir-opt/src/optimizer/passes/analysis/exact_value.rs",
+        "pending.push((operand, false))", "pending.push((operand, true))",
+        sir_exact_rules.CHILD,
+        r"copy _2, const false", r"copy _2, const true",
+    ),
+    (
+        "exactEval_width", "celox-sir-opt/src/optimizer/passes/analysis/exact_value.rs",
+        "if width == 0", "if width != 0",
+        sir_exact_rules.COMPUTE,
+        r"= Eq\(", r"= Ne(",
+    ),
+    (
+        "exactEval_clear", "celox-sir-opt/src/optimizer/passes/analysis/exact_value.rs",
+        "if value.mask.is_zero()", "if value.payload.is_zero()",
+        sir_exact_rules.COMPUTE,
+        r"(= &\(\(\*_\d+\))\.1: num_bigint::BigUint\);", r"\1.0: num_bigint::BigUint);",
+    ),
+    (
+        "exactEval_literal", "celox-sir-opt/src/optimizer/passes/analysis/exact_value.rs",
+        "truncate(value.payload.clone()", "truncate(value.mask.clone()",
+        sir_exact_rules.COMPUTE,
+        r"(= &\(\*?[\w()*]+)\.0: num_bigint::BigUint\);", r"\1.1: num_bigint::BigUint);",
+    ),
+    (
+        "exactEval_mode", "celox-sir-opt/src/optimizer/passes/analysis/exact_value.rs",
+        "ty.is_signed(),\n                false,", "ty.is_signed(),\n                true,",
+        sir_exact_rules.COMPUTE,
+        r"(alu_binary\([^\n]+const )false", r"\1true",
+    ),
+    (
+        "exactEval_slice", "celox-sir-opt/src/optimizer/passes/analysis/exact_value.rs",
+        "get(src)? >> offset", "get(src)? << offset",
+        sir_exact_rules.COMPUTE,
+        r"Shr<&usize>>::shr", r"Shl<&usize>>::shl",
+    ),
+    (
+        "exactEval_shift", "celox-sir-opt/src/optimizer/passes/analysis/exact_value.rs",
+        "result << types", "result >> types",
+        sir_exact_rules.COMPUTE,
+        r"Shl<usize>>::shl", r"Shr<usize>>::shr",
+    ),
+    (
+        "exactEval_join", "celox-sir-opt/src/optimizer/passes/analysis/exact_value.rs",
+        "width()) | get(arg)", "width()) & get(arg)",
+        sir_exact_rules.COMPUTE,
+        r"BitOr<&num_bigint::BigUint>>::bitor", r"BitAnd<&num_bigint::BigUint>>::bitand",
+    ),
+    (
+        "exactEval_output", "celox-sir-opt/src/optimizer/passes/analysis/exact_value.rs",
+        "value.mask.is_zero().then_some(value.payload)", "value.payload.is_zero().then_some(value.payload)",
+        sir_exact_rules.COMPUTE,
+        r"(= &\(_\d+)\.1: num_bigint::BigUint\);", r"\1.0: num_bigint::BigUint);",
+    ),
+    (
+        "exactEval_payload", "celox-sir-opt/src/optimizer/passes/analysis/exact_value.rs",
+        "then_some(value.payload)", "then_some(value.mask)",
+        sir_exact_rules.COMPUTE,
+        r"(= move \(_\d+)\.0: num_bigint::BigUint\);", r"\1.1: num_bigint::BigUint);",
+    ),
     (
         "build_fresh", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
         "next = next.checked_add(1)?;", "next = next.checked_add(0)?;",
