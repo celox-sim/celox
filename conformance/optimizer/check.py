@@ -1056,6 +1056,32 @@ MODULES = {
         "successors", "same_rows", "same_graph", "same_marks", "shifted", "safe", "still_valid", "guards",
         "after_other_edits",
     ],
+    "SirLaneEffects": [
+        "ordinary_edit", "ordinary_code", "plain_effect", "no_indirect", "known_effects", "match_move",
+        "mismatch", "probe_edit", "publication_edit", "any_edit", "users", "publishes", "as_probe",
+        "private_iff", "failure_free", "effect_free", "retag_touch", "retag_clear", "extract", "prefix_mem",
+        "suffix_mem", "same_map", "inside", "still_basic", "still_between", "window", "still_inactive",
+        "all_known", "all_users", "all_touches", "allowed_again", "indexed", "still_candidate",
+        "snapshot_eq", "tagged", "tag_all", "snapshot_all", "snapshot_pair",
+    ],
+    "SirLaneBatch": ["separate", "no_choice", "chosen_object", "subset", "many", "dense_inputs"],
+    "SirLaneSelection": [
+        "cell_iff", "selected_iff", "target_iff", "distinct", "valid_slot", "key_eq", "keys_eq", "covers",
+        "stable_public", "exposes", "source", "all_inputs",
+    ],
+    "SirScratch": [
+        "base", "included", "extends_add", "extends_after", "store", "copy", "instruction", "body_match",
+        "extends_path", "extends_returned", "expose", "leaving", "edge", "piece", "front", "chain",
+        "surrounding",
+    ],
+    "SirScratchRewrite": [
+        "remote", "keep_mark", "different", "mark_address", "omitted", "add_edit", "allow_edit", "add_some",
+        "add_none", "marks", "reads_edit", "path_edit", "restore", "safe_edit", "same_returns", "cons",
+        "part", "one_list", "kernel_list",
+    ],
+    "SirScratchPublish": [
+        "later", "center", "splice", "compare", "event", "transition", "induction_step", "all_inputs",
+    ],
 }
 ALLOWED = {"propext", "Classical.choice", "Quot.sound"}
 

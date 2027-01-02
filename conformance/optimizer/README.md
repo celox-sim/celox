@@ -405,6 +405,12 @@ scheduling and the Rust frontend are outside this theorem.
 | [SIR publication operand checks](SirLaneDiscipline.lean) | Infer the action and address checks for a dense slot from the working-slot collector. Preserve unrelated operations including local arithmetic and trigger notifications. |
 | [Multiple SIR publication targets](SirLaneComposition.lean) | Factor simultaneous kernel edits by object, even when a pair has several targets. Prove order independence, absence of duplicate edits and preservation of request arities. |
 | [Independent SIR publication sites](SirLanePreservation.lean) | Prove stability of the instruction checks, the reachable flags and their transfer through a pair when other publication targets have already been rewritten. |
+| [Parallel SIR access stability](SirLaneEffects.lean) | Preserve candidate windows, access counts, publication sites and private exclusions for an object outside a simultaneous edit on ordinary lanes. |
+| [Parallel SIR batch publication](SirLaneBatch.lean) | Simulate any number of simultaneously selected dense objects and lane pairs under the original ordinary kernel's layout, private-storage and argument discipline. |
+| [Parallel SIR target discovery](SirLaneSelection.lean) | Recover all chosen objects from the source kernels and prove equality of the observable traces, exposing all addresses except private selected WORKING slots. |
+| [SIR private storage across unedited lanes](SirScratch.lean) | Track each overwritten bit on CFG paths, including loop back edges. Carry the bits defined on every returning path across lanes and stop on the first failure. |
+| [SIR scratch initialization under independent edits](SirScratchRewrite.lean) | Show that redirecting and removing operations on other objects preserves the path analysis and its inter-lane return sets. |
+| [SIR publication with reused private storage](SirScratchPublish.lean) | Derive parallel event and observation trace equality from definite initialization of private reads. Other events may stage and commit the same object in different units. |
 
 IEEE 1800-2023 §§4.6, 4.9.4 and 10.4.2 require sampling the right-hand side and the target before performing a nonblocking update. A sparse next-state object represents the previously stable contents with each staged write applied in execution order. Publication is untriggered and covers the whole object. This model assumes an event batch with no intervening writer of its stable objects.
 
