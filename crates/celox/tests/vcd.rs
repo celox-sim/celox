@@ -800,4 +800,76 @@ mod activity {
         );
         drop(sim);
     }
+
+    #[test]
+    fn test_trace_max_array_filters_large_unpacked_arrays() {
+        let code = r#"
+        module Top (
+            clk: input clock,
+            idx: input logic<6>,
+            a: input logic<8>,
+            b: output logic<8>,
+        ) {
+            var small_mem: logic<8>[4];
+            var large_mem: logic<8>[64];
+            always_ff (clk) {
+                small_mem[idx[1:0]] = a;
+                large_mem[idx] = a;
+            }
+            assign b = small_mem[idx[1:0]] ^ large_mem[idx];
+        }
+        "#;
+        let dir = tempfile::tempdir().unwrap();
+        for (ext, fst) in [("vcd", false), ("fst", true)] {
+            let names_for = |limit: Option<usize>, tag: &str| -> Vec<String> {
+                let path = dir.path().join(format!("{tag}.{ext}"));
+                let builder = SimulatorBuilder::new(code, "Top").trace_max_array(limit);
+                let builder = if fst {
+                    builder.fst(&path)
+                } else {
+                    builder.vcd(&path)
+                };
+                let mut sim = builder.build().unwrap();
+                sim.dump(0);
+                sim.flush_vcd().unwrap();
+                drop(sim);
+                let wave = wellen::simple::read(&path).unwrap();
+                let hierarchy = wave.hierarchy();
+                hierarchy
+                    .all_vars()
+                    .map(|v| hierarchy[v].name(hierarchy).to_string())
+                    .collect()
+            };
+
+            let all = names_for(None, "all");
+            assert!(all.iter().any(|n| n == "small_mem"), "{ext} all: {all:?}");
+            assert!(all.iter().any(|n| n == "large_mem"), "{ext} all: {all:?}");
+            assert!(all.iter().any(|n| n == "a"), "{ext} all: {all:?}");
+
+            let capped = names_for(Some(32), "cap32");
+            assert!(
+                capped.iter().any(|n| n == "small_mem"),
+                "{ext} cap32: {capped:?}"
+            );
+            assert!(
+                !capped.iter().any(|n| n == "large_mem"),
+                "{ext} cap32: {capped:?}"
+            );
+            assert!(capped.iter().any(|n| n == "a"), "{ext} cap32: {capped:?}");
+
+            let no_arrays = names_for(Some(0), "cap0");
+            assert!(
+                !no_arrays.iter().any(|n| n == "small_mem"),
+                "{ext} cap0: {no_arrays:?}"
+            );
+            assert!(
+                !no_arrays.iter().any(|n| n == "large_mem"),
+                "{ext} cap0: {no_arrays:?}"
+            );
+            assert!(
+                no_arrays.iter().any(|n| n == "a"),
+                "{ext} cap0: {no_arrays:?}"
+            );
+        }
+    }
 }

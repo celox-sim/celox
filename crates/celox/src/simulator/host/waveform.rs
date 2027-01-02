@@ -186,6 +186,13 @@ impl<B: SimBackend> Simulator<B> {
                 let Some(width) = self.waveform_width(address, signal.width) else {
                     continue;
                 };
+                if crate::simulator::vcd::exceeds_trace_max_array(
+                    &self.program.design,
+                    address,
+                    self.trace_max_array,
+                ) {
+                    continue;
+                }
                 descs.push(crate::VcdSignalDesc {
                     scope: scope.clone(),
                     name,

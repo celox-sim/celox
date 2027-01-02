@@ -264,6 +264,16 @@ impl<'a, Target> SimulatorBuilder<'a, Target> {
         self
     }
 
+    /// Exclude unpacked arrays with more than `max_elements` elements from
+    /// waveform dumps (VCD, FST, and `$dumpvars`).
+    ///
+    /// By default (`None`) every dumpable array is recorded. Passing `Some(0)`
+    /// excludes all unpacked arrays while keeping scalar and packed variables.
+    pub fn trace_max_array(mut self, max_elements: Option<usize>) -> Self {
+        self.options.trace_max_array = max_elements;
+        self
+    }
+
     /// Enable 4-state (0, 1, X, Z) simulation mode.
     /// Generate the trigger stores a timed [`crate::Simulation`] relies on.
     #[cfg(test)]
