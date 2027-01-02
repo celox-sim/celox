@@ -692,6 +692,7 @@ fn normalize_working_commits(
         .max()
         .unwrap_or(0);
     let mut fallback_definitions = HashMap::default();
+    let mut independent_writes = HashSet::default();
     for &block_id in block_order {
         let block = eu.blocks.get_mut(&block_id).unwrap();
         let old_instructions = std::mem::take(&mut block.instructions);
@@ -840,11 +841,31 @@ fn normalize_working_commits(
                         ));
                     }
                 }
-                instruction => instructions.push(instruction),
+                instruction => {
+                    // The applies above publish the current WORKING value.
+                    // Any other STABLE write, including a call, can change
+                    // the source of a seed without changing its snapshot.
+                    let writes = instruction
+                        .state_writes()
+                        .objects()
+                        .expect("working promotion excludes unknown state access");
+                    for address in writes {
+                        if address.region == STABLE_REGION
+                            && layout.segments.contains_key(&address.absolute_addr())
+                        {
+                            independent_writes.insert(address.absolute_addr());
+                        }
+                    }
+                    instructions.push(instruction);
+                }
             }
         }
         block.instructions = instructions;
     }
+    // Only defer a seed load to its uses when STABLE still holds that value.
+    // Otherwise forward the register loaded at the original commit.
+    fallback_definitions
+        .retain(|_, fragment| !independent_writes.contains(&fragment.addr.absolute_addr()));
     fallback_definitions
 }
 
