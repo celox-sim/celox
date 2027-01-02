@@ -104,6 +104,23 @@ pub(super) struct ExecutionArgs {
     /// totals without them.
     #[arg(long, value_name = "FILE", conflicts_with = "compile_only")]
     pub activation_profile: Option<PathBuf>,
+    /// Instrument native code with 64-bit block counters and write an offline
+    /// AOT PGO profile (`CELOXPGO`) to this file after the run.
+    #[arg(
+        long,
+        value_name = "FILE",
+        conflicts_with_all = ["compile_only", "pgo_profile_use", "native_image_input"]
+    )]
+    pub pgo_profile_generate: Option<PathBuf>,
+    /// Apply one or more offline AOT PGO profiles (`--pgo-profile-generate`)
+    /// directly during native compilation (repeatable; multiple files are
+    /// merged). Omits runtime online JIT-PGO blueprints and warmup overhead.
+    #[arg(
+        long,
+        value_name = "FILE",
+        conflicts_with_all = ["pgo_profile_generate", "native_image_input"]
+    )]
+    pub pgo_profile_use: Vec<PathBuf>,
     /// Record waveform changes at each simulation time step (VCD).
     #[arg(long, value_name = "FILE", conflicts_with = "compile_only")]
     pub vcd: Option<PathBuf>,
@@ -260,6 +277,8 @@ impl ExecutionArgs {
             )) || self.compile_only
                 || self.native_image_output.is_some()
                 || self.native_image_input.is_some()
+                || self.pgo_profile_generate.is_some()
+                || !self.pgo_profile_use.is_empty()
                 || cache_selects_native
                 || self.dump_ir_dir.is_some()
                 || self.dump_ir_and_run
@@ -321,6 +340,17 @@ impl ExecutionArgs {
         {
             return Err("native image options require --backend native".into());
         }
+        if self.native_image_input.is_some() && !self.pgo_profile_use.is_empty() {
+            return Err("--native-image-input cannot be combined with --pgo-profile-use".into());
+        }
+        if (self.pgo_profile_generate.is_some() || !self.pgo_profile_use.is_empty())
+            && !matches!(backend, Backend::Native)
+        {
+            return Err("offline PGO options require --backend native".into());
+        }
+        if self.pgo_profile_generate.is_some() && self.threads > 1 {
+            return Err("--pgo-profile-generate currently requires --threads 1".into());
+        }
         #[cfg(all(target_arch = "x86_64", feature = "arm64-codegen"))]
         if matches!(backend, Backend::Native) && !self.compile_only {
             return Err("AArch64 cross-codegen requires --compile-only on an x86-64 host".into());
@@ -347,6 +377,8 @@ pub(super) struct Options {
     pub(super) dump_settle_plan: Option<PathBuf>,
     pub(super) settle_profile: Option<PathBuf>,
     pub(super) activation_profile: Option<PathBuf>,
+    pub(super) pgo_profile_generate: Option<PathBuf>,
+    pub(super) native_pgo: celox::NativePgoMode,
     pub(super) vcd: Option<PathBuf>,
     pub(super) fst: Option<PathBuf>,
     pub(super) trace_max_array: Option<usize>,
@@ -583,6 +615,7 @@ pub(super) fn run(
     if opts.activation_profile.is_some() {
         builder = builder.activation_profile(true);
     }
+    builder = builder.native_pgo_mode(opts.native_pgo.clone());
     if let Some(path) = &opts.vcd {
         builder = builder.vcd(path);
     }
@@ -734,6 +767,18 @@ fn resolve_options(
         .use_hotspot(force_signals)
         .map_err(|message| RunError::InvalidConfiguration { message })?;
     cli.report_jit(force_signals, direct_jit);
+    let native_pgo = if cli.pgo_profile_generate.is_some() {
+        celox::NativePgoMode::Generate
+    } else if !cli.pgo_profile_use.is_empty() {
+        let profile = celox::NativePgoProfile::read_and_merge_paths(&cli.pgo_profile_use).map_err(
+            |error| RunError::InvalidConfigurationOwned {
+                message: format!("failed to load --pgo-profile-use: {error}"),
+            },
+        )?;
+        celox::NativePgoMode::Use(std::sync::Arc::new(profile))
+    } else {
+        celox::NativePgoMode::Auto
+    };
     Ok(Options {
         report: cli.report,
         direct_jit: direct_jit && cli.direct_jit(),
@@ -753,6 +798,8 @@ fn resolve_options(
         dump_settle_plan: cli.dump_settle_plan,
         settle_profile: cli.settle_profile,
         activation_profile: cli.activation_profile,
+        pgo_profile_generate: cli.pgo_profile_generate,
+        native_pgo,
         vcd: cli.vcd,
         fst: cli.fst,
         trace_max_array: cli.trace_max_array,
@@ -821,6 +868,30 @@ fn validate_options(opts: &mut Options) -> Result<(), RunError> {
     {
         return Err(RunError::InvalidConfiguration {
             message: "native image options require --backend native",
+        });
+    }
+    if opts.native_image_input.is_some() && matches!(opts.native_pgo, celox::NativePgoMode::Use(_))
+    {
+        return Err(RunError::InvalidConfiguration {
+            message: "--native-image-input cannot be combined with --pgo-profile-use",
+        });
+    }
+    if (opts.pgo_profile_generate.is_some()
+        || matches!(opts.native_pgo, celox::NativePgoMode::Use(_)))
+        && !matches!(opts.backend, Backend::Native)
+    {
+        return Err(RunError::InvalidConfiguration {
+            message: "offline PGO options require --backend native",
+        });
+    }
+    if opts.pgo_profile_generate.is_some() && opts.threads > 1 {
+        return Err(RunError::InvalidConfiguration {
+            message: "--pgo-profile-generate currently requires --threads 1",
+        });
+    }
+    if opts.pgo_profile_generate.is_some() && opts.dump_ir_dir.is_some() {
+        return Err(RunError::InvalidConfiguration {
+            message: "--pgo-profile-generate cannot be combined with --dump-ir-dir",
         });
     }
     if opts.native_image_input.is_some() && opts.dump_ir_dir.is_some() {
@@ -1164,6 +1235,24 @@ pub(super) fn write_settle_profile(
         ));
     }
     fs::write(path, out)
+}
+
+pub(super) fn write_pgo_profile(
+    path: Option<&std::path::Path>,
+    profile: Option<celox::NativePgoProfile>,
+) -> Result<(), String> {
+    let Some(path) = path else {
+        return Ok(());
+    };
+    let Some(profile) = profile else {
+        return Err(
+            "no offline PGO profile counters were collected (offline PGO generation requires native x86-64 codegen)"
+                .to_string(),
+        );
+    };
+    profile
+        .write_to_path(path)
+        .map_err(|error| format!("cannot write PGO profile {}: {error}", path.display()))
 }
 
 fn print_tiered_timeline(report: bool, test: &str, timing: TieredExecutionTiming) {

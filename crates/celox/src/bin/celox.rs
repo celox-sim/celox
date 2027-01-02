@@ -420,6 +420,17 @@ fn run_sv(
     let settle_profile = arguments.execution.settle_profile.is_some()
         || arguments.execution.activation_profile.is_some();
     let activation_profile = arguments.execution.activation_profile.is_some();
+    let native_pgo = if arguments.execution.pgo_profile_generate.is_some() {
+        celox::NativePgoMode::Generate
+    } else if !arguments.execution.pgo_profile_use.is_empty() {
+        let profile =
+            celox::NativePgoProfile::read_and_merge_paths(&arguments.execution.pgo_profile_use)
+                .map_err(|error| format!("failed to load --pgo-profile-use: {error}"))?;
+        celox::NativePgoMode::Use(std::sync::Arc::new(profile))
+    } else {
+        celox::NativePgoMode::Auto
+    };
+    let pgo_mode_key = build_cache::pgo_cache_key(&native_pgo);
 
     let mut native_image = if let Some(image) = preloaded_image {
         Some(image)
@@ -559,6 +570,7 @@ fn run_sv(
                 activation_profile,
                 trace_native,
                 has_dpi,
+                pgo_mode_key: pgo_mode_key.clone(),
             };
             sv_build_cache =
                 match build_cache::BuildCache::for_sv(&cache_dir, build_cache_max_size, &key) {
@@ -721,7 +733,8 @@ fn run_sv(
     };
     let builder = builder
         .settle_profile(settle_profile)
-        .activation_profile(activation_profile);
+        .activation_profile(activation_profile)
+        .native_pgo_mode(native_pgo);
     let builder = if let Some(path) = &arguments.execution.vcd {
         builder.vcd(path)
     } else if let Some(path) = &arguments.execution.fst {
@@ -941,6 +954,10 @@ fn run_sv(
                 Some(&simulation.scheduler_stats()),
             )
             .map_err(|error| format!("cannot write the activation profile: {error}"))?;
+            runner::write_pgo_profile(
+                arguments.execution.pgo_profile_generate.as_deref(),
+                simulation.pgo_profile(),
+            )?;
             // What dropping the simulation does outside its memory, then
             // leave its memory to the end of the process: freeing the program
             // of a large design takes seconds (see `Simulation::finish_outputs`).
@@ -1031,10 +1048,17 @@ fn check_coverage_output(flag: &str, path: &Path, arguments: &RunConfig) -> Resu
         ("--fst", &execution.fst),
         ("--settle-profile", &execution.settle_profile),
         ("--activation-profile", &execution.activation_profile),
+        ("--pgo-profile-generate", &execution.pgo_profile_generate),
         ("--dump-settle-plan", &execution.dump_settle_plan),
     ] {
         others.extend(path.as_deref().map(|path| (option, path)));
     }
+    others.extend(
+        execution
+            .pgo_profile_use
+            .iter()
+            .map(|path| ("--pgo-profile-use", path.as_path())),
+    );
     let report = file_identity(path);
     for (option, other) in others {
         if report.is_some() && file_identity(other) == report {
@@ -1761,6 +1785,11 @@ struct BuildArgs {
     #[arg(long, value_name = "CPU", value_parser = runner::parse_target_cpu)]
     target_cpu: Option<celox::NativeTargetCpu>,
 
+    /// Apply one or more offline AOT PGO profiles (`--pgo-profile-generate`)
+    /// directly during native compilation (repeatable; multiple files are merged).
+    #[arg(long, value_name = "FILE")]
+    pgo_profile_use: Vec<PathBuf>,
+
     /// Emit machine-readable `CELOX_BUILD_CACHE` status records.
     #[arg(long)]
     report: bool,
@@ -1801,6 +1830,7 @@ struct VpiBuildOptions {
     build_cache_dir: Option<PathBuf>,
     build_cache_max_size: Option<u64>,
     target_cpu: celox::NativeTargetCpu,
+    native_pgo: celox::NativePgoMode,
     report: bool,
 }
 
@@ -1823,10 +1853,18 @@ fn build(arguments: BuildArgs) -> Result<(), String> {
         arguments.build_cache_dir.as_deref(),
         arguments.no_build_cache,
     );
+    let native_pgo = if !arguments.pgo_profile_use.is_empty() {
+        let profile = celox::NativePgoProfile::read_and_merge_paths(&arguments.pgo_profile_use)
+            .map_err(|error| format!("failed to load --pgo-profile-use: {error}"))?;
+        celox::NativePgoMode::Use(std::sync::Arc::new(profile))
+    } else {
+        celox::NativePgoMode::Auto
+    };
     let vpi_opts = VpiBuildOptions {
         build_cache_dir,
         build_cache_max_size,
         target_cpu,
+        native_pgo,
         report: arguments.report,
     };
     let design = resolve_design(arguments.design);
@@ -1947,6 +1985,7 @@ fn compile_native_design(
                 activation_profile: false,
                 trace_native: false,
                 has_dpi: false,
+                pgo_mode_key: build_cache::pgo_cache_key(&vpi_opts.native_pgo),
             };
             match build_cache::BuildCache::for_sv(cache_dir, vpi_opts.build_cache_max_size, &key) {
                 Ok(cache) => Some(cache),
@@ -2023,6 +2062,7 @@ fn compile_native_design(
         // compiling an untimed image and repeating analysis and optimization
         // when that builder discovers a process.
         let simulation = configure_sv(design, builder, vpi_opts.target_cpu)
+            .native_pgo_mode(vpi_opts.native_pgo.clone())
             .compile_native()
             .map_err(|error| format!("compilation failed:\n{error}"))?;
         report_warnings(simulation.warnings())?;
@@ -2040,6 +2080,7 @@ fn compile_native_design(
         return Err("pass .sv/.v sources, or one .veryl project entry file".to_string());
     }
     let opt_level = design.opt_level.unwrap_or(celox::OptLevel::O1);
+    let pgo_mode_key = build_cache::pgo_cache_key(&vpi_opts.native_pgo);
     let cache = if let Some(cache_dir) = &vpi_opts.build_cache_dir {
         match build_cache::BuildCache::for_veryl_vpi(
             cache_dir,
@@ -2048,6 +2089,7 @@ fn compile_native_design(
             design,
             opt_level,
             vpi_opts.target_cpu,
+            &pgo_mode_key,
         ) {
             Ok(cache) => Some(cache),
             Err(error) => {
@@ -2080,7 +2122,7 @@ fn compile_native_design(
             );
         }
     }
-    let (image, warnings) = celox::vpi::driver::compile_native_image_with_state(
+    let (image, warnings) = celox::vpi::driver::compile_native_image_with_pgo(
         &design.sources[0],
         &design.top,
         design.diagnostics.clone(),
@@ -2090,6 +2132,7 @@ fn compile_native_design(
         &design.parameters,
         design.four_state.unwrap_or(false),
         vpi_opts.target_cpu,
+        vpi_opts.native_pgo.clone(),
     )?;
     report_warnings(&warnings)?;
     if let Some(cache) = &cache {

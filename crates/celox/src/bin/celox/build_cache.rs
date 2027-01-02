@@ -63,6 +63,7 @@ pub(super) struct SvBuildCacheKey<'a> {
     pub activation_profile: bool,
     pub trace_native: bool,
     pub has_dpi: bool,
+    pub pgo_mode_key: String,
 }
 
 pub(super) enum SvCacheSources<'a> {
@@ -201,6 +202,18 @@ fn file_hash(path: &Path) -> io::Result<String> {
         hash.update(&buffer[..n]);
     }
     Ok(hash.finalize().to_hex().to_string())
+}
+
+/// Build-cache key component describing the active offline AOT PGO mode.
+pub(super) fn pgo_cache_key(mode: &celox::NativePgoMode) -> String {
+    match mode {
+        celox::NativePgoMode::Auto => "auto".to_string(),
+        celox::NativePgoMode::Generate => "generate".to_string(),
+        celox::NativePgoMode::Use(profile) => {
+            let hot_pct = env::var("CELOX_PGO_HOT_PCT").unwrap_or_default();
+            format!("use:{:016x}:{hot_pct}", profile.content_hash())
+        }
+    }
 }
 
 fn hash_native_bit_pack(hash: &mut blake3::Hasher) {
@@ -661,14 +674,15 @@ impl BuildCache {
         field(
             &mut hash,
             format!(
-                "{}:{}:{}:{}:{:?}:{}:{}",
+                "{}:{}:{}:{}:{:?}:{}:{}:{}",
                 opts.opt_level.as_str(),
                 opts.four_state,
                 opts.native_memory_width,
                 opts.x86_slp,
                 opts.pass_overrides,
                 opts.threads,
-                opts.always_partition
+                opts.always_partition,
+                pgo_cache_key(&opts.native_pgo),
             )
             .as_bytes(),
         );
@@ -760,7 +774,7 @@ impl BuildCache {
         field(
             &mut hash,
             format!(
-                "{}:{}:{}:{}:{}:{}:{:?}:{}:{}:{}:{}:{}:{}:{}",
+                "{}:{}:{}:{}:{}:{}:{:?}:{}:{}:{}:{}:{}:{}:{}:{}",
                 key.opt_level.as_str(),
                 key.four_state,
                 key.threads,
@@ -775,6 +789,7 @@ impl BuildCache {
                 key.activation_profile,
                 key.trace_native,
                 key.has_dpi,
+                key.pgo_mode_key,
             )
             .as_bytes(),
         );
@@ -839,6 +854,7 @@ impl BuildCache {
         design: &Design,
         opt_level: OptLevel,
         target_cpu: NativeTargetCpu,
+        pgo_mode_key: &str,
     ) -> Result<Self, String> {
         let mut hash = blake3::Hasher::new();
         field(&mut hash, VERYL_VPI_MAGIC);
@@ -859,13 +875,14 @@ impl BuildCache {
         field(
             &mut hash,
             format!(
-                "{}:{}:{:?}:{:?}:{:?}:{}",
+                "{}:{}:{:?}:{:?}:{:?}:{}:{}",
                 opt_level.as_str(),
                 design.four_state.unwrap_or(false),
                 design.parameters,
                 design.diagnostics,
                 design.signal_access,
                 design.legacy_empty_reductions,
+                pgo_mode_key,
             )
             .as_bytes(),
         );
