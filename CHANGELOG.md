@@ -66,6 +66,7 @@
 * feat(native): add offline AOT PGO profile format, compilation, and runtime API by @tignear in https://github.com/celox-sim/celox/pull/8006
 * feat(cli): add --pgo-profile-generate and --pgo-profile-use flags by @tignear in https://github.com/celox-sim/celox/pull/8007
 * fix(native): gate AOT PGO regalloc and hotspot fields on non-x86 targets by @tignear in https://github.com/celox-sim/celox/pull/8013
+* fix(native): gate runtime AOT PGO decoders to native x86-64 hosts by @tignear in https://github.com/celox-sim/celox/pull/8018
 
 
 **Full Changelog**: https://github.com/celox-sim/celox/compare/v0.20.0...v0.20.1
