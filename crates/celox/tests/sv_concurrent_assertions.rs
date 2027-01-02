@@ -788,6 +788,57 @@ endmodule"#;
     }
 }
 
+/// A modport naming a clocking block also builds the interface contract.
+/// Bind each use of a property with untyped formals in its own interface
+/// instance (IEEE 1800-2023 16.12, 25.3).
+#[test]
+fn clocking_modports_keep_interface_property_arguments() {
+    let source = r#"`timescale 1ns/1ns
+interface Link(input bit clk, rst_n);
+    bit req, taken, tag;
+    bit [7:0] data;
+    int with_tag, data_only;
+    clocking cb @(posedge clk);
+        input req, data;
+    endclocking
+    modport observer(clocking cb);
+    property hold(valid, ready, payload);
+        @(posedge clk) disable iff (!rst_n)
+            valid && !ready |=> valid && $stable(payload);
+    endproperty
+    data_check: assert property (hold(req, taken, {data,tag})) else with_tag++;
+    req_check: assert property (hold(req, taken, data)) else data_only++;
+endinterface
+module Top(output int a_with_tag, a_data_only, b_with_tag, b_data_only);
+    bit clk, rst_n;
+    Link a(clk, rst_n), b(clk, rst_n);
+    always #5 clk = ~clk;
+    initial begin
+        a.req = 1; b.req = 1;
+        #10 a.data = 4; rst_n = 1;
+        #10 a.tag = 1; b.req = 0;
+        #10 a.taken = 1;
+        #10 a.req = 0;
+        #10 a_with_tag = a.with_tag; a_data_only = a.data_only;
+        b_with_tag = b.with_tag; b_data_only = b.data_only;
+    end
+endmodule"#;
+    let mut sim = celox::Simulation::from_sv_sources(vec![(source, Path::new("hold.sv"))], "Top")
+        .build()
+        .unwrap();
+    sim.run_until(51).unwrap();
+    // The first change occurs under reset. At the third edge only the
+    // tag changes on a, while b drops its request before acceptance.
+    for (signal, expected) in [
+        ("a_with_tag", 1u32),
+        ("a_data_only", 0),
+        ("b_with_tag", 1),
+        ("b_data_only", 1),
+    ] {
+        assert_eq!(sim.get(sim.signal(signal)), expected.into(), "{signal}");
+    }
+}
+
 #[test]
 fn property_clock_changes_follow_the_bound_actual() {
     let source = r#"`timescale 1ns/1ns

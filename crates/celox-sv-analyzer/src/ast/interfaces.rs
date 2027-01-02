@@ -4188,7 +4188,9 @@ impl InterfaceDecl {
                         self.name
                     )));
                 }
-                "assert" | "assume" | "cover" => self.items.push(Item::Process(span)),
+                // Property templates with arguments retain their token
+                // range. The parser expands each use in the assertion.
+                "property" | "assert" | "assume" | "cover" => self.items.push(Item::Process(span)),
                 "bind" | "alias" | "restrict" => {
                     return Err(unsupported(format!(
                         "instantiation, assertion, or alias in interface `{}`",
