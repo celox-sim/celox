@@ -18,6 +18,8 @@ import process_rules
 import builder_rules
 import cofactor_rules
 import x86_bound_rules
+import sir_scatter_apply_rules
+import sir_scatter_plan_rules
 import sir_low_slice_rules
 import sir_selector_rules
 import sir_exact_rules
@@ -209,7 +211,21 @@ MODULES = {
         "selector_nonzero", "selector_extent", "selector_fit", "sliceMatch_base", "sliceMatch_match",
         "sliceMatch_direct", "sliceMatch_initial", "sliceMatch_range", "sliceMatch_size", "sliceMatch_slice",
         "sliceMatch_shift", "sliceMatch_distance", "sliceMatch_mask", "sliceMatch_align", "sliceMatch_merge",
-        "sliceMatch_test", "sliceMatch_finish", "sliceMatch_ones",
+        "sliceMatch_test", "sliceMatch_finish", "sliceMatch_ones", "scatterPlan_effects",
+        "scatterPlan_capture", "scatterPlan_zero", "scatterPlan_index", "scatterPlan_start",
+        "scatterPlan_width", "scatterPlan_packed", "scatterPlan_trigger", "scatterPlan_observer",
+        "scatterPlan_sameBlock", "scatterPlan_order", "scatterPlan_minParts", "scatterPlan_nonzero",
+        "scatterPlan_equal", "scatterPlan_product", "scatterPlan_total", "scatterPlan_clear",
+        "scatterPlan_gateMask", "scatterPlan_selector", "scatterPlan_bits", "scatterPlan_range",
+        "scatterPlan_last", "scatterPlan_stride", "scatterPlan_gate", "scatterPlan_keyReg",
+        "scatterPlan_replacement", "scatterPlan_literal", "scatterPlan_root", "scatterPlan_interval",
+        "scatterPlan_base", "scatterPlan_size", "scatterPlan_past", "scatterPlan_element",
+        "scatterPlan_align", "scatterPlan_consistent", "scatterPlan_gateWidth", "scatterPlan_gateSigned",
+        "scatterPlan_dynamic", "scatterPlan_suffix", "scatterPlan_slots", "scatterPlan_limit",
+        "scatterPlan_testId", "scatterPlan_writeId", "scatterPlan_benefit", "applyScatter_counts",
+        "applyScatter_mode", "applyScatter_tail", "applyScatter_suffix", "applyScatter_first",
+        "applyScatter_entry", "applyScatter_dynamic", "applyScatter_join", "applyScatter_step",
+        "applyScatter_last", "applyScatter_next", "applyScatter_done",
     ],
     "SirEquivalence": [
         "projected_parity", "valid_optimize", "bypass_empty_jump", "optimizer_correct", "divergence",
@@ -221,8 +237,8 @@ MODULES = {
         "budget",
     ],
     "SirSimulation": [
-        "aligned", "stutter_sound", "lockstep_sound", "equivalent_aligned", "equivalent_on",
-        "equivalent_of_units",
+        "aligned", "stutter_sound", "lockstep_sound", "executable_traces", "equivalent_aligned",
+        "equivalent_on", "equivalent_of_units",
     ],
     "Worklist": ["mark_eq_run", "mark_spec", "same_live", "lookup_eq", "lookup_or_inputs"],
     "SirDce": [
@@ -1196,6 +1212,19 @@ MODULES = {
         "finish_ok", "resolve_ok", "low_ok", "mux_ok", "simple_ok", "gated_ok", "guarded_match",
         "direct_match", "all_lanes",
     ],
+    "SirScatterPlan": [
+        "candidate_ok", "collect_ok", "sinks_ok", "arrays", "inputs_clear", "at_lane", "pack_one",
+        "lanes_ok", "packed_parts", "direct_ok", "maximum_eq", "dimensions_ok", "recover_ok", "stored",
+        "write_same", "all_inputs",
+    ],
+    "SirScatterBlocks": [
+        "fresh", "identifies", "distinct", "bounded", "initial_eq", "next_eq", "suffix", "tail", "dispatch",
+        "branch_eq", "edited", "aligned_iff", "no_tail", "allocation_ok", "inline", "execute_chain",
+    ],
+    "SirScatterPass": [
+        "at_store", "required_store", "read_packed", "split", "installed", "outside", "at_prefix", "region",
+        "returns", "packs", "covers", "install_ok", "all_inputs",
+    ],
 }
 ALLOWED = {"propext", "Classical.choice", "Quot.sound"}
 
@@ -1267,6 +1296,342 @@ CIRCULAR_APPLY = "celox-sir-opt/src/optimizer/passes/dataflow/pass_circular_prio
 X86_DEDUP = "constants::constant_dedup"
 REGION_ROOT = "celox-sir-opt/src/optimizer/passes/control_flow/pass_guarded_region_sinking.rs"
 MUTATIONS = [
+    (
+        "applyScatter_counts", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "blocks.static_updates.len() != plan.rewrite.static_updates.len()", "blocks.static_updates.len() == plan.rewrite.static_updates.len()",
+        sir_scatter_apply_rules.CHECK,
+        r"Ne\(", r"Eq(",
+    ),
+    (
+        "applyScatter_mode", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "conditional.is_none() && !plan.rewrite.static_updates.is_empty()", "conditional.is_some() && !plan.rewrite.static_updates.is_empty()",
+        sir_scatter_apply_rules.APPLY,
+        r"::is_none\(", r"::is_some(",
+    ),
+    (
+        "applyScatter_tail", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "conditional.is_none() && !plan.rewrite.static_updates.is_empty()", "conditional.is_none() && plan.rewrite.static_updates.is_empty()",
+        sir_scatter_apply_rules.APPLY,
+        r"(StaticUpdate>::is_empty\([^\n]+\n\s*\}\s*bb\d+: \{\s*switchInt\(move _\d+\) -> \[)0:", r"\g<1>1:",
+    ),
+    (
+        "applyScatter_suffix", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "let suffix_start = plan.store_index + plan.store_count", "let suffix_start = plan.store_index - plan.store_count",
+        sir_scatter_apply_rules.APPLY,
+        r"AddWithOverflow\(copy (_\d+), copy (_\d+)\)", r"SubWithOverflow(copy \1, copy \2)",
+    ),
+    (
+        "applyScatter_first", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        ".first()\n            .map_or(blocks.suffix, |(decision, _)| *decision)", ".first()\n            .map_or(blocks.dynamic_update, |(decision, _)| *decision)",
+        sir_scatter_apply_rules.APPLY,
+        r"(::first\(copy _\d+\)[^;]+;\s*\}\s*bb\d+: \{\s*_\d+ = copy \(_\d+\.)1(?=: celox_sir::BlockId)", r"\g<1>0",
+    ),
+    (
+        "applyScatter_entry", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        ".first()\n            .map_or(blocks.suffix, |(decision, _)| *decision)", ".first()\n            .map_or(blocks.suffix, |(_, decision)| *decision)",
+        sir_scatter_apply_rules.FIRST,
+        r"\.0: celox_sir::BlockId", r".1: celox_sir::BlockId",
+    ),
+    (
+        "applyScatter_dynamic", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "true_block: (blocks.dynamic_update, Vec::new())", "true_block: (blocks.suffix, Vec::new())",
+        sir_scatter_apply_rules.APPLY,
+        r"(= move _\d+;\s*_\d+ = copy \(_\d+\.)0(?=: celox_sir::BlockId)", r"\g<1>1",
+    ),
+    (
+        "applyScatter_join", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "instructions: plan.rewrite.update,\n                terminator: SIRTerminator::Jump(blocks.suffix", "instructions: plan.rewrite.update,\n                terminator: SIRTerminator::Jump(blocks.dynamic_update",
+        sir_scatter_apply_rules.APPLY,
+        r"(\.2: (?:std::vec::)?Vec<celox_sir::SIRInstruction<[^;]+;\s*_\d+ = copy \(_\d+\.)1(?=: celox_sir::BlockId)", r"\g<1>0",
+    ),
+    (
+        "applyScatter_step", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        ".get(index + 1)\n                .map_or(blocks.suffix, |(decision, _)| *decision)", ".get(index + 2)\n                .map_or(blocks.suffix, |(decision, _)| *decision)",
+        sir_scatter_apply_rules.APPLY,
+        r"AddWithOverflow\(copy (_\d+), const 1_usize", r"AddWithOverflow(copy \1, const 2_usize",
+    ),
+    (
+        "applyScatter_last", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        ".get(index + 1)\n                .map_or(blocks.suffix, |(decision, _)| *decision)", ".get(index + 1)\n                .map_or(blocks.dynamic_update, |(decision, _)| *decision)",
+        sir_scatter_apply_rules.APPLY,
+        r"(::get::<usize>\([^;]+;\s*\}\s*bb\d+: \{\s*_\d+ = copy \(_\d+\.)1(?=: celox_sir::BlockId)", r"\g<1>0",
+    ),
+    (
+        "applyScatter_next", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        ".get(index + 1)\n                .map_or(blocks.suffix, |(decision, _)| *decision)", ".get(index + 1)\n                .map_or(blocks.suffix, |(_, decision)| *decision)",
+        sir_scatter_apply_rules.NEXT,
+        r"\.0: celox_sir::BlockId", r".1: celox_sir::BlockId",
+    ),
+    (
+        "applyScatter_done", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "instructions: static_update.stores,\n                    terminator: SIRTerminator::Jump(blocks.suffix", "instructions: static_update.stores,\n                    terminator: SIRTerminator::Jump(blocks.dynamic_update",
+        sir_scatter_apply_rules.APPLY,
+        r"(\.1: (?:std::vec::)?Vec<celox_sir::SIRInstruction<[^;]+;\s*_\d+ = copy \(_\d+\.)1(?=: celox_sir::BlockId)", r"\g<1>0",
+    ),
+    (
+        "scatterPlan_effects", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "!triggers.is_empty()", "triggers.is_empty()",
+        sir_scatter_plan_rules.PLAN,
+        r"(TriggerIdWithKind>::is_empty\(copy _\d+\) -> \[return: bb\d+, unwind continue\];\s*\}\s*bb\d+: \{\s*switchInt\(move _\d+\) -> \[)0:", r"\g<1>1:",
+    ),
+    (
+        "scatterPlan_capture", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "!capture_sites.is_empty() || *width == 0", "capture_sites.is_empty() || *width == 0",
+        sir_scatter_plan_rules.PLAN,
+        r"(<u32>::is_empty\(copy _\d+\) -> \[return: bb\d+, unwind continue\];\s*\}\s*bb\d+: \{\s*switchInt\(move _\d+\) -> \[)0:", r"\g<1>1:",
+    ),
+    (
+        "scatterPlan_zero", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "!capture_sites.is_empty() || *width == 0", "!capture_sites.is_empty() || *width != 0",
+        sir_scatter_plan_rules.PLAN,
+        r"(= copy \(\*_\d+\);\s*_\d+ = )Eq(?=\(move _\d+, const 0_usize)", r"\g<1>Ne",
+    ),
+    (
+        "scatterPlan_index", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "let store_end = store_index.checked_add(store_count)?", "let store_end = store_index.checked_mul(store_count)?",
+        sir_scatter_plan_rules.PLAN,
+        r"checked_add\(copy _3, copy", r"checked_mul(copy _3, copy",
+    ),
+    (
+        "scatterPlan_start", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "candidate_start != destination_start", "candidate_start == destination_start",
+        sir_scatter_plan_rules.PLAN,
+        r"(Vec<u32>\);\s*_\d+ = &_\d+;\s*_\d+ = &_\d+;\s*_\d+ = <&usize as PartialEq>::)ne", r"\g<1>eq",
+    ),
+    (
+        "scatterPlan_width", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "candidate_width != width", "candidate_width == width",
+        sir_scatter_plan_rules.PLAN,
+        r"(bb\d+: \{\s*_\d+ = &_\d+;\s*_\d+ = &_\d+;\s*_\d+ = <&usize as PartialEq>::)ne", r"\g<1>eq",
+    ),
+    (
+        "scatterPlan_packed", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "candidate_packed != packed", "candidate_packed == packed",
+        sir_scatter_plan_rules.PLAN,
+        r"(<&celox_sir::RegisterId as PartialEq>::)ne", r"\g<1>eq",
+    ),
+    (
+        "scatterPlan_trigger", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "!candidate_triggers.is_empty()", "candidate_triggers.is_empty()",
+        sir_scatter_plan_rules.PLAN,
+        r"(TriggerIdWithKind>::is_empty\(copy _\d+\) -> \[return: bb\d+, unwind: bb\d+\];\s*\}\s*bb\d+: \{\s*switchInt\(move _\d+\) -> \[)0:", r"\g<1>1:",
+    ),
+    (
+        "scatterPlan_observer", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "!candidate_capture_sites.is_empty()", "candidate_capture_sites.is_empty()",
+        sir_scatter_plan_rules.PLAN,
+        r"(<u32>::is_empty\(copy _\d+\) -> \[return: bb\d+, unwind: bb\d+\];\s*\}\s*bb\d+: \{\s*switchInt\(move _\d+\) -> \[)0:", r"\g<1>1:",
+    ),
+    (
+        "scatterPlan_sameBlock", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "concat_site.block != block.id", "concat_site.block == block.id",
+        sir_scatter_plan_rules.PLAN,
+        r"(BlockId as PartialEq>::)ne", r"\g<1>eq",
+    ),
+    (
+        "scatterPlan_order", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "concat_site.index >= store_index", "concat_site.index > store_index",
+        sir_scatter_plan_rules.PLAN,
+        r"Ge\(move (_\d+), copy _3\)", r"Gt(move \1, copy _3)",
+    ),
+    (
+        "scatterPlan_minParts", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "if lanes.len() < 2", "if lanes.len() < 3",
+        sir_scatter_plan_rules.PLAN,
+        r"Lt\(move (_\d+), const 2_usize", r"Lt(move \1, const 3_usize",
+    ),
+    (
+        "scatterPlan_nonzero", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "if lane_width == 0\n        || lanes", "if lane_width != 0\n        || lanes",
+        sir_scatter_plan_rules.PLAN,
+        r"Eq(\(copy _\d+, const 0_usize\)[\s\S]{1,300}?<Vec<celox_sir::RegisterId> as Deref>)", r"Ne\1",
+    ),
+    (
+        "scatterPlan_equal", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "|lane| eu.register_map.get(lane).map(RegisterType::width) != Some(lane_width)", "|lane| eu.register_map.get(lane).map(RegisterType::width) == Some(lane_width)",
+        sir_scatter_plan_rules.PART,
+        r"(<Option<usize> as PartialEq>::)ne", r"\g<1>eq",
+    ),
+    (
+        "scatterPlan_product", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "lane_width.checked_mul(lanes.len())? != *width", "lane_width.checked_add(lanes.len())? != *width",
+        sir_scatter_plan_rules.PLAN,
+        r"(::<celox_sir::RegisterId>::len\(copy _\d+\)[\s\S]{1,176}?impl usize>::)checked_mul", r"\g<1>checked_add",
+    ),
+    (
+        "scatterPlan_total", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "lane_width.checked_mul(lanes.len())? != *width", "lane_width.checked_mul(lanes.len())? == *width",
+        sir_scatter_plan_rules.PLAN,
+        r"(as Continue\).0: usize\);\s*_\d+ = copy \(\*_\d+\);\s*_\d+ = )Ne(?=\(copy _\d+, move _\d+\))", r"\g<1>Eq",
+    ),
+    (
+        "scatterPlan_clear", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "clear.is_some_and(|known| {\n        !known.contains(&first.selector)", "clear.is_none_or(|known| {\n        !known.contains(&first.selector)",
+        sir_scatter_plan_rules.PLAN,
+        r"(Option::<&std::collections::HashSet<[^;\n]+?>::)is_some_and", r"\g<1>is_none_or",
+    ),
+    (
+        "scatterPlan_gateMask", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "first.gate.is_some_and(|gate| !known.contains(&gate))", "first.gate.is_none_or(|gate| !known.contains(&gate))",
+        sir_scatter_plan_rules.MASK,
+        r"is_some_and", r"is_none_or",
+    ),
+    (
+        "scatterPlan_selector", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "selector_width == 0 || selector_width > 64", "selector_width != 0 || selector_width > 64",
+        sir_scatter_plan_rules.PLAN,
+        r"Eq(\(copy (_\d+), const 0_usize\)[\s\S]{1,164}?Gt\(copy \2, const 64_usize)", r"Ne\1",
+    ),
+    (
+        "scatterPlan_bits", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "selector_width == 0 || selector_width > 64", "selector_width == 0 || selector_width >= 64",
+        sir_scatter_plan_rules.PLAN,
+        r"Gt\(copy (_\d+), const 64_usize", r"Ge(copy \1, const 64_usize",
+    ),
+    (
+        "scatterPlan_range", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "matches.len().checked_sub(1)?", "matches.len().checked_sub(2)?",
+        sir_scatter_plan_rules.PLAN,
+        r"checked_sub\(move (_\d+), const 1_usize", r"checked_sub(move \1, const 2_usize",
+    ),
+    (
+        "scatterPlan_last", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "if last_key > maximum_key", "if last_key >= maximum_key",
+        sir_scatter_plan_rules.PLAN,
+        r"(as Continue\)\.0: u64\);\s*_\d+ = copy _\d+;\s*_\d+ = )Gt", r"\1Ge",
+    ),
+    (
+        "scatterPlan_stride", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "let lane_offset = lane_width.checked_mul(lane)?", "let lane_offset = lane_width.checked_add(lane)?",
+        sir_scatter_plan_rules.PLAN,
+        r"(LaneMatch\);\s*_\d+ = core::num::<impl usize>::)checked_mul", r"\1checked_add",
+    ),
+    (
+        "scatterPlan_gate", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "matched.gate != gate", "matched.gate == gate",
+        sir_scatter_plan_rules.PLAN,
+        r"(RegisterId> as PartialEq>::)ne", r"\g<1>eq",
+    ),
+    (
+        "scatterPlan_keyReg", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "matched.selector != first.selector", "matched.selector == first.selector",
+        sir_scatter_plan_rules.PLAN,
+        r"(\.1: celox_sir::RegisterId\);\s*_\d+ = <celox_sir::RegisterId as PartialEq>::)ne", r"\g<1>eq",
+    ),
+    (
+        "scatterPlan_replacement", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "matched.value != value", "matched.value == value",
+        sir_scatter_plan_rules.PLAN,
+        r"(\.3: celox_sir::RegisterId\);\s*_\d+ = &_\d+;\s*_\d+ = <celox_sir::RegisterId as PartialEq>::)ne", r"\g<1>eq",
+    ),
+    (
+        "scatterPlan_literal", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "matched.key != first.key.checked_add", "matched.key == first.key.checked_add",
+        sir_scatter_plan_rules.PLAN,
+        r"(as Continue\).0: u64\);\s*_\d+ = )Ne", r"\g<1>Eq",
+    ),
+    (
+        "scatterPlan_root", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "matched.base.root != base_root", "matched.base.root == base_root",
+        sir_scatter_plan_rules.PLAN,
+        r"(\.0: celox_sir::RegisterId\);\s*_\d+ = &_\d+;\s*_\d+ = <celox_sir::RegisterId as PartialEq>::)ne", r"\g<1>eq",
+    ),
+    (
+        "scatterPlan_interval", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "matched.base.offset != base_start.checked_add", "matched.base.offset == base_start.checked_add",
+        sir_scatter_plan_rules.PLAN,
+        r"(as Continue\).0: usize\);\s*_\d+ = )Ne(?=\(move _\d+, copy _\d+)", r"\g<1>Eq",
+    ),
+    (
+        "scatterPlan_base", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "matched.base.offset != base_start.checked_add(lane_offset)", "matched.base.offset != base_start.checked_mul(lane_offset)",
+        sir_scatter_plan_rules.PLAN,
+        r"(\.1: usize\);\s*_\d+ = core::num::<impl usize>::)checked_add", r"\g<1>checked_mul",
+    ),
+    (
+        "scatterPlan_size", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "if eu.register_map.get(&value)?.width() != lane_width", "if eu.register_map.get(&value)?.width() == lane_width",
+        sir_scatter_plan_rules.PLAN,
+        r"(RegisterType::width\(copy _\d+\) -> \[return: (bb\d+)[\s\S]{1,420}?\2: \{\s*_\d+ = )Ne", r"\1Eq",
+    ),
+    (
+        "scatterPlan_past", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "base_start.checked_add(*width)? > eu.register_map.get(&base_root)", "base_start.checked_add(*width)? >= eu.register_map.get(&base_root)",
+        sir_scatter_plan_rules.PLAN,
+        r"(RegisterType::width\(copy _\d+\) -> \[return: (bb\d+)[\s\S]{1,420}?\2: \{\s*_\d+ = )Gt", r"\1Ge",
+    ),
+    (
+        "scatterPlan_element", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "element_width != lane_width", "element_width == lane_width",
+        sir_scatter_plan_rules.PLAN,
+        r"(as Some\).0: usize\);\s*_\d+ = )Ne", r"\g<1>Eq",
+    ),
+    (
+        "scatterPlan_align", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "destination_start % element_width != 0", "destination_start % element_width == 0",
+        sir_scatter_plan_rules.PLAN,
+        r"Ne\(move (_\d+), const 0_usize", r"Eq(move \1, const 0_usize",
+    ),
+    (
+        "scatterPlan_consistent", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "|&candidate| candidate != element_width", "|&candidate| candidate == element_width",
+        sir_scatter_plan_rules.ARRAY,
+        r"Ne\(", r"Eq(",
+    ),
+    (
+        "scatterPlan_gateWidth", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "width: 1,\n                signed: false\n            })\n        )", "width: 2,\n                signed: false\n            })\n        )",
+        sir_scatter_plan_rules.PLAN,
+        r"(as Bit\)\.0: usize\)\) -> \[)1:", r"\g<1>2:",
+    ),
+    (
+        "scatterPlan_gateSigned", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "width: 1,\n                signed: false\n            })\n        )", "width: 1,\n                signed: true\n            })\n        )",
+        sir_scatter_plan_rules.PLAN,
+        r"(as Bit\)\.1: bool\)\) -> \[)0:", r"\g<1>1:",
+    ),
+    (
+        "scatterPlan_dynamic", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "let dynamic_update = max_block.checked_add(1)?", "let dynamic_update = max_block.checked_add(2)?",
+        sir_scatter_plan_rules.PLAN,
+        r"checked_add\(copy (_\d+), const 1_usize", r"checked_add(copy \1, const 2_usize",
+    ),
+    (
+        "scatterPlan_suffix", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "let suffix = max_block.checked_add(2)?", "let suffix = max_block.checked_add(1)?",
+        sir_scatter_plan_rules.PLAN,
+        r"checked_add\(copy (_\d+), const 2_usize", r"checked_add(copy \1, const 1_usize",
+    ),
+    (
+        "scatterPlan_slots", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "checked_add(rewrite.static_updates.len().checked_mul(2)?)?", "checked_add(rewrite.static_updates.len().checked_mul(1)?)?",
+        sir_scatter_plan_rules.PLAN,
+        r"checked_mul\(move (_\d+), const 2_usize", r"checked_mul(move \1, const 1_usize",
+    ),
+    (
+        "scatterPlan_limit", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "if last > u32::MAX as usize", "if last >= u32::MAX as usize",
+        sir_scatter_plan_rules.PLAN,
+        r"(impl u32>::MAX as usize \(IntToInt\);\s*_\d+ = )Gt", r"\g<1>Ge",
+    ),
+    (
+        "scatterPlan_testId", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "let decision = max_block.checked_add(3 + index * 2)?", "let decision = max_block.checked_add(4 + index * 2)?",
+        sir_scatter_plan_rules.LABEL,
+        r"AddWithOverflow\(const 3_usize", r"AddWithOverflow(const 4_usize",
+    ),
+    (
+        "scatterPlan_writeId", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "let update = max_block.checked_add(4 + index * 2)?", "let update = max_block.checked_add(3 + index * 2)?",
+        sir_scatter_plan_rules.LABEL,
+        r"AddWithOverflow\(const 4_usize", r"AddWithOverflow(const 3_usize",
+    ),
+    (
+        "scatterPlan_benefit", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "if removed_cost <= introduced_cost", "if removed_cost < introduced_cost",
+        sir_scatter_plan_rules.PLAN,
+        r"Le\(copy (_\d+), copy (_\d+)\)", r"Lt(copy \1, copy \2)",
+    ),
     (
         "sliceMatch_base", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
         "inner_slice == outer_slice", "inner_slice != outer_slice",
