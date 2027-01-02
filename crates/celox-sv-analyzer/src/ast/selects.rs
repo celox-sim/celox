@@ -540,7 +540,8 @@ pub(super) fn lvalue_from_range(
 /// The bits of the selected array element that a part-select may access
 /// (IEEE 1800-2023 7.4.5, 11.5.1). A constant part-select needs this window
 /// only if a bound crosses the element boundary. For a run-time select within
-/// a constant unpacked element the frontend derives it from the element offset.
+/// a constant unpacked element the frontend derives it from the element
+/// offset of a typed variable. Keep the window for a substituted literal.
 fn element_window(
     tree: &AnalysisContext<'_>,
     name: &str,
@@ -570,7 +571,7 @@ fn element_window(
         if !clip_packed || (valid.contains(&msb) && valid.contains(&lsb)) {
             return None;
         }
-    } else if unpacked > 0 && constant_element {
+    } else if unpacked > 0 && constant_element && !dimensions.literal_array {
         return None;
     }
     // The bits of the element: those of the dimension the select is in and

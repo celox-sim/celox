@@ -53,7 +53,7 @@ pub(super) fn constant_elements_and_shape(
     session: &mut Session,
     dims: &PackedDimensions,
 ) -> Option<(Option<ConstantElements>, VariableDimensions)> {
-    let parameter = array_parameters_from_declaration(
+    let mut parameter = array_parameters_from_declaration(
         &[native],
         tree,
         session,
@@ -63,6 +63,13 @@ pub(super) fn constant_elements_and_shape(
     )
     .ok()?
     .pop()?;
+    // An inner declaration can hide constants used by either the
+    // unpacked bounds or the packed element type (6.20.2, 7.4).
+    types::freeze_bounds(
+        &mut parameter.signal.r#type,
+        &tree.functions,
+        &dims.const_env,
+    );
     let shape = procedural::dimensions_from_type(parameter.signal.r#type());
     Some((parameter.constant_elements(tree, session, dims), shape))
 }
@@ -340,7 +347,7 @@ fn declared_type(
 
 /// A typedef can supply all the unpacked dimensions (6.18). A copy of
 /// a parameter or a conditional has no pattern to identify it as an array.
-fn declares_array(
+pub(super) fn declares_array(
     parameter: &celox_sv_syntax::Parameter,
     tree: &AnalysisContext<'_>,
     session: &mut Session,
