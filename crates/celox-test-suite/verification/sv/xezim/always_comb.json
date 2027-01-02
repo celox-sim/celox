@@ -15,6 +15,17 @@
       "category": "Combinational",
       "detail": "",
       "expectation": "Simulation",
+      "name": "always_comb::conditions_with_caller_owned_writes",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "",
+      "expectation": "Simulation",
       "name": "always_comb::covering_sensitivity_lists_settle_like_a_wildcard",
       "phase": "execute",
       "status": "passed",
@@ -208,11 +219,11 @@
     },
     {
       "category": "Combinational",
-      "detail": "always_comb::wildcard_ignores_variables_read_inside_called_functions at 132:3: assert_eq y: expected 0x3, got 0x1",
+      "detail": "",
       "expectation": "Simulation",
       "name": "always_comb::wildcard_ignores_variables_read_inside_called_functions",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

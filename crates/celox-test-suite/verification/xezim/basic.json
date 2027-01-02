@@ -90,11 +90,11 @@
     },
     {
       "category": "Combinational",
-      "detail": "basic::test_comb_function_call_expression_output_is_guarded_by_ternary at 545:3: assert_eq q_output: expected 0xa, got 0xb",
+      "detail": "",
       "expectation": "Simulation",
       "name": "basic::test_comb_function_call_expression_output_is_guarded_by_ternary",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -116,11 +116,11 @@
     },
     {
       "category": "Combinational",
-      "detail": "basic::test_comb_function_call_expression_output_respects_short_circuit at 579:3: assert_eq and_output: expected 0x0, got 0xb",
+      "detail": "",
       "expectation": "Simulation",
       "name": "basic::test_comb_function_call_expression_output_respects_short_circuit",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -358,7 +358,7 @@
     },
     {
       "category": "Combinational",
-      "detail": "basic::test_comb_function_condition_output_is_guarded_after_early_return at 998:3: assert_eq q_output: expected 0x0, got 0x7",
+      "detail": "basic::test_comb_function_condition_output_is_guarded_after_early_return reads q_output with unknown bits in a two-state run",
       "expectation": "Simulation",
       "name": "basic::test_comb_function_condition_output_is_guarded_after_early_return",
       "phase": "execute",

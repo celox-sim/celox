@@ -13,11 +13,11 @@
     },
     {
       "category": "Arrays",
-      "detail": "",
+      "detail": "xezim build exit status: 1; see <case>/build.log\nParse errors in '<case>/source_0.sv' (file 1 of 2):\n<case>/source_0.sv:9:36: error: cannot mix positional and keyed items in an assignment pattern\n    9 |         a = '{8'h12, default: 8'hAA};\n      |                                    ^\n",
       "expectation": "Simulation",
       "name": "array_literal::test_array_literal_default_comb_assignment",
-      "phase": "execute",
-      "status": "passed",
+      "phase": "compile",
+      "status": "compile_error",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -68,22 +68,22 @@
     },
     {
       "category": "Arrays",
-      "detail": "",
+      "detail": "xezim build exit status: 1; see <case>/build.log\nParse errors in '<case>/source_0.sv' (file 1 of 2):\n<case>/source_0.sv:9:38: error: cannot mix positional and keyed items in an assignment pattern\n    9 |         a = '{'{8'h11, default: 8'h22}, default: '{default: 8'hAA}};\n      |                                      ^\n<case>/source_0.sv:9:67: error: cannot mix positional and keyed items in an assignment pattern\n    9 |         a = '{'{8'h11, default: 8'h22}, default: '{default: 8'hAA}};\n      |                                                                   ^\n",
       "expectation": "Simulation",
       "name": "array_literal::test_array_literal_nested_default_multidim_assignment",
-      "phase": "execute",
-      "status": "passed",
+      "phase": "compile",
+      "status": "compile_error",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
     },
     {
       "category": "Arrays",
-      "detail": "array_literal::test_array_literal_repeat_plus_default at 241:3: assert_eq o1: expected 0xcc, got 0xdd",
+      "detail": "xezim build exit status: 1; see <case>/build.log\nParse errors in '<case>/source_0.sv' (file 1 of 2):\n<case>/source_0.sv:9:25: error: items after a replication are not allowed in an assignment pattern\n    9 |         a = '{2{8'hCC}, default: 8'hDD};\n      |                         ^~~~~~~\n<case>/source_0.sv:9:32: error: expected RBrace, found Colon ':'\n    9 |         a = '{2{8'hCC}, default: 8'hDD};\n      |                                ^\n<case>/source_0.sv:9:32: error: expected Semicolon, found Colon ':'\n    9 |         a = '{2{8'hCC}, default: 8'hDD};\n      |                                ^\n<case>/source_0.sv:9:32: error: expected expression, found Colon ':'\n    9 |         a = '{2{8'hCC}, default: 8'hDD};\n      |                                ^\n<case>/source_0.sv:9:34: error: expected Semicolon, found IntegerLiteral '8'hDD'\n    9 |         a = '{2{8'hCC}, default: 8'hDD};\n      |                                  ^~~~~\n<case>/source_0.sv:9:39: error: expected Semicolon, found RBrace '}'\n    9 |         a = '{2{8'hCC}, default: 8'hDD};\n      |                                       ^\n<case>/source_0.sv:9:39: error: expected expression, found RBrace '}'\n    9 |         a = '{2{8'hCC}, default: 8'hDD};\n      |                                       ^\n",
       "expectation": "Simulation",
       "name": "array_literal::test_array_literal_repeat_plus_default",
-      "phase": "execute",
-      "status": "mismatch",
+      "phase": "compile",
+      "status": "compile_error",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -101,11 +101,11 @@
     },
     {
       "category": "Arrays",
-      "detail": "",
+      "detail": "xezim build exit status: 1; see <case>/build.log\nParse errors in '<case>/source_0.sv' (file 1 of 2):\n<case>/source_0.sv:9:43: error: cannot mix positional and keyed items in an assignment pattern\n    9 |         a = '{8'h11, 8'h22, default: 8'hFF};\n      |                                           ^\n",
       "expectation": "Simulation",
       "name": "array_literal::test_array_literal_two_explicit_plus_default",
-      "phase": "execute",
-      "status": "passed",
+      "phase": "compile",
+      "status": "compile_error",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

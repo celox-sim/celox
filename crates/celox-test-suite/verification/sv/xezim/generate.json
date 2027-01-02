@@ -68,7 +68,7 @@
     },
     {
       "category": "ControlFlow",
-      "detail": "xezim build exit status: 1; see <case>/build.log\nParsed 2 file(s): 3 descriptions, 0 errors, 0 warnings\nSimulation error: duplicate instance name 'a.b.child' in the same scope (IEEE 1800-2017 §23.3.2); a second #() override would silently apply to both instances\n",
+      "detail": "xezim build exit status: 1; see <case>/build.log\nSimulation error: duplicate instance name 'a.b.child' in the same scope (IEEE 1800-2017 §23.3.2); a second #() override would silently apply to both instances\n",
       "expectation": "Simulation",
       "name": "generate::distinguishes_escaped_generate_scope_components",
       "phase": "compile",
@@ -158,6 +158,17 @@
       "category": "ControlFlow",
       "detail": "",
       "expectation": "Simulation",
+      "name": "generate::generate_array_parameter_casts",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "ControlFlow",
+      "detail": "",
+      "expectation": "Simulation",
       "name": "generate::generate_local_typedefs_keep_lexical_scope",
       "phase": "execute",
       "status": "passed",
@@ -178,7 +189,7 @@
     },
     {
       "category": "ControlFlow",
-      "detail": "generate::genvar_shadows_inherited_parameter_shapes at 123:3: assert_eq unpacked_dimensions: expected 0x0, got 0x1",
+      "detail": "generate::genvar_shadows_inherited_parameter_shapes reads checks with unknown bits in a two-state run",
       "expectation": "Simulation",
       "name": "generate::genvar_shadows_inherited_parameter_shapes",
       "phase": "execute",
@@ -299,11 +310,33 @@
     },
     {
       "category": "ControlFlow",
-      "detail": "invalid design was accepted: generate::rejects_an_escaped_generate_block_named_like_a_port",
+      "detail": "xezim build exit status: 1; see <case>/build.log\nStrict check failed in '<case>/source_0.sv' (file 1 of 1):\n<case>/source_0.sv:3:21: error: duplicate declaration of 'a': already declared in module 'Top' as a port, so it cannot be a generate block (IEEE 1800-2023 §3.13)\n    3 |                     if (1) begin : \\a\n      |                     ^~~~~~~~~~~~~~~~~\n",
       "expectation": "CompilationError",
       "name": "generate::rejects_an_escaped_generate_block_named_like_a_port",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "ControlFlow",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "generate::relative_nearest_generate_block",
       "phase": "execute",
-      "status": "unexpected_accept",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "ControlFlow",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "generate::relative_sibling_bit_selects",
+      "phase": "execute",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -376,11 +409,11 @@
     },
     {
       "category": "ControlFlow",
-      "detail": "",
+      "detail": "generate::size_queries_use_generate_local_parameter_types reads size_known with unknown bits in a two-state run",
       "expectation": "Simulation",
       "name": "generate::size_queries_use_generate_local_parameter_types",
       "phase": "execute",
-      "status": "passed",
+      "status": "mismatch",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

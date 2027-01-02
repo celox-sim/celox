@@ -37,11 +37,11 @@
     },
     {
       "category": "Sequential",
-      "detail": "file_io::ferror_writes_string_properties_and_elements at 106:27: assert_eq ok: expected 0x1, got 0x0",
+      "detail": "",
       "expectation": "Simulation",
       "name": "file_io::ferror_writes_string_properties_and_elements",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -183,6 +183,17 @@
       "name": "file_io::monitor_time_queries_do_not_trigger_output",
       "phase": "skip",
       "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "file_io::monitor_tracks_driven_nets",
+      "phase": "execute",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

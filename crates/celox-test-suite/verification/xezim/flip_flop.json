@@ -386,11 +386,11 @@
     },
     {
       "category": "Sequential",
-      "detail": "flip_flop::test_ff_function_call_array_literal_supports_dynamic_multidim_indexing at 1799:5: assert_eq out_q: expected 0x11, got 0x0",
+      "detail": "xezim build exit status: 1; see <case>/build.log\nParse errors in '<case>/source_0.sv' (file 1 of 2):\n<case>/source_0.sv:15:42: error: items after a replication are not allowed in an assignment pattern\n    15 |         out_q <= f('{1{'{8'h11, 8'h22}}, default: '{8'h33, 8'h44}}, row, col);\n       |                                          ^~~~~~~\n<case>/source_0.sv:15:49: error: expected RBrace, found Colon ':'\n    15 |         out_q <= f('{1{'{8'h11, 8'h22}}, default: '{8'h33, 8'h44}}, row, col);\n       |                                                 ^\n<case>/source_0.sv:15:49: error: expected RParen, found Colon ':'\n    15 |         out_q <= f('{1{'{8'h11, 8'h22}}, default: '{8'h33, 8'h44}}, row, col);\n       |                                                 ^\n<case>/source_0.sv:15:49: error: expected Semicolon, found Colon ':'\n    15 |         out_q <= f('{1{'{8'h11, 8'h22}}, default: '{8'h33, 8'h44}}, row, col);\n       |                                                 ^\n<case>/source_0.sv:15:49: error: expected expression, found Colon ':'\n    15 |         out_q <= f('{1{'{8'h11, 8'h22}}, default: '{8'h33, 8'h44}}, row, col);\n       |                                                 ^\n<case>/source_0.sv:15:51: error: expected Semicolon, found ApostropheLBrace ''{'\n    15 |         out_q <= f('{1{'{8'h11, 8'h22}}, default: '{8'h33, 8'h44}}, row, col);\n       |                                                   ^~\n<case>/source_0.sv:15:66: error: expected Semicolon, found RBrace '}'\n    15 |         out_q <= f('{1{'{8'h11, 8'h22}}, default: '{8'h33, 8'h44}}, row, col);\n       |                                                                  ^\n<case>/source_0.sv:15:66: error: expected expression, found RBrace '}'\n    15 |         out_q <= f('{1{'{8'h11, 8'h22}}, default: '{8'h33, 8'h44}}, row, col);\n       |                                                                  ^\n<case>/source_0.sv:15:67: error: expected Semicolon, found Comma ','\n    15 |         out_q <= f('{1{'{8'h11, 8'h22}}, default: '{8'h33, 8'h44}}, row, col);\n       |                                                                   ^\n<case>/source_0.sv:15:67: error: expected expression, found Comma ','\n    15 |         out_q <= f('{1{'{8'h11, 8'h22}}, default: '{8'h33, 8'h44}}, row, col);\n       |                                                                   ^\n<case>/source_0.sv:15:69: error: expected Semicolon, found Identifier 'row'\n    15 |         out_q <= f('{1{'{8'h11, 8'h22}}, default: '{8'h33, 8'h44}}, row, col);\n       |                                                                     ^~~\n<case>/source_0.sv:15:72: error: expected Semicolon, found Comma ','\n    15 |         out_q <= f('{1{'{8'h11, 8'h22}}, default: '{8'h33, 8'h44}}, row, col);\n       |                                                                        ^\n<case>/source_0.sv:15:72: error: expected expression, found Comma ','\n    15 |         out_q <= f('{1{'{8'h11, 8'h22}}, default: '{8'h33, 8'h44}}, row, col);\n       |                                                                        ^\n<case>/source_0.sv:15:74: error: expected Semicolon, found Identifier 'col'\n    15 |         out_q <= f('{1{'{8'h11, 8'h22}}, default: '{8'h33, 8'h44}}, row, col);\n       |                                                                          ^~~\n<case>/source_0.sv:15:77: error: expected Semicolon, found RParen ')'\n    15 |         out_q <= f('{1{'{8'h11, 8'h22}}, default: '{8'h33, 8'h44}}, row, col);\n       |                                                                             ^\n<case>/source_0.sv:15:77: error: expected expression, found RParen ')'\n    15 |         out_q <= f('{1{'{8'h11, 8'h22}}, default: '{8'h33, 8'h44}}, row, col);\n       |                                                                             ^\n",
       "expectation": "Simulation",
       "name": "flip_flop::test_ff_function_call_array_literal_supports_dynamic_multidim_indexing",
-      "phase": "execute",
-      "status": "mismatch",
+      "phase": "compile",
+      "status": "compile_error",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -527,7 +527,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "xezim build exit status: 1; see <case>/build.log\nParsed 2 file(s): 2 descriptions, 0 errors, 0 warnings\nerror: <case>/source_0.sv:16:22: cannot assign logic [3:0] $[2] to argument 'x' of 'inner' of type logic [7:0] $[2]: element types logic [7:0] and logic [3:0] are not equivalent (IEEE 1800-2017 §6.22.2, §7.6)\n",
+      "detail": "xezim build exit status: 1; see <case>/build.log\nerror: <case>/source_0.sv:16:22: cannot assign logic [3:0] $[2] to argument 'x' of 'inner' of type logic [7:0] $[2]: element types logic [7:0] and logic [3:0] are not equivalent (IEEE 1800-2017 §6.22.2, §7.6)\n",
       "expectation": "Simulation",
       "name": "flip_flop::test_ff_function_call_converts_array_literal_view_for_wider_nested_formal",
       "phase": "compile",
@@ -538,7 +538,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "xezim build exit status: 1; see <case>/build.log\nParsed 2 file(s): 2 descriptions, 0 errors, 0 warnings\nerror: <case>/source_0.sv:13:22: cannot assign logic [3:0] $[2] to argument 'x' of 'inner' of type logic [7:0] $[2]: element types logic [7:0] and logic [3:0] are not equivalent (IEEE 1800-2017 §6.22.2, §7.6)\n",
+      "detail": "xezim build exit status: 1; see <case>/build.log\nerror: <case>/source_0.sv:13:22: cannot assign logic [3:0] $[2] to argument 'x' of 'inner' of type logic [7:0] $[2]: element types logic [7:0] and logic [3:0] are not equivalent (IEEE 1800-2017 §6.22.2, §7.6)\n",
       "expectation": "Simulation",
       "name": "flip_flop::test_ff_function_call_converts_forwarded_static_array_element",
       "phase": "compile",

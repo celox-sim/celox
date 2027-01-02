@@ -24,11 +24,11 @@
     },
     {
       "category": "Operators",
-      "detail": "streaming::streaming_contexts reads hi with unknown bits in a two-state run",
+      "detail": "",
       "expectation": "Simulation",
       "name": "streaming::streaming_contexts",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -46,22 +46,22 @@
     },
     {
       "category": "Operators",
-      "detail": "streaming::streaming_dynamic_pack at 227:27: assert_eq flags: expected 0xff, got 0xfb",
+      "detail": "xezim testbench failed: exit status: 1; see runtime.log and protocol.log\n",
       "expectation": "Simulation",
       "name": "streaming::streaming_dynamic_pack",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "runtime_error",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
     },
     {
       "category": "Operators",
-      "detail": "streaming::streaming_dynamic_unpack at 271:27: assert_eq flags: expected 0x1f, got 0x15",
+      "detail": "",
       "expectation": "Simulation",
       "name": "streaming::streaming_dynamic_unpack",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -123,11 +123,11 @@
     },
     {
       "category": "Operators",
-      "detail": "streaming::wide_sequence_stream_destination at 318:3: assert_eq padded: expected 0x1, got 0x0",
+      "detail": "",
       "expectation": "Simulation",
       "name": "streaming::wide_sequence_stream_destination",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
