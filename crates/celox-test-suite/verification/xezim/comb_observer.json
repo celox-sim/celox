@@ -35,7 +35,7 @@
     },
     {
       "category": "Combinational",
-      "detail": "xezim build exit status: 1; see <case>/build.log\nParsed 2 file(s): 2 descriptions, 0 errors, 0 warnings\nerror: <case>/source_0.sv:16:26: cannot assign logic signed [3:0] $[2] to argument 'x' of 'pick' of type logic signed [7:0] $[2]: element types logic signed [7:0] and logic signed [3:0] are not equivalent (IEEE 1800-2017 §6.22.2, §7.6)\nerror: <case>/source_0.sv:17:26: cannot assign logic signed [3:0] $[2] to argument 'x' of 'pick' of type logic signed [7:0] $[2]: element types logic signed [7:0] and logic signed [3:0] are not equivalent (IEEE 1800-2017 §6.22.2, §7.6)\n",
+      "detail": "xezim build exit status: 1; see <case>/build.log\nerror: <case>/source_0.sv:16:26: cannot assign logic signed [3:0] $[2] to argument 'x' of 'pick' of type logic signed [7:0] $[2]: element types logic signed [7:0] and logic signed [3:0] are not equivalent (IEEE 1800-2017 §6.22.2, §7.6)\nerror: <case>/source_0.sv:17:26: cannot assign logic signed [3:0] $[2] to argument 'x' of 'pick' of type logic signed [7:0] $[2]: element types logic signed [7:0] and logic signed [3:0] are not equivalent (IEEE 1800-2017 §6.22.2, §7.6)\n",
       "expectation": "Simulation",
       "name": "comb_observer::test_comb_function_direct_array_argument_converts_each_element",
       "phase": "compile",
@@ -46,11 +46,11 @@
     },
     {
       "category": "Combinational",
-      "detail": "comb_observer::test_comb_function_direct_array_return_preserves_all_elements at 217:3: assert_eq expression: expected 0x4, got 0x0",
+      "detail": "",
       "expectation": "Simulation",
       "name": "comb_observer::test_comb_function_direct_array_return_preserves_all_elements",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -101,11 +101,11 @@
     },
     {
       "category": "Combinational",
-      "detail": "comb_observer::test_comb_function_packed_array_literal_preserves_source_order at 29:3: assert_eq expression: expected 0x22, got 0x11",
+      "detail": "xezim build exit status: 1; see <case>/build.log\nParse errors in '<case>/source_0.sv' (file 1 of 2):\n<case>/source_0.sv:20:78: error: cannot mix positional and keyed items in an assignment pattern\n    20 |         q    = identity('{default: observe(8'h11, side), observe(8'h22, side)});\n       |                                                                              ^\n",
       "expectation": "Simulation",
       "name": "comb_observer::test_comb_function_packed_array_literal_preserves_source_order",
-      "phase": "execute",
-      "status": "mismatch",
+      "phase": "compile",
+      "status": "compile_error",
       "stronger_than_sv": true,
       "tag_reasons": {
         "assignment_pattern_evaluation": "Requires source-order evaluation or a particular evaluation count for effectful assignment-pattern items; SV does not guarantee these choices (IEEE 1800-2023 10.9.1, 11.4.2)."
@@ -116,7 +116,7 @@
     },
     {
       "category": "Combinational",
-      "detail": "xezim build exit status: 1; see <case>/build.log\nParsed 2 file(s): 2 descriptions, 0 errors, 0 warnings\nerror: <case>/source_0.sv:15:17: cannot assign logic signed [3:0] $[2] to argument 'x' of 'capture' of type logic signed [7:0] $[2]: element types logic signed [7:0] and logic signed [3:0] are not equivalent (IEEE 1800-2017 §6.22.2, §7.6)\n",
+      "detail": "xezim build exit status: 1; see <case>/build.log\nerror: <case>/source_0.sv:15:17: cannot assign logic signed [3:0] $[2] to argument 'x' of 'capture' of type logic signed [7:0] $[2]: element types logic signed [7:0] and logic signed [3:0] are not equivalent (IEEE 1800-2017 §6.22.2, §7.6)\n",
       "expectation": "Simulation",
       "name": "comb_observer::test_comb_statement_function_direct_array_argument_converts_each_element",
       "phase": "compile",

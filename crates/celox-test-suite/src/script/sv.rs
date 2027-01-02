@@ -1196,12 +1196,13 @@ impl Generator<'_> {
 /// (IEEE 1800-2023 4.5, 24.3.1). The testbench's request is a design event,
 /// so the acknowledgement follows the design's whole reaction to the stimulus
 /// before it; a bare `#0` would resume in the reactive set before the design
-/// reacts. The program starts in the reactive region too, possibly after the
-/// first request, so it compares the counts instead of waiting first.
+/// reacts. A level-sensitive wait (9.4.3) also handles a request issued
+/// before the program starts. In xezim 0.12.0, an explicit `@(request)`
+/// here can miss the next request in the same time slot.
 const XEZIM_SETTLER: &str = r#"`ifdef CELOX_SUITE_XEZIM
 program celox_suite_settler (input int request, output int ack);
   initial forever begin
-    if (ack == request) @(request);
+    wait (request != ack);
     ack = request;
   end
 endprogram

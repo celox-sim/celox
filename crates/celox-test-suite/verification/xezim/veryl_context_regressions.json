@@ -24,11 +24,11 @@
     },
     {
       "category": "Regression",
-      "detail": "veryl_context_regressions::constant_case_on_signed_target at 233:3: assert_eq y0: expected 0x1, got 0x0 (output y0)",
+      "detail": "",
       "expectation": "Simulation",
       "name": "veryl_context_regressions::constant_case_on_signed_target",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -68,22 +68,22 @@
     },
     {
       "category": "Regression",
-      "detail": "",
+      "detail": "veryl_context_regressions::dynamic_param_array_read_uses_its_elements at 621:5: assert_eq f1: expected 0xfffd, got 0xfd (output f1)",
       "expectation": "Simulation",
       "name": "veryl_context_regressions::dynamic_param_array_read_uses_its_elements",
       "phase": "execute",
-      "status": "passed",
+      "status": "mismatch",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
     },
     {
       "category": "Regression",
-      "detail": "veryl_context_regressions::folded_const_select_keeps_its_sign at 375:3: assert_eq y7: expected 0xfffd, got 0xd (output y7)",
+      "detail": "",
       "expectation": "Simulation",
       "name": "veryl_context_regressions::folded_const_select_keeps_its_sign",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

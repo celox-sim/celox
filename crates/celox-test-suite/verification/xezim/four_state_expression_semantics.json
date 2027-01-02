@@ -52,11 +52,11 @@
     },
     {
       "category": "FourState",
-      "detail": "four_state_expression_semantics::ff_unknown_reset_is_not_active at 287:7: assert_eq q_low: expected 0x1, got 0x0 (q_low, reset=X)",
+      "detail": "",
       "expectation": "Simulation",
       "name": "four_state_expression_semantics::ff_unknown_reset_is_not_active",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -74,11 +74,11 @@
     },
     {
       "category": "FourState",
-      "detail": "four_state_expression_semantics::indeterminate_ternary_executes_effectful_arms_in_order at 68:3: assert_eq q_output: expected 0x2, got 0x3",
+      "detail": "",
       "expectation": "Simulation",
       "name": "four_state_expression_semantics::indeterminate_ternary_executes_effectful_arms_in_order",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

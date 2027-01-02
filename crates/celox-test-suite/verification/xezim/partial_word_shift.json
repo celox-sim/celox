@@ -2,11 +2,11 @@
   "cases": [
     {
       "category": "Operators",
-      "detail": "",
+      "detail": "partial_word_shift::four_state_matrix at 308:11: assert_eq y63: expected 0xZ000000000000002, got 0xXxxxxxxxxxxxxxxx (runtime SAR width=63)",
       "expectation": "Simulation",
       "name": "partial_word_shift::four_state_matrix",
       "phase": "execute",
-      "status": "passed",
+      "status": "mismatch",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

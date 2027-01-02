@@ -79,22 +79,22 @@
     },
     {
       "category": "Hierarchy",
-      "detail": "hierarchy::array_parameter_typedef_copies_and_initializers at 2462:3: assert_eq first: expected 0x15, got 0x0",
+      "detail": "",
       "expectation": "Simulation",
       "name": "hierarchy::array_parameter_typedef_copies_and_initializers",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
     },
     {
       "category": "Hierarchy",
-      "detail": "hierarchy::bits_query_parameter_overrides at 560:3: assert_eq variable_bits: expected 0xc, got 0x0",
+      "detail": "",
       "expectation": "Simulation",
       "name": "hierarchy::bits_query_parameter_overrides",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -112,7 +112,18 @@
     },
     {
       "category": "Hierarchy",
-      "detail": "hierarchy::cast_array_parameter_copies_and_overrides at 2594:3: assert_eq local_code: expected 0x1b26d, got 0x0",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "hierarchy::calls_to_interface_functions_keep_instance_state",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "hierarchy::cast_array_parameter_copies_and_overrides at 2594:3: assert_eq local_code: expected 0x1b26d, got 0x1",
       "expectation": "Simulation",
       "name": "hierarchy::cast_array_parameter_copies_and_overrides",
       "phase": "execute",
@@ -189,11 +200,33 @@
     },
     {
       "category": "Hierarchy",
-      "detail": "hierarchy::constant_expression_child_ports at 2121:28: assert_eq huge_shift: expected 0x0, got 0x1",
+      "detail": "",
       "expectation": "Simulation",
       "name": "hierarchy::constant_expression_child_ports",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "hierarchy::defparam_descendant_generate",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "hierarchy::defparam_instance_array_elements",
+      "phase": "execute",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -211,7 +244,18 @@
     },
     {
       "category": "Hierarchy",
-      "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:2:20: error: expected identifier, found Dot '.'\n    2 | module Split(input .hi(x[7:4]), input .lo(x[3:0]), output .swapped({p, q}),\n      |                    ^\n<case>/source_0.sv:2:20: error: expected RParen, found Dot '.'\n    2 | module Split(input .hi(x[7:4]), input .lo(x[3:0]), output .swapped({p, q}),\n      |                    ^\n<case>/source_0.sv:2:20: error: expected Semicolon, found Dot '.'\n    2 | module Split(input .hi(x[7:4]), input .lo(x[3:0]), output .swapped({p, q}),\n      |                    ^\n<case>/source_0.sv:2:20: error: unexpected: \".\"\n    2 | module Split(input .hi(x[7:4]), input .lo(x[3:0]), output .swapped({p, q}),\n      |                    ^\n<case>/source_0.sv:2:33: error: expected Semicolon, found KwInput 'input'\n    2 | module Split(input .hi(x[7:4]), input .lo(x[3:0]), output .swapped({p, q}),\n      |                                 ^~~~~\n<case>/source_0.sv:2:39: error: expected identifier, found Dot '.'\n    2 | module Split(input .hi(x[7:4]), input .lo(x[3:0]), output .swapped({p, q}),\n      |                                       ^\n<case>/source_0.sv:2:39: error: expected Semicolon, found Dot '.'\n    2 | module Split(input .hi(x[7:4]), input .lo(x[3:0]), output .swapped({p, q}),\n      |                                       ^\n<case>/source_0.sv:2:39: error: unexpected: \".\"\n    2 | module Split(input .hi(x[7:4]), input .lo(x[3:0]), output .swapped({p, q}),\n      |                                       ^\n<case>/source_0.sv:2:52: error: expected Semicolon, found KwOutput 'output'\n    2 | module Split(input .hi(x[7:4]), input .lo(x[3:0]), output .swapped({p, q}),\n      |                                                    ^~~~~~\n<case>/source_0.sv:2:59: error: expected identifier, found Dot '.'\n    2 | module Split(input .hi(x[7:4]), input .lo(x[3:0]), output .swapped({p, q}),\n      |                                                           ^\n<case>/source_0.sv:2:59: error: expected Semicolon, found Dot '.'\n    2 | module Split(input .hi(x[7:4]), input .lo(x[3:0]), output .swapped({p, q}),\n      |                                                           ^\n<case>/source_0.sv:2:59: error: unexpected: \".\"\n    2 | module Split(input .hi(x[7:4]), input .lo(x[3:0]), output .swapped({p, q}),\n      |                                                           ^\n<case>/source_0.sv:3:14: error: expected Semicolon, found KwOutput 'output'\n    3 |              output .same(x));\n      |              ^~~~~~\n<case>/source_0.sv:3:21: error: expected identifier, found Dot '.'\n    3 |              output .same(x));\n      |                     ^\n<case>/source_0.sv:3:21: error: expected Semicolon, found Dot '.'\n    3 |              output .same(x));\n      |                     ^\n<case>/source_0.sv:3:21: error: unexpected: \".\"\n    3 |              output .same(x));\n      |                     ^\n<case>/source_0.sv:3:29: error: expected Semicolon, found RParen ')'\n    3 |              output .same(x));\n      |                             ^\n<case>/source_0.sv:3:29: error: unexpected: \")\"\n    3 |              output .same(x));\n      |                             ^\nParsed 2 file(s): 3 descriptions, 18 errors, 0 warnings\n",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "hierarchy::empty_named_parameter_assignments_use_child_defaults",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "xezim build exit status: 1; see <case>/build.log\nParse errors in '<case>/source_0.sv' (file 1 of 2):\n<case>/source_0.sv:2:20: error: expected identifier, found Dot '.'\n    2 | module Split(input .hi(x[7:4]), input .lo(x[3:0]), output .swapped({p, q}),\n      |                    ^\n<case>/source_0.sv:2:20: error: expected RParen, found Dot '.'\n    2 | module Split(input .hi(x[7:4]), input .lo(x[3:0]), output .swapped({p, q}),\n      |                    ^\n<case>/source_0.sv:2:20: error: expected Semicolon, found Dot '.'\n    2 | module Split(input .hi(x[7:4]), input .lo(x[3:0]), output .swapped({p, q}),\n      |                    ^\n<case>/source_0.sv:2:20: error: unexpected: \".\"\n    2 | module Split(input .hi(x[7:4]), input .lo(x[3:0]), output .swapped({p, q}),\n      |                    ^\n<case>/source_0.sv:2:33: error: expected Semicolon, found KwInput 'input'\n    2 | module Split(input .hi(x[7:4]), input .lo(x[3:0]), output .swapped({p, q}),\n      |                                 ^~~~~\n<case>/source_0.sv:2:39: error: expected identifier, found Dot '.'\n    2 | module Split(input .hi(x[7:4]), input .lo(x[3:0]), output .swapped({p, q}),\n      |                                       ^\n<case>/source_0.sv:2:39: error: expected Semicolon, found Dot '.'\n    2 | module Split(input .hi(x[7:4]), input .lo(x[3:0]), output .swapped({p, q}),\n      |                                       ^\n<case>/source_0.sv:2:39: error: unexpected: \".\"\n    2 | module Split(input .hi(x[7:4]), input .lo(x[3:0]), output .swapped({p, q}),\n      |                                       ^\n<case>/source_0.sv:2:52: error: expected Semicolon, found KwOutput 'output'\n    2 | module Split(input .hi(x[7:4]), input .lo(x[3:0]), output .swapped({p, q}),\n      |                                                    ^~~~~~\n<case>/source_0.sv:2:59: error: expected identifier, found Dot '.'\n    2 | module Split(input .hi(x[7:4]), input .lo(x[3:0]), output .swapped({p, q}),\n      |                                                           ^\n<case>/source_0.sv:2:59: error: expected Semicolon, found Dot '.'\n    2 | module Split(input .hi(x[7:4]), input .lo(x[3:0]), output .swapped({p, q}),\n      |                                                           ^\n<case>/source_0.sv:2:59: error: unexpected: \".\"\n    2 | module Split(input .hi(x[7:4]), input .lo(x[3:0]), output .swapped({p, q}),\n      |                                                           ^\n<case>/source_0.sv:3:14: error: expected Semicolon, found KwOutput 'output'\n    3 |              output .same(x));\n      |              ^~~~~~\n<case>/source_0.sv:3:21: error: expected identifier, found Dot '.'\n    3 |              output .same(x));\n      |                     ^\n<case>/source_0.sv:3:21: error: expected Semicolon, found Dot '.'\n    3 |              output .same(x));\n      |                     ^\n<case>/source_0.sv:3:21: error: unexpected: \".\"\n    3 |              output .same(x));\n      |                     ^\n<case>/source_0.sv:3:29: error: expected Semicolon, found RParen ')'\n    3 |              output .same(x));\n      |                             ^\n<case>/source_0.sv:3:29: error: unexpected: \")\"\n    3 |              output .same(x));\n      |                             ^\n",
       "expectation": "Simulation",
       "name": "hierarchy::explicitly_named_ports_connect_their_expressions",
       "phase": "compile",
@@ -222,7 +266,7 @@
     },
     {
       "category": "Hierarchy",
-      "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:5:36: error: expected identifier, found Dot '.'\n    5 | module Source import P::*; (output .value(state));\n      |                                    ^\n<case>/source_0.sv:5:36: error: expected RParen, found Dot '.'\n    5 | module Source import P::*; (output .value(state));\n      |                                    ^\n<case>/source_0.sv:5:36: error: expected Semicolon, found Dot '.'\n    5 | module Source import P::*; (output .value(state));\n      |                                    ^\n<case>/source_0.sv:5:36: error: unexpected: \".\"\n    5 | module Source import P::*; (output .value(state));\n      |                                    ^\n<case>/source_0.sv:5:49: error: expected Semicolon, found RParen ')'\n    5 | module Source import P::*; (output .value(state));\n      |                                                 ^\n<case>/source_0.sv:5:49: error: unexpected: \")\"\n    5 | module Source import P::*; (output .value(state));\n      |                                                 ^\nParsed 3 file(s): 5 descriptions, 6 errors, 0 warnings\n",
+      "detail": "xezim build exit status: 1; see <case>/build.log\nParse errors in '<case>/source_0.sv' (file 2 of 3):\n<case>/source_0.sv:5:36: error: expected identifier, found Dot '.'\n    5 | module Source import P::*; (output .value(state));\n      |                                    ^\n<case>/source_0.sv:5:36: error: expected RParen, found Dot '.'\n    5 | module Source import P::*; (output .value(state));\n      |                                    ^\n<case>/source_0.sv:5:36: error: expected Semicolon, found Dot '.'\n    5 | module Source import P::*; (output .value(state));\n      |                                    ^\n<case>/source_0.sv:5:36: error: unexpected: \".\"\n    5 | module Source import P::*; (output .value(state));\n      |                                    ^\n<case>/source_0.sv:5:49: error: expected Semicolon, found RParen ')'\n    5 | module Source import P::*; (output .value(state));\n      |                                                 ^\n<case>/source_0.sv:5:49: error: unexpected: \")\"\n    5 | module Source import P::*; (output .value(state));\n      |                                                 ^\n",
       "expectation": "Simulation",
       "name": "hierarchy::explicitly_named_ports_of_imported_variables",
       "phase": "compile",
@@ -233,7 +277,7 @@
     },
     {
       "category": "Hierarchy",
-      "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:2:24: error: expected identifier, found Dot '.'\n    2 | module Elements(output .low(s[1]));\n      |                        ^\n<case>/source_0.sv:2:24: error: expected RParen, found Dot '.'\n    2 | module Elements(output .low(s[1]));\n      |                        ^\n<case>/source_0.sv:2:24: error: expected Semicolon, found Dot '.'\n    2 | module Elements(output .low(s[1]));\n      |                        ^\n<case>/source_0.sv:2:24: error: unexpected: \".\"\n    2 | module Elements(output .low(s[1]));\n      |                        ^\n<case>/source_0.sv:2:34: error: expected Semicolon, found RParen ')'\n    2 | module Elements(output .low(s[1]));\n      |                                  ^\n<case>/source_0.sv:2:34: error: unexpected: \")\"\n    2 | module Elements(output .low(s[1]));\n      |                                  ^\nParsed 2 file(s): 3 descriptions, 6 errors, 0 warnings\n",
+      "detail": "xezim build exit status: 1; see <case>/build.log\nParse errors in '<case>/source_0.sv' (file 1 of 2):\n<case>/source_0.sv:2:24: error: expected identifier, found Dot '.'\n    2 | module Elements(output .low(s[1]));\n      |                        ^\n<case>/source_0.sv:2:24: error: expected RParen, found Dot '.'\n    2 | module Elements(output .low(s[1]));\n      |                        ^\n<case>/source_0.sv:2:24: error: expected Semicolon, found Dot '.'\n    2 | module Elements(output .low(s[1]));\n      |                        ^\n<case>/source_0.sv:2:24: error: unexpected: \".\"\n    2 | module Elements(output .low(s[1]));\n      |                        ^\n<case>/source_0.sv:2:34: error: expected Semicolon, found RParen ')'\n    2 | module Elements(output .low(s[1]));\n      |                                  ^\n<case>/source_0.sv:2:34: error: unexpected: \")\"\n    2 | module Elements(output .low(s[1]));\n      |                                  ^\n",
       "expectation": "Simulation",
       "name": "hierarchy::explicitly_named_ports_take_element_types",
       "phase": "compile",
@@ -277,11 +321,11 @@
     },
     {
       "category": "Hierarchy",
-      "detail": "hierarchy::hierarchical_parameter_packed_dimensions at 2231:50: assert_eq checks: expected 0x3f, got 0x37",
+      "detail": "",
       "expectation": "Simulation",
       "name": "hierarchy::hierarchical_parameter_packed_dimensions",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -310,7 +354,7 @@
     },
     {
       "category": "Hierarchy",
-      "detail": "hierarchy::hierarchical_shortreal_parameters at 2274:27: assert_eq rounded: expected 0x1, got 0x0",
+      "detail": "hierarchy::hierarchical_shortreal_parameters at 2274:49: assert_eq typed: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "hierarchy::hierarchical_shortreal_parameters",
       "phase": "execute",
@@ -332,11 +376,11 @@
     },
     {
       "category": "Hierarchy",
-      "detail": "xezim testbench failed: exit status: 1; see runtime.log and protocol.log\n",
+      "detail": "",
       "expectation": "Simulation",
       "name": "hierarchy::hierarchical_string_variables",
       "phase": "execute",
-      "status": "runtime_error",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -354,11 +398,22 @@
     },
     {
       "category": "Hierarchy",
-      "detail": "hierarchy::imported_array_constants_in_generate_conditions at 2490:3: assert_eq first: expected 0x5, got 0xffffffff",
+      "detail": "",
       "expectation": "Simulation",
       "name": "hierarchy::imported_array_constants_in_generate_conditions",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "hierarchy::imported_four_state_constants_preserve_derived_parameter_widths",
+      "phase": "execute",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -409,9 +464,20 @@
     },
     {
       "category": "Hierarchy",
-      "detail": "",
+      "detail": "hierarchy::input_port_defaults_use_child_scope_and_only_omitted_connections reads open with unknown bits in a two-state run",
       "expectation": "Simulation",
       "name": "hierarchy::input_port_defaults_use_child_scope_and_only_omitted_connections",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "hierarchy::interface_port_calls_from_a_sibling_share_the_owner",
       "phase": "execute",
       "status": "passed",
       "stronger_than_sv": false,
@@ -420,11 +486,33 @@
     },
     {
       "category": "Hierarchy",
-      "detail": "hierarchy::large_array_parameter_elements_are_constants at 2321:20: assert_eq selected: expected 0x766e, got 0x0",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "hierarchy::interface_port_calls_reach_the_selected_instance",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
       "expectation": "Simulation",
       "name": "hierarchy::large_array_parameter_elements_are_constants",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "hierarchy::large_module_instance_array",
+      "phase": "execute",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -497,11 +585,22 @@
     },
     {
       "category": "Hierarchy",
-      "detail": "xezim build exit status: 1; see <case>/build.log\nParsed 3 file(s): 5 descriptions, 0 errors, 0 warnings\n[xezim][warning] module 'Child' redefined; the later definition overwrites the earlier one (IEEE 1800-2017 §3.3)\nerror: port 'word' is not a port of module 'Child' (LRM 1800-2017 §23.3.2)\n",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "hierarchy::nested_module_enclosing_typedef",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
       "expectation": "Simulation",
       "name": "hierarchy::nested_modules_with_the_same_name",
-      "phase": "compile",
-      "status": "compile_error",
+      "phase": "execute",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -552,7 +651,7 @@
     },
     {
       "category": "Hierarchy",
-      "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:2:20: error: unsupported port expression for port '__xz_port_expr_2': 'y' is also a port of its own (IEEE 1800-2017 §23.2.2.1)\n    2 | module Child(a, y, y[1], port1$);\n      |                    ^~~~\nParsed 2 file(s): 3 descriptions, 1 errors, 0 warnings\n",
+      "detail": "xezim build exit status: 1; see <case>/build.log\nParse errors in '<case>/source_0.sv' (file 1 of 2):\n<case>/source_0.sv:2:20: error: unsupported port expression for port '__xz_port_expr_2': 'y' is also a port of its own (IEEE 1800-2017 §23.2.2.1)\n    2 | module Child(a, y, y[1], port1$);\n      |                    ^~~~\n",
       "expectation": "Simulation",
       "name": "hierarchy::non_ansi_simple_ports_beside_their_selects",
       "phase": "compile",
@@ -629,7 +728,7 @@
     },
     {
       "category": "Hierarchy",
-      "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:18:22: error: expected RParen, found ApostropheLBrace ''{'\n    18 |       Scalar #(.P(int'{default: 0})) d(builtin);\n       |                      ^~\n<case>/source_0.sv:18:22: error: expected identifier, found ApostropheLBrace ''{'\n    18 |       Scalar #(.P(int'{default: 0})) d(builtin);\n       |                      ^~\n<case>/source_0.sv:18:22: error: expected Semicolon, found ApostropheLBrace ''{'\n    18 |       Scalar #(.P(int'{default: 0})) d(builtin);\n       |                      ^~\n<case>/source_0.sv:18:22: error: unexpected: \"'{\"\n    18 |       Scalar #(.P(int'{default: 0})) d(builtin);\n       |                      ^~\n<case>/source_0.sv:18:31: error: unexpected: \":\"\n    18 |       Scalar #(.P(int'{default: 0})) d(builtin);\n       |                               ^\n<case>/source_0.sv:18:33: error: unexpected: \"0\"\n    18 |       Scalar #(.P(int'{default: 0})) d(builtin);\n       |                                 ^\n<case>/source_0.sv:18:34: error: unexpected: \"}\"\n    18 |       Scalar #(.P(int'{default: 0})) d(builtin);\n       |                                  ^\n<case>/source_0.sv:18:35: error: unexpected: \")\"\n    18 |       Scalar #(.P(int'{default: 0})) d(builtin);\n       |                                   ^\n<case>/source_0.sv:18:36: error: unexpected: \")\"\n    18 |       Scalar #(.P(int'{default: 0})) d(builtin);\n       |                                    ^\nParsed 2 file(s): 4 descriptions, 10 errors, 0 warnings\n",
+      "detail": "xezim build exit status: 1; see <case>/build.log\nParse errors in '<case>/source_0.sv' (file 1 of 2):\n<case>/source_0.sv:18:22: error: expected RParen, found ApostropheLBrace ''{'\n    18 |       Scalar #(.P(int'{default: 0})) d(builtin);\n       |                      ^~\n<case>/source_0.sv:18:22: error: expected identifier, found ApostropheLBrace ''{'\n    18 |       Scalar #(.P(int'{default: 0})) d(builtin);\n       |                      ^~\n<case>/source_0.sv:18:22: error: expected Semicolon, found ApostropheLBrace ''{'\n    18 |       Scalar #(.P(int'{default: 0})) d(builtin);\n       |                      ^~\n<case>/source_0.sv:18:22: error: unexpected: \"'{\"\n    18 |       Scalar #(.P(int'{default: 0})) d(builtin);\n       |                      ^~\n<case>/source_0.sv:18:31: error: unexpected: \":\"\n    18 |       Scalar #(.P(int'{default: 0})) d(builtin);\n       |                               ^\n<case>/source_0.sv:18:33: error: unexpected: \"0\"\n    18 |       Scalar #(.P(int'{default: 0})) d(builtin);\n       |                                 ^\n<case>/source_0.sv:18:34: error: unexpected: \"}\"\n    18 |       Scalar #(.P(int'{default: 0})) d(builtin);\n       |                                  ^\n<case>/source_0.sv:18:35: error: unexpected: \")\"\n    18 |       Scalar #(.P(int'{default: 0})) d(builtin);\n       |                                   ^\n<case>/source_0.sv:18:36: error: unexpected: \")\"\n    18 |       Scalar #(.P(int'{default: 0})) d(builtin);\n       |                                    ^\n",
       "expectation": "Simulation",
       "name": "hierarchy::parameter_patterns_keep_fill_and_arithmetic_context",
       "phase": "compile",
@@ -673,7 +772,7 @@
     },
     {
       "category": "Hierarchy",
-      "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:10:21: error: expected RParen, found ApostropheLBrace ''{'\n    10 |       Child #(.P(int'{default: 1})) c(builtin);\n       |                     ^~\n<case>/source_0.sv:10:21: error: expected identifier, found ApostropheLBrace ''{'\n    10 |       Child #(.P(int'{default: 1})) c(builtin);\n       |                     ^~\n<case>/source_0.sv:10:21: error: expected Semicolon, found ApostropheLBrace ''{'\n    10 |       Child #(.P(int'{default: 1})) c(builtin);\n       |                     ^~\n<case>/source_0.sv:10:21: error: unexpected: \"'{\"\n    10 |       Child #(.P(int'{default: 1})) c(builtin);\n       |                     ^~\n<case>/source_0.sv:10:30: error: unexpected: \":\"\n    10 |       Child #(.P(int'{default: 1})) c(builtin);\n       |                              ^\n<case>/source_0.sv:10:32: error: unexpected: \"1\"\n    10 |       Child #(.P(int'{default: 1})) c(builtin);\n       |                                ^\n<case>/source_0.sv:10:33: error: unexpected: \"}\"\n    10 |       Child #(.P(int'{default: 1})) c(builtin);\n       |                                 ^\n<case>/source_0.sv:10:34: error: unexpected: \")\"\n    10 |       Child #(.P(int'{default: 1})) c(builtin);\n       |                                  ^\n<case>/source_0.sv:10:35: error: unexpected: \")\"\n    10 |       Child #(.P(int'{default: 1})) c(builtin);\n       |                                   ^\n<case>/source_0.sv:12:20: error: expected RParen, found ApostropheLBrace ''{'\n    12 |       Wide #(.P(int'{default: 1})) w(extended);\n       |                    ^~\n<case>/source_0.sv:12:20: error: expected identifier, found ApostropheLBrace ''{'\n    12 |       Wide #(.P(int'{default: 1})) w(extended);\n       |                    ^~\n<case>/source_0.sv:12:20: error: expected Semicolon, found ApostropheLBrace ''{'\n    12 |       Wide #(.P(int'{default: 1})) w(extended);\n       |                    ^~\n<case>/source_0.sv:12:20: error: unexpected: \"'{\"\n    12 |       Wide #(.P(int'{default: 1})) w(extended);\n       |                    ^~\n<case>/source_0.sv:12:29: error: unexpected: \":\"\n    12 |       Wide #(.P(int'{default: 1})) w(extended);\n       |                             ^\n<case>/source_0.sv:12:31: error: unexpected: \"1\"\n    12 |       Wide #(.P(int'{default: 1})) w(extended);\n       |                               ^\n<case>/source_0.sv:12:32: error: unexpected: \"}\"\n    12 |       Wide #(.P(int'{default: 1})) w(extended);\n       |                                ^\n<case>/source_0.sv:12:33: error: unexpected: \")\"\n    12 |       Wide #(.P(int'{default: 1})) w(extended);\n       |                                 ^\n<case>/source_0.sv:12:34: error: unexpected: \")\"\n    12 |       Wide #(.P(int'{default: 1})) w(extended);\n       |                                  ^\nParsed 2 file(s): 4 descriptions, 20 errors, 0 warnings\n",
+      "detail": "xezim build exit status: 1; see <case>/build.log\nParse errors in '<case>/source_0.sv' (file 1 of 2):\n<case>/source_0.sv:10:21: error: expected RParen, found ApostropheLBrace ''{'\n    10 |       Child #(.P(int'{default: 1})) c(builtin);\n       |                     ^~\n<case>/source_0.sv:10:21: error: expected identifier, found ApostropheLBrace ''{'\n    10 |       Child #(.P(int'{default: 1})) c(builtin);\n       |                     ^~\n<case>/source_0.sv:10:21: error: expected Semicolon, found ApostropheLBrace ''{'\n    10 |       Child #(.P(int'{default: 1})) c(builtin);\n       |                     ^~\n<case>/source_0.sv:10:21: error: unexpected: \"'{\"\n    10 |       Child #(.P(int'{default: 1})) c(builtin);\n       |                     ^~\n<case>/source_0.sv:10:30: error: unexpected: \":\"\n    10 |       Child #(.P(int'{default: 1})) c(builtin);\n       |                              ^\n<case>/source_0.sv:10:32: error: unexpected: \"1\"\n    10 |       Child #(.P(int'{default: 1})) c(builtin);\n       |                                ^\n<case>/source_0.sv:10:33: error: unexpected: \"}\"\n    10 |       Child #(.P(int'{default: 1})) c(builtin);\n       |                                 ^\n<case>/source_0.sv:10:34: error: unexpected: \")\"\n    10 |       Child #(.P(int'{default: 1})) c(builtin);\n       |                                  ^\n<case>/source_0.sv:10:35: error: unexpected: \")\"\n    10 |       Child #(.P(int'{default: 1})) c(builtin);\n       |                                   ^\n<case>/source_0.sv:12:20: error: expected RParen, found ApostropheLBrace ''{'\n    12 |       Wide #(.P(int'{default: 1})) w(extended);\n       |                    ^~\n<case>/source_0.sv:12:20: error: expected identifier, found ApostropheLBrace ''{'\n    12 |       Wide #(.P(int'{default: 1})) w(extended);\n       |                    ^~\n<case>/source_0.sv:12:20: error: expected Semicolon, found ApostropheLBrace ''{'\n    12 |       Wide #(.P(int'{default: 1})) w(extended);\n       |                    ^~\n<case>/source_0.sv:12:20: error: unexpected: \"'{\"\n    12 |       Wide #(.P(int'{default: 1})) w(extended);\n       |                    ^~\n<case>/source_0.sv:12:29: error: unexpected: \":\"\n    12 |       Wide #(.P(int'{default: 1})) w(extended);\n       |                             ^\n<case>/source_0.sv:12:31: error: unexpected: \"1\"\n    12 |       Wide #(.P(int'{default: 1})) w(extended);\n       |                               ^\n<case>/source_0.sv:12:32: error: unexpected: \"}\"\n    12 |       Wide #(.P(int'{default: 1})) w(extended);\n       |                                ^\n<case>/source_0.sv:12:33: error: unexpected: \")\"\n    12 |       Wide #(.P(int'{default: 1})) w(extended);\n       |                                 ^\n<case>/source_0.sv:12:34: error: unexpected: \")\"\n    12 |       Wide #(.P(int'{default: 1})) w(extended);\n       |                                  ^\n",
       "expectation": "Simulation",
       "name": "hierarchy::parameter_patterns_override_scalar_defaults",
       "phase": "compile",
@@ -695,7 +794,7 @@
     },
     {
       "category": "Hierarchy",
-      "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:13:26: error: expected RParen, found ApostropheLBrace ''{'\n    13 |       Scalar #(.P(integer'{default: 'x})) x(xvalue);\n       |                          ^~\n<case>/source_0.sv:13:26: error: expected identifier, found ApostropheLBrace ''{'\n    13 |       Scalar #(.P(integer'{default: 'x})) x(xvalue);\n       |                          ^~\n<case>/source_0.sv:13:26: error: expected Semicolon, found ApostropheLBrace ''{'\n    13 |       Scalar #(.P(integer'{default: 'x})) x(xvalue);\n       |                          ^~\n<case>/source_0.sv:13:26: error: unexpected: \"'{\"\n    13 |       Scalar #(.P(integer'{default: 'x})) x(xvalue);\n       |                          ^~\n<case>/source_0.sv:13:35: error: unexpected: \":\"\n    13 |       Scalar #(.P(integer'{default: 'x})) x(xvalue);\n       |                                   ^\n<case>/source_0.sv:13:37: error: unexpected: \"'x\"\n    13 |       Scalar #(.P(integer'{default: 'x})) x(xvalue);\n       |                                     ^~\n<case>/source_0.sv:13:39: error: unexpected: \"}\"\n    13 |       Scalar #(.P(integer'{default: 'x})) x(xvalue);\n       |                                       ^\n<case>/source_0.sv:13:40: error: unexpected: \")\"\n    13 |       Scalar #(.P(integer'{default: 'x})) x(xvalue);\n       |                                        ^\n<case>/source_0.sv:13:41: error: unexpected: \")\"\n    13 |       Scalar #(.P(integer'{default: 'x})) x(xvalue);\n       |                                         ^\n<case>/source_0.sv:14:26: error: expected RParen, found ApostropheLBrace ''{'\n    14 |       Scalar #(.P(integer'{default: 'z})) z(zvalue);\n       |                          ^~\n<case>/source_0.sv:14:26: error: expected identifier, found ApostropheLBrace ''{'\n    14 |       Scalar #(.P(integer'{default: 'z})) z(zvalue);\n       |                          ^~\n<case>/source_0.sv:14:26: error: expected Semicolon, found ApostropheLBrace ''{'\n    14 |       Scalar #(.P(integer'{default: 'z})) z(zvalue);\n       |                          ^~\n<case>/source_0.sv:14:26: error: unexpected: \"'{\"\n    14 |       Scalar #(.P(integer'{default: 'z})) z(zvalue);\n       |                          ^~\n<case>/source_0.sv:14:35: error: unexpected: \":\"\n    14 |       Scalar #(.P(integer'{default: 'z})) z(zvalue);\n       |                                   ^\n<case>/source_0.sv:14:37: error: unexpected: \"'z\"\n    14 |       Scalar #(.P(integer'{default: 'z})) z(zvalue);\n       |                                     ^~\n<case>/source_0.sv:14:39: error: unexpected: \"}\"\n    14 |       Scalar #(.P(integer'{default: 'z})) z(zvalue);\n       |                                       ^\n<case>/source_0.sv:14:40: error: unexpected: \")\"\n    14 |       Scalar #(.P(integer'{default: 'z})) z(zvalue);\n       |                                        ^\n<case>/source_0.sv:14:41: error: unexpected: \")\"\n    14 |       Scalar #(.P(integer'{default: 'z})) z(zvalue);\n       |                                         ^\n<case>/source_0.sv:15:22: error: expected RParen, found ApostropheLBrace ''{'\n    15 |       Scalar #(.P(int'{default: 'x})) b(two_state);\n       |                      ^~\n<case>/source_0.sv:15:22: error: expected identifier, found ApostropheLBrace ''{'\n    15 |       Scalar #(.P(int'{default: 'x})) b(two_state);\n       |                      ^~\n... 7 more error(s) in '<case>/source_0.sv' not shown\nParsed 2 file(s): 5 descriptions, 30 errors, 0 warnings\n",
+      "detail": "xezim build exit status: 1; see <case>/build.log\nParse errors in '<case>/source_0.sv' (file 1 of 2):\n<case>/source_0.sv:13:26: error: expected RParen, found ApostropheLBrace ''{'\n    13 |       Scalar #(.P(integer'{default: 'x})) x(xvalue);\n       |                          ^~\n<case>/source_0.sv:13:26: error: expected identifier, found ApostropheLBrace ''{'\n    13 |       Scalar #(.P(integer'{default: 'x})) x(xvalue);\n       |                          ^~\n<case>/source_0.sv:13:26: error: expected Semicolon, found ApostropheLBrace ''{'\n    13 |       Scalar #(.P(integer'{default: 'x})) x(xvalue);\n       |                          ^~\n<case>/source_0.sv:13:26: error: unexpected: \"'{\"\n    13 |       Scalar #(.P(integer'{default: 'x})) x(xvalue);\n       |                          ^~\n<case>/source_0.sv:13:35: error: unexpected: \":\"\n    13 |       Scalar #(.P(integer'{default: 'x})) x(xvalue);\n       |                                   ^\n<case>/source_0.sv:13:37: error: unexpected: \"'x\"\n    13 |       Scalar #(.P(integer'{default: 'x})) x(xvalue);\n       |                                     ^~\n<case>/source_0.sv:13:39: error: unexpected: \"}\"\n    13 |       Scalar #(.P(integer'{default: 'x})) x(xvalue);\n       |                                       ^\n<case>/source_0.sv:13:40: error: unexpected: \")\"\n    13 |       Scalar #(.P(integer'{default: 'x})) x(xvalue);\n       |                                        ^\n<case>/source_0.sv:13:41: error: unexpected: \")\"\n    13 |       Scalar #(.P(integer'{default: 'x})) x(xvalue);\n       |                                         ^\n<case>/source_0.sv:14:26: error: expected RParen, found ApostropheLBrace ''{'\n    14 |       Scalar #(.P(integer'{default: 'z})) z(zvalue);\n       |                          ^~\n<case>/source_0.sv:14:26: error: expected identifier, found ApostropheLBrace ''{'\n    14 |       Scalar #(.P(integer'{default: 'z})) z(zvalue);\n       |                          ^~\n<case>/source_0.sv:14:26: error: expected Semicolon, found ApostropheLBrace ''{'\n    14 |       Scalar #(.P(integer'{default: 'z})) z(zvalue);\n       |                          ^~\n<case>/source_0.sv:14:26: error: unexpected: \"'{\"\n    14 |       Scalar #(.P(integer'{default: 'z})) z(zvalue);\n       |                          ^~\n<case>/source_0.sv:14:35: error: unexpected: \":\"\n    14 |       Scalar #(.P(integer'{default: 'z})) z(zvalue);\n       |                                   ^\n<case>/source_0.sv:14:37: error: unexpected: \"'z\"\n    14 |       Scalar #(.P(integer'{default: 'z})) z(zvalue);\n       |                                     ^~\n<case>/source_0.sv:14:39: error: unexpected: \"}\"\n    14 |       Scalar #(.P(integer'{default: 'z})) z(zvalue);\n       |                                       ^\n<case>/source_0.sv:14:40: error: unexpected: \")\"\n    14 |       Scalar #(.P(integer'{default: 'z})) z(zvalue);\n       |                                        ^\n<case>/source_0.sv:14:41: error: unexpected: \")\"\n    14 |       Scalar #(.P(integer'{default: 'z})) z(zvalue);\n       |                                         ^\n<case>/source_0.sv:15:22: error: expected RParen, found ApostropheLBrace ''{'\n    15 |       Scalar #(.P(int'{default: 'x})) b(two_state);\n       |                      ^~\n<case>/source_0.sv:15:22: error: expected identifier, found ApostropheLBrace ''{'\n    15 |       Scalar #(.P(int'{default: 'x})) b(two_state);\n       |                      ^~\n... 7 more error(s) in '<case>/source_0.sv' not shown\n",
       "expectation": "Simulation",
       "name": "hierarchy::parameter_patterns_preserve_packed_member_states",
       "phase": "compile",
@@ -772,7 +871,7 @@
     },
     {
       "category": "Hierarchy",
-      "detail": "hierarchy::port_pattern_review_aggregate_defaults at 1004:3: assert_eq direct: expected 0x3535, got 0x1",
+      "detail": "hierarchy::port_pattern_review_aggregate_defaults at 1008:3: assert_eq distinct: expected 0x5555, got 0x3535",
       "expectation": "Simulation",
       "name": "hierarchy::port_pattern_review_aggregate_defaults",
       "phase": "execute",
@@ -783,22 +882,22 @@
     },
     {
       "category": "Hierarchy",
-      "detail": "hierarchy::port_pattern_review_conditional_structs at 1101:3: assert_eq direct: expected 0x3535, got 0x1",
+      "detail": "",
       "expectation": "Simulation",
       "name": "hierarchy::port_pattern_review_conditional_structs",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
     },
     {
       "category": "Hierarchy",
-      "detail": "hierarchy::port_pattern_review_interface_inputs reads defaults with unknown bits in a two-state run",
+      "detail": "",
       "expectation": "Simulation",
       "name": "hierarchy::port_pattern_review_interface_inputs",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -816,7 +915,7 @@
     },
     {
       "category": "Hierarchy",
-      "detail": "hierarchy::port_pattern_review_mixed_state_structs at 882:3: assert_eq defaults: expected 0xx0x, got 0xX0X",
+      "detail": "hierarchy::port_pattern_review_mixed_state_structs at 882:3: assert_eq defaults: expected 0xx0x, got 0xxxxx",
       "expectation": "Simulation",
       "name": "hierarchy::port_pattern_review_mixed_state_structs",
       "phase": "execute",
@@ -838,11 +937,11 @@
     },
     {
       "category": "Hierarchy",
-      "detail": "hierarchy::port_pattern_review_packed_value_types at 1055:3: assert_eq direct: expected 0xabab, got 0x101",
+      "detail": "",
       "expectation": "Simulation",
       "name": "hierarchy::port_pattern_review_packed_value_types",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -904,7 +1003,7 @@
     },
     {
       "category": "Hierarchy",
-      "detail": "hierarchy::port_patterns_use_specialized_formal_shapes reads named with unknown bits in a two-state run",
+      "detail": "hierarchy::port_patterns_use_specialized_formal_shapes reads ordered with unknown bits in a two-state run",
       "expectation": "Simulation",
       "name": "hierarchy::port_patterns_use_specialized_formal_shapes",
       "phase": "execute",
@@ -915,11 +1014,11 @@
     },
     {
       "category": "Hierarchy",
-      "detail": "xezim build exit status: 1; see <case>/build.log\nParsed 3 file(s): 4 descriptions, 0 errors, 0 warnings\nerror: <case>/source_0.sv:24:19: error: hierarchical name 'a.row[1].i' does not resolve: 'i' is not declared in 'celox_suite_tb.dut.a.row[1]' (searched from 'celox_suite_tb.dut'; IEEE 1800-2023 §23.8)\n<case>/source_0.sv:25:25: error: hierarchical name 'b.unused_scope[2].j' does not resolve: 'unused_scope' is not declared in 'celox_suite_tb.dut.b' (searched from 'celox_suite_tb.dut'; IEEE 1800-2023 §23.8)\n",
+      "detail": "",
       "expectation": "Simulation",
       "name": "hierarchy::reads_parameters_of_generated_blocks",
-      "phase": "compile",
-      "status": "compile_error",
+      "phase": "execute",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -1058,22 +1157,22 @@
     },
     {
       "category": "Hierarchy",
-      "detail": "",
+      "detail": "xezim build exit status: 1; see <case>/build.log\nParse errors in '<case>/source_0.sv' (file 1 of 2):\n<case>/source_0.sv:9:34: error: expected Semicolon, found LParen '('\n    9 |   instance Top.u use Alternate .V(V);\n      |                                  ^\n<case>/source_0.sv:9:34: error: expected 'default', 'instance' or 'cell' in a configuration (IEEE 1800-2023 §33.4.1)\n    9 |   instance Top.u use Alternate .V(V);\n      |                                  ^\n",
       "expectation": "Simulation",
       "name": "hierarchy::unselected_configuration",
-      "phase": "execute",
-      "status": "passed",
+      "phase": "compile",
+      "status": "compile_error",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
     },
     {
       "category": "Hierarchy",
-      "detail": "hierarchy::variable_output_ports_take_initializers reads n with unknown bits in a two-state run",
+      "detail": "",
       "expectation": "Simulation",
       "name": "hierarchy::variable_output_ports_take_initializers",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

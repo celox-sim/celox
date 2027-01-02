@@ -2,18 +2,18 @@
   "cases": [
     {
       "category": "Functions",
-      "detail": "system_functions::array_queries_handle_runtime_dimensions at 597:7: assert_eq l: expected 0xxxxxxxxx, got 0x2",
+      "detail": "",
       "expectation": "Simulation",
       "name": "system_functions::array_queries_handle_runtime_dimensions",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
     },
     {
       "category": "Functions",
-      "detail": "system_functions::array_queries_preserve_bounds_and_dimensions at 576:3: assert_eq parameter_value: expected 0x17, got 0x21",
+      "detail": "system_functions::array_queries_preserve_bounds_and_dimensions at 576:3: assert_eq parameter_value: expected 0x17, got 0xa",
       "expectation": "Simulation",
       "name": "system_functions::array_queries_preserve_bounds_and_dimensions",
       "phase": "execute",
@@ -79,7 +79,7 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::casts_evaluate_destination_operands_once at 3565:3: expect_output: expected [48, 32, 49, 10, 49, 32, 50, 32, 72, 73, 71, 72, 10, 49, 32, 51, 32, 49, 10, 49, 32, 49, 10, 48, 32, 50, 10, 49, 10, 49, 32, 49, 32, 72, 73, 71, 72, 10, 48, 32, 50, 32, 10], got [49, 32, 49, 10, 49, 32, 50, 32, 72, 73, 71, 72, 10, 49, 32, 50, 32, 50, 10, 48, 32, 48, 10, 49, 32, 52, 10, 48, 10, 49, 32, 52, 32, 10, 49, 32, 56, 32, 10]",
+      "detail": "system_functions::casts_evaluate_destination_operands_once at 3600:3: expect_output: expected [48, 32, 49, 10, 49, 32, 50, 32, 72, 73, 71, 72, 10, 49, 32, 51, 32, 49, 10, 49, 32, 49, 10, 48, 32, 50, 10, 49, 10, 49, 32, 49, 32, 72, 73, 71, 72, 10, 48, 32, 50, 32, 10], got [49, 32, 49, 10, 49, 32, 50, 32, 72, 73, 71, 72, 10, 49, 32, 50, 32, 50, 10, 48, 32, 48, 10, 49, 32, 52, 10, 48, 10, 49, 32, 52, 32, 10, 48, 32, 52, 32, 10]",
       "expectation": "Simulation",
       "name": "system_functions::casts_evaluate_destination_operands_once",
       "phase": "execute",
@@ -101,7 +101,7 @@
     },
     {
       "category": "Functions",
-      "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:11:36: error: expected RParen, found Identifier 'P'\n    11 |     class Holder #(type T = int, T P = 10);\n       |                                    ^\n<case>/source_0.sv:11:36: error: expected Semicolon, found Identifier 'P'\n    11 |     class Holder #(type T = int, T P = 10);\n       |                                    ^\n<case>/source_0.sv:11:38: error: expected identifier, found Assign '='\n    11 |     class Holder #(type T = int, T P = 10);\n       |                                      ^\n<case>/source_0.sv:11:42: error: expected Semicolon, found RParen ')'\n    11 |     class Holder #(type T = int, T P = 10);\n       |                                          ^\n<case>/source_0.sv:11:42: error: unexpected token in class: \")\"\n    11 |     class Holder #(type T = int, T P = 10);\n       |                                          ^\nParsed 3 file(s): 4 descriptions, 5 errors, 0 warnings\n",
+      "detail": "xezim build exit status: 1; see <case>/build.log\nParse errors in '<case>/source_0.sv' (file 2 of 3):\n<case>/source_0.sv:11:36: error: expected RParen, found Identifier 'P'\n    11 |     class Holder #(type T = int, T P = 10);\n       |                                    ^\n<case>/source_0.sv:11:36: error: expected Semicolon, found Identifier 'P'\n    11 |     class Holder #(type T = int, T P = 10);\n       |                                    ^\n<case>/source_0.sv:11:38: error: expected identifier, found Assign '='\n    11 |     class Holder #(type T = int, T P = 10);\n       |                                      ^\n<case>/source_0.sv:11:42: error: expected Semicolon, found RParen ')'\n    11 |     class Holder #(type T = int, T P = 10);\n       |                                          ^\n<case>/source_0.sv:11:42: error: unexpected token in class: \")\"\n    11 |     class Holder #(type T = int, T P = 10);\n       |                                          ^\n",
       "expectation": "Simulation",
       "name": "system_functions::casts_of_constants_to_enumerated_types",
       "phase": "compile",
@@ -123,7 +123,7 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::casts_through_struct_members_and_string_keys at 3740:3: expect_output: expected [49, 32, 79, 78, 69, 10, 49, 32, 78, 73, 78, 69, 10, 49, 32, 79, 78, 69, 10, 49, 32, 79, 78, 69, 10, 49, 32, 79, 78, 69, 10, 49, 32, 49, 10, 49, 32, 49, 32, 78, 73, 78, 69, 10], got [49, 32, 79, 78, 69, 10, 49, 32, 78, 73, 78, 69, 10, 49, 32, 79, 78, 69, 10, 49, 32, 79, 78, 69, 10, 49, 32, 79, 78, 69, 10, 49, 32, 50, 10, 49, 32, 49, 32, 78, 73, 78, 69, 10]",
+      "detail": "system_functions::casts_through_struct_members_and_string_keys at 3775:3: expect_output: expected [49, 32, 79, 78, 69, 10, 49, 32, 78, 73, 78, 69, 10, 49, 32, 79, 78, 69, 10, 49, 32, 79, 78, 69, 10, 49, 32, 79, 78, 69, 10, 49, 32, 49, 10, 49, 32, 49, 32, 78, 73, 78, 69, 10], got [49, 32, 79, 78, 69, 10, 49, 32, 78, 73, 78, 69, 10, 49, 32, 79, 78, 69, 10, 49, 32, 79, 78, 69, 10, 49, 32, 79, 78, 69, 10, 49, 32, 50, 10, 49, 32, 49, 32, 78, 73, 78, 69, 10]",
       "expectation": "Simulation",
       "name": "system_functions::casts_through_struct_members_and_string_keys",
       "phase": "execute",
@@ -134,29 +134,29 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::casts_to_enumerated_types at 3383:3: expect_output: expected [98, 108, 97, 99, 107, 10, 105, 110, 118, 97, 108, 105, 100, 32, 98, 108, 97, 99, 107, 10, 49, 32, 77, 73, 68, 10, 49, 48, 32, 77, 73, 68, 32, 103, 114, 101, 101, 110, 10, 72, 73, 71, 72, 10, 52, 32, 45, 49, 10, 49, 32, 72, 73, 71, 72, 10], got [98, 108, 97, 99, 107, 10, 105, 110, 118, 97, 108, 105, 100, 32, 98, 108, 97, 99, 107, 10, 49, 32, 77, 73, 68, 10, 49, 48, 32, 77, 73, 68, 32, 103, 114, 101, 101, 110, 10, 72, 73, 71, 72, 10, 52, 32, 51, 10, 49, 32, 72, 73, 71, 72, 10]",
+      "detail": "",
       "expectation": "Simulation",
       "name": "system_functions::casts_to_enumerated_types",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
     },
     {
       "category": "Functions",
-      "detail": "system_functions::casts_to_enumerated_types_check_whole_values at 3447:3: expect_output: expected [48, 32, 78, 73, 78, 69, 10, 48, 32, 78, 73, 78, 69, 10, 49, 32, 79, 78, 69, 10, 49, 32, 78, 73, 78, 69, 10, 49, 32, 76, 79, 87, 10, 49, 32, 79, 78, 69, 10, 49, 32, 79, 78, 69, 10, 49, 32, 79, 78, 69, 10], got [48, 32, 78, 73, 78, 69, 10, 48, 32, 78, 73, 78, 69, 10, 49, 32, 79, 78, 69, 10, 49, 32, 78, 73, 78, 69, 10, 48, 32, 72, 73, 71, 72, 10, 49, 32, 79, 78, 69, 10, 49, 32, 79, 78, 69, 10, 49, 32, 79, 78, 69, 10]",
+      "detail": "",
       "expectation": "Simulation",
       "name": "system_functions::casts_to_enumerated_types_check_whole_values",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
     },
     {
       "category": "Functions",
-      "detail": "system_functions::casts_to_enumerated_types_reject_class_handles at 3509:3: expect_output: expected [48, 32, 79, 78, 69, 10, 48, 32, 79, 78, 69, 10, 48, 32, 79, 78, 69, 10, 48, 32, 79, 78, 69, 32, 49, 10, 48, 32, 79, 78, 69, 10, 48, 32, 79, 78, 69, 10, 48, 32, 79, 78, 69, 10, 48, 32, 79, 78, 69, 10, 49, 32, 90, 69, 82, 79, 10], got [49, 32, 90, 69, 82, 79, 10, 49, 32, 79, 78, 69, 10, 49, 32, 90, 69, 82, 79, 10, 48, 32, 90, 69, 82, 79, 32, 49, 10, 49, 32, 90, 69, 82, 79, 10, 49, 32, 90, 69, 82, 79, 10, 49, 32, 90, 69, 82, 79, 10, 49, 32, 90, 69, 82, 79, 10, 49, 32, 90, 69, 82, 79, 10]",
+      "detail": "system_functions::casts_to_enumerated_types_reject_class_handles at 3544:3: expect_output: expected [48, 32, 79, 78, 69, 10, 48, 32, 79, 78, 69, 10, 48, 32, 79, 78, 69, 10, 48, 32, 79, 78, 69, 32, 49, 10, 48, 32, 79, 78, 69, 10, 48, 32, 79, 78, 69, 10, 48, 32, 79, 78, 69, 10, 48, 32, 79, 78, 69, 10, 49, 32, 90, 69, 82, 79, 10], got [49, 32, 90, 69, 82, 79, 10, 49, 32, 79, 78, 69, 10, 49, 32, 90, 69, 82, 79, 10, 48, 32, 90, 69, 82, 79, 32, 49, 10, 49, 32, 90, 69, 82, 79, 10, 49, 32, 90, 69, 82, 79, 10, 49, 32, 90, 69, 82, 79, 10, 49, 32, 90, 69, 82, 79, 10, 49, 32, 90, 69, 82, 79, 10]",
       "expectation": "Simulation",
       "name": "system_functions::casts_to_enumerated_types_reject_class_handles",
       "phase": "execute",
@@ -178,7 +178,7 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::casts_to_enumerated_types_size_sources_by_themselves at 3465:3: expect_output: expected [49, 32, 85, 78, 73, 84, 10, 49, 32, 85, 78, 73, 84, 10], got [49, 32, 85, 78, 73, 84, 10, 49, 32, 10]",
+      "detail": "system_functions::casts_to_enumerated_types_size_sources_by_themselves at 3500:3: expect_output: expected [49, 32, 85, 78, 73, 84, 10, 49, 32, 85, 78, 73, 84, 10], got [49, 32, 85, 78, 73, 84, 10, 48, 32, 70, 73, 86, 69, 10]",
       "expectation": "Simulation",
       "name": "system_functions::casts_to_enumerated_types_size_sources_by_themselves",
       "phase": "execute",
@@ -189,11 +189,11 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::character_formats_preserve_non_utf8_bytes at 2626:3: expect_output: expected [128, 255, 124, 255, 1, 128, 124, 32, 32, 254, 124, 15, 128, 195, 169, 10], got [128, 255, 124, 255, 1, 128, 124, 32, 254, 124, 15, 128, 195, 169, 10]",
+      "detail": "",
       "expectation": "Simulation",
       "name": "system_functions::character_formats_preserve_non_utf8_bytes",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -277,18 +277,18 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::coverage_selectors_and_database_names at 3943:27: assert_eq ok: expected 0x1, got 0x0",
+      "detail": "",
       "expectation": "Simulation",
       "name": "system_functions::coverage_selectors_and_database_names",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
     },
     {
       "category": "Functions",
-      "detail": "system_functions::coverage_without_instrumentation at 3914:27: assert_eq ok: expected 0x1, got 0x0",
+      "detail": "system_functions::coverage_without_instrumentation at 3949:27: assert_eq ok: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "system_functions::coverage_without_instrumentation",
       "phase": "execute",
@@ -299,22 +299,22 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::dimensions_counts_declared_arrays at 662:3: assert_eq scalar: expected 0x0, got 0x1",
+      "detail": "",
       "expectation": "Simulation",
       "name": "system_functions::dimensions_counts_declared_arrays",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
     },
     {
       "category": "Functions",
-      "detail": "system_functions::dimensions_is_independent_of_unknown_values at 817:5: assert_eq scalar_value: expected 0x0, got 0x1",
+      "detail": "",
       "expectation": "Simulation",
       "name": "system_functions::dimensions_is_independent_of_unknown_values",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -332,7 +332,7 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::dimensions_preserves_one_bit_vectors at 924:5: assert_eq scalar_rank: expected 0x0, got 0x1",
+      "detail": "system_functions::dimensions_preserves_one_bit_vectors at 953:5: assert_eq literal_rank: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "system_functions::dimensions_preserves_one_bit_vectors",
       "phase": "execute",
@@ -343,7 +343,7 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::dimensions_preserves_selected_and_expression_types at 707:5: assert_eq whole: expected 0x2, got 0x1",
+      "detail": "system_functions::dimensions_preserves_selected_and_expression_types at 745:5: assert_eq slice: expected 0x2, got 0x1",
       "expectation": "Simulation",
       "name": "system_functions::dimensions_preserves_selected_and_expression_types",
       "phase": "execute",
@@ -354,7 +354,7 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::dimensions_resolves_imported_function_returns at 954:3: assert_eq imported_rank: expected 0x2, got 0x0",
+      "detail": "system_functions::dimensions_resolves_imported_function_returns at 989:3: assert_eq imported_rank: expected 0x2, got 0x0",
       "expectation": "Simulation",
       "name": "system_functions::dimensions_resolves_imported_function_returns",
       "phase": "execute",
@@ -365,7 +365,7 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::dimensions_resolves_package_array_constants at 890:3: assert_eq whole: expected 0x2, got 0x0",
+      "detail": "system_functions::dimensions_resolves_package_array_constants at 925:3: assert_eq whole: expected 0x2, got 0x0",
       "expectation": "Simulation",
       "name": "system_functions::dimensions_resolves_package_array_constants",
       "phase": "execute",
@@ -376,7 +376,7 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::dimensions_resolves_preceding_block_declarations at 975:3: assert_eq width_value: expected 0x3, got 0x2",
+      "detail": "system_functions::dimensions_resolves_preceding_block_declarations at 1010:3: assert_eq width_value: expected 0x3, got 0x2",
       "expectation": "Simulation",
       "name": "system_functions::dimensions_resolves_preceding_block_declarations",
       "phase": "execute",
@@ -387,11 +387,11 @@
     },
     {
       "category": "Functions",
-      "detail": "",
+      "detail": "system_functions::dimensions_resolves_procedural_parameters_and_indices at 1075:3: assert_eq local_parameter: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "system_functions::dimensions_resolves_procedural_parameters_and_indices",
       "phase": "execute",
-      "status": "passed",
+      "status": "mismatch",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -409,7 +409,7 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::dimensions_resolves_types_and_constant_scopes at 785:3: assert_eq scoped: expected 0x3, got 0xffffffff",
+      "detail": "system_functions::dimensions_resolves_types_and_constant_scopes at 820:3: assert_eq scoped: expected 0x3, got 0xffffffff",
       "expectation": "Simulation",
       "name": "system_functions::dimensions_resolves_types_and_constant_scopes",
       "phase": "execute",
@@ -420,7 +420,7 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::dimensions_signing_conversions_are_vectors at 1015:3: assert_eq scalar_rank: expected 0x0, got 0x1",
+      "detail": "system_functions::dimensions_signing_conversions_are_vectors at 1050:3: assert_eq scalar_rank: expected 0x0, got 0x1",
       "expectation": "Simulation",
       "name": "system_functions::dimensions_signing_conversions_are_vectors",
       "phase": "execute",
@@ -431,7 +431,7 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::dimensions_types_function_pattern_arguments at 992:3: assert_eq constant_rank: expected 0x1, got 0x0",
+      "detail": "system_functions::dimensions_types_function_pattern_arguments at 1027:3: assert_eq constant_rank: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "system_functions::dimensions_types_function_pattern_arguments",
       "phase": "execute",
@@ -508,7 +508,29 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::fixed_string_array_missing_dimensions at 4083:40: assert_eq ok: expected 0x1, got 0x0",
+      "detail": "system_functions::fixed_slice_bounds at 595:3: assert_eq ends: expected 0x40, got 0x0",
+      "expectation": "Simulation",
+      "name": "system_functions::fixed_slice_bounds",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::fixed_slice_indexed_bounds",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "system_functions::fixed_string_array_missing_dimensions at 4118:40: assert_eq ok: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "system_functions::fixed_string_array_missing_dimensions",
       "phase": "execute",
@@ -519,7 +541,7 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::fixed_string_array_query_dimensions at 4064:3: assert_eq type_ok: expected 0x1, got 0x0",
+      "detail": "system_functions::fixed_string_array_query_dimensions at 4099:3: assert_eq type_ok: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "system_functions::fixed_string_array_query_dimensions",
       "phase": "execute",
@@ -574,7 +596,7 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::isunbounded_generate_guards_preserve_short_circuit_bounds at 1466:3: assert_eq or_bits: expected 0x2, got 0x1",
+      "detail": "system_functions::isunbounded_generate_guards_preserve_short_circuit_bounds at 1501:3: assert_eq or_bits: expected 0x2, got 0x1",
       "expectation": "Simulation",
       "name": "system_functions::isunbounded_generate_guards_preserve_short_circuit_bounds",
       "phase": "execute",
@@ -607,7 +629,7 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::isunbounded_preserves_parameter_values_and_result_type at 1207:3: assert_eq flags: expected 0xe0, got 0xf8",
+      "detail": "system_functions::isunbounded_preserves_parameter_values_and_result_type at 1242:3: assert_eq flags: expected 0xe0, got 0xf8",
       "expectation": "Simulation",
       "name": "system_functions::isunbounded_preserves_parameter_values_and_result_type",
       "phase": "execute",
@@ -640,7 +662,7 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::isunbounded_resolves_package_and_local_parameters at 1260:3: assert_eq flags: expected 0xd, got 0xc",
+      "detail": "system_functions::isunbounded_resolves_package_and_local_parameters at 1295:3: assert_eq flags: expected 0xd, got 0xc",
       "expectation": "Simulation",
       "name": "system_functions::isunbounded_resolves_package_and_local_parameters",
       "phase": "execute",
@@ -662,11 +684,11 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::isunbounded_restores_procedural_parameter_type_metadata at 1427:3: assert_eq inner_rank: expected 0x0, got 0x1",
+      "detail": "",
       "expectation": "Simulation",
       "name": "system_functions::isunbounded_restores_procedural_parameter_type_metadata",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -684,51 +706,51 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::pla_async_array reads y with unknown bits in a two-state run",
+      "detail": "",
       "expectation": "Simulation",
       "name": "system_functions::pla_async_array",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
     },
     {
       "category": "Functions",
-      "detail": "system_functions::pla_async_plane at 4318:17: assert_eq y: expected 0x9c, got 0xxx",
+      "detail": "",
       "expectation": "Simulation",
       "name": "system_functions::pla_async_plane",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
     },
     {
       "category": "Functions",
-      "detail": "system_functions::pla_sync_array reads y with unknown bits in a two-state run",
+      "detail": "",
       "expectation": "Simulation",
       "name": "system_functions::pla_sync_array",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
     },
     {
       "category": "Functions",
-      "detail": "system_functions::pla_sync_plane at 4248:17: assert_eq y: expected 0x9c, got 0xxx",
+      "detail": "",
       "expectation": "Simulation",
       "name": "system_functions::pla_sync_plane",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
     },
     {
       "category": "Functions",
-      "detail": "system_functions::printtimescale_displays_unit_and_global_precision at 2316:3: expect_output: expected [84, 105, 109, 101, 32, 115, 99, 97, 108, 101, 32, 111, 102, 32, 40, 36, 117, 110, 105, 116, 41, 32, 105, 115, 32, 49, 48, 48, 112, 115, 32, 47, 32, 49, 48, 102, 115, 10, 84, 105, 109, 101, 32, 115, 99, 97, 108, 101, 32, 111, 102, 32, 40, 36, 114, 111, 111, 116, 41, 32, 105, 115, 32, 49, 48, 102, 115, 32, 47, 32, 49, 48, 102, 115, 10], got [84, 105, 109, 101, 32, 115, 99, 97, 108, 101, 32, 111, 102, 32, 40, 99, 101, 108, 111, 120, 95, 115, 117, 105, 116, 101, 95, 116, 98, 41, 32, 105, 115, 32, 49, 110, 115, 32, 47, 32, 49, 112, 115, 10, 84, 105, 109, 101, 32, 115, 99, 97, 108, 101, 32, 111, 102, 32, 40, 99, 101, 108, 111, 120, 95, 115, 117, 105, 116, 101, 95, 116, 98, 41, 32, 105, 115, 32, 49, 110, 115, 32, 47, 32, 49, 112, 115, 10]",
+      "detail": "system_functions::printtimescale_displays_unit_and_global_precision at 2351:3: expect_output: expected [84, 105, 109, 101, 32, 115, 99, 97, 108, 101, 32, 111, 102, 32, 40, 36, 117, 110, 105, 116, 41, 32, 105, 115, 32, 49, 48, 48, 112, 115, 32, 47, 32, 49, 48, 102, 115, 10, 84, 105, 109, 101, 32, 115, 99, 97, 108, 101, 32, 111, 102, 32, 40, 36, 114, 111, 111, 116, 41, 32, 105, 115, 32, 49, 48, 102, 115, 32, 47, 32, 49, 48, 102, 115, 10], got [84, 105, 109, 101, 32, 115, 99, 97, 108, 101, 32, 111, 102, 32, 40, 99, 101, 108, 111, 120, 95, 115, 117, 105, 116, 101, 95, 116, 98, 41, 32, 105, 115, 32, 49, 110, 115, 32, 47, 32, 49, 112, 115, 10, 84, 105, 109, 101, 32, 115, 99, 97, 108, 101, 32, 111, 102, 32, 40, 99, 101, 108, 111, 120, 95, 115, 117, 105, 116, 101, 95, 116, 98, 41, 32, 105, 115, 32, 49, 110, 115, 32, 47, 32, 49, 112, 115, 10]",
       "expectation": "Simulation",
       "name": "system_functions::printtimescale_displays_unit_and_global_precision",
       "phase": "execute",
@@ -739,7 +761,7 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::printtimescale_preserves_package_subroutine_scope at 2341:3: expect_output: expected [84, 105, 109, 101, 32, 115, 99, 97, 108, 101, 32, 111, 102, 32, 40, 80, 41, 32, 105, 115, 32, 49, 48, 48, 110, 115, 32, 47, 32, 49, 48, 112, 115, 10, 84, 105, 109, 101, 32, 115, 99, 97, 108, 101, 32, 111, 102, 32, 40, 80, 41, 32, 105, 115, 32, 49, 48, 48, 110, 115, 32, 47, 32, 49, 48, 112, 115, 10], got [84, 105, 109, 101, 32, 115, 99, 97, 108, 101, 32, 111, 102, 32, 40, 99, 101, 108, 111, 120, 95, 115, 117, 105, 116, 101, 95, 116, 98, 46, 80, 41, 32, 105, 115, 32, 49, 110, 115, 32, 47, 32, 49, 112, 115, 10, 84, 105, 109, 101, 32, 115, 99, 97, 108, 101, 32, 111, 102, 32, 40, 99, 101, 108, 111, 120, 95, 115, 117, 105, 116, 101, 95, 116, 98, 41, 32, 105, 115, 32, 49, 110, 115, 32, 47, 32, 49, 112, 115, 10]",
+      "detail": "system_functions::printtimescale_preserves_package_subroutine_scope at 2376:3: expect_output: expected [84, 105, 109, 101, 32, 115, 99, 97, 108, 101, 32, 111, 102, 32, 40, 80, 41, 32, 105, 115, 32, 49, 48, 48, 110, 115, 32, 47, 32, 49, 48, 112, 115, 10, 84, 105, 109, 101, 32, 115, 99, 97, 108, 101, 32, 111, 102, 32, 40, 80, 41, 32, 105, 115, 32, 49, 48, 48, 110, 115, 32, 47, 32, 49, 48, 112, 115, 10], got [84, 105, 109, 101, 32, 115, 99, 97, 108, 101, 32, 111, 102, 32, 40, 99, 101, 108, 111, 120, 95, 115, 117, 105, 116, 101, 95, 116, 98, 46, 80, 41, 32, 105, 115, 32, 49, 110, 115, 32, 47, 32, 49, 112, 115, 10, 84, 105, 109, 101, 32, 115, 99, 97, 108, 101, 32, 111, 102, 32, 40, 99, 101, 108, 111, 120, 95, 115, 117, 105, 116, 101, 95, 116, 98, 41, 32, 105, 115, 32, 49, 110, 115, 32, 47, 32, 49, 112, 115, 10]",
       "expectation": "Simulation",
       "name": "system_functions::printtimescale_preserves_package_subroutine_scope",
       "phase": "execute",
@@ -761,7 +783,7 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::random_follows_annex_n_and_updates_its_seed at 2872:3: expect_output: expected [45, 50, 49, 52, 55, 52, 56, 51, 54, 52, 56, 32, 45, 49, 10, 50, 49, 52, 55, 52, 49, 53, 53, 53, 49, 32, 45, 54, 57, 48, 54, 56, 10, 49, 54, 55, 49, 57, 57, 51, 55, 57, 57, 32, 45, 52, 55, 53, 52, 57, 48, 51, 57, 53, 10], got [45, 50, 49, 52, 55, 52, 56, 51, 49, 51, 55, 32, 45, 49, 10, 50, 49, 52, 55, 52, 49, 53, 53, 53, 49, 32, 45, 54, 57, 48, 54, 56, 10, 49, 54, 55, 49, 57, 57, 51, 55, 57, 57, 32, 45, 52, 55, 53, 52, 57, 48, 51, 57, 53, 10]",
+      "detail": "system_functions::random_follows_annex_n_and_updates_its_seed at 2907:3: expect_output: expected [45, 50, 49, 52, 55, 52, 56, 51, 54, 52, 56, 32, 45, 49, 10, 50, 49, 52, 55, 52, 49, 53, 53, 53, 49, 32, 45, 54, 57, 48, 54, 56, 10, 49, 54, 55, 49, 57, 57, 51, 55, 57, 57, 32, 45, 52, 55, 53, 52, 57, 48, 51, 57, 53, 10], got [45, 50, 49, 52, 55, 52, 56, 51, 49, 51, 55, 32, 45, 49, 10, 50, 49, 52, 55, 52, 49, 53, 53, 53, 49, 32, 45, 54, 57, 48, 54, 56, 10, 49, 54, 55, 49, 57, 57, 51, 55, 57, 57, 32, 45, 52, 55, 53, 52, 57, 48, 51, 57, 53, 10]",
       "expectation": "Simulation",
       "name": "system_functions::random_follows_annex_n_and_updates_its_seed",
       "phase": "execute",
@@ -783,7 +805,7 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::real_array_function_bounds at 4034:69: assert_eq left_bound: expected 0x3, got 0x3f",
+      "detail": "system_functions::real_array_function_bounds at 4069:22: assert_eq unpacked_rank: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "system_functions::real_array_function_bounds",
       "phase": "execute",
@@ -794,7 +816,7 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::real_array_query_dimensions at 4016:3: assert_eq scalar_ok: expected 0x1, got 0x0",
+      "detail": "system_functions::real_array_query_dimensions at 4051:50: assert_eq expression_ok: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "system_functions::real_array_query_dimensions",
       "phase": "execute",
@@ -827,11 +849,22 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::scope_randomize_enum_values at 3062:46: assert_eq errors: expected 0x0, got 0x100",
+      "detail": "system_functions::scope_randomize_enum_values at 3097:46: assert_eq errors: expected 0x0, got 0x7c",
       "expectation": "Simulation",
       "name": "system_functions::scope_randomize_enum_values",
       "phase": "execute",
       "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::scope_randomize_enum_with_constraints",
+      "phase": "execute",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -871,7 +904,7 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::size_returns_unknown_for_runtime_dimension_outside_range at 3988:40: assert_eq ok: expected 0x1, got 0x0",
+      "detail": "system_functions::size_returns_unknown_for_runtime_dimension_outside_range at 4023:40: assert_eq ok: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "system_functions::size_returns_unknown_for_runtime_dimension_outside_range",
       "phase": "execute",
@@ -882,7 +915,7 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::size_selects_runtime_dimension at 3969:23: assert_eq operand_calls: expected 0x0, got 0x1",
+      "detail": "system_functions::size_selects_runtime_dimension at 4004:23: assert_eq operand_calls: expected 0x0, got 0x1",
       "expectation": "Simulation",
       "name": "system_functions::size_selects_runtime_dimension",
       "phase": "execute",
@@ -981,7 +1014,7 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::time_format_sets_the_format_of_later_conversions at 2471:3: expect_output: expected [91, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 49, 53, 48, 48, 93, 10, 91, 32, 32, 32, 32, 49, 46, 53, 48, 48, 32, 110, 115, 93, 32, 91, 50, 46, 48, 48, 48, 32, 110, 115, 93, 10, 32, 32, 32, 32, 55, 46, 48, 48, 48, 32, 110, 115, 10, 102, 91, 32, 32, 32, 32, 49, 46, 53, 48, 48, 32, 110, 115, 93, 10, 91, 50, 110, 115, 93, 10, 91, 49, 53, 48, 48, 93, 10, 91, 51, 110, 115, 10, 93, 32, 91, 45, 51, 110, 115, 10, 93, 32, 91, 48, 55, 110, 115, 10, 93, 10, 91, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 49, 53, 48, 48, 93, 10, 55, 48, 48, 48, 124, 91, 55, 46, 48, 32, 110, 115, 93, 10, 91, 49, 46, 53, 93, 10, 91, 49, 46, 53, 48, 93, 10, 91, 49, 46, 53, 48, 48, 93, 32, 91, 49, 46, 50, 51, 53, 93, 10], got [91, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 49, 53, 48, 48, 93, 10, 91, 32, 32, 32, 32, 49, 46, 53, 48, 48, 32, 110, 115, 93, 32, 91, 50, 46, 48, 48, 48, 32, 110, 115, 93, 10, 32, 32, 32, 32, 55, 46, 48, 48, 48, 32, 110, 115, 10, 102, 91, 32, 32, 32, 32, 49, 46, 53, 48, 48, 32, 110, 115, 93, 10, 91, 50, 110, 115, 93, 10, 91, 49, 53, 48, 48, 93, 10, 91, 50, 110, 115, 10, 93, 32, 91, 45, 50, 110, 115, 10, 93, 32, 91, 48, 55, 110, 115, 10, 93, 10, 91, 50, 110, 115, 10, 93, 10, 55, 48, 48, 48, 124, 91, 55, 46, 48, 32, 110, 115, 93, 10, 91, 49, 46, 53, 93, 10, 91, 49, 46, 53, 48, 93, 10, 91, 49, 46, 53, 48, 48, 93, 32, 91, 49, 46, 50, 51, 53, 93, 10]",
+      "detail": "system_functions::time_format_sets_the_format_of_later_conversions at 2506:3: expect_output: expected [91, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 49, 53, 48, 48, 93, 10, 91, 32, 32, 32, 32, 49, 46, 53, 48, 48, 32, 110, 115, 93, 32, 91, 50, 46, 48, 48, 48, 32, 110, 115, 93, 10, 32, 32, 32, 32, 55, 46, 48, 48, 48, 32, 110, 115, 10, 102, 91, 32, 32, 32, 32, 49, 46, 53, 48, 48, 32, 110, 115, 93, 10, 91, 50, 110, 115, 93, 10, 91, 49, 53, 48, 48, 93, 10, 91, 51, 110, 115, 10, 93, 32, 91, 45, 51, 110, 115, 10, 93, 32, 91, 48, 55, 110, 115, 10, 93, 10, 91, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 49, 53, 48, 48, 93, 10, 55, 48, 48, 48, 124, 91, 55, 46, 48, 32, 110, 115, 93, 10, 91, 49, 46, 53, 93, 10, 91, 49, 46, 53, 48, 93, 10, 91, 49, 46, 53, 48, 48, 93, 32, 91, 49, 46, 50, 51, 53, 93, 10], got [91, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 49, 53, 48, 48, 93, 10, 91, 32, 32, 32, 32, 49, 46, 53, 48, 48, 32, 110, 115, 93, 32, 91, 50, 46, 48, 48, 48, 32, 110, 115, 93, 10, 32, 32, 32, 32, 55, 46, 48, 48, 48, 32, 110, 115, 10, 102, 91, 32, 32, 32, 32, 49, 46, 53, 48, 48, 32, 110, 115, 93, 10, 91, 50, 110, 115, 93, 10, 91, 49, 53, 48, 48, 93, 10, 91, 50, 110, 115, 10, 93, 32, 91, 45, 50, 110, 115, 10, 93, 32, 91, 48, 55, 110, 115, 10, 93, 10, 91, 50, 110, 115, 10, 93, 10, 55, 48, 48, 48, 124, 91, 55, 46, 48, 32, 110, 115, 93, 10, 91, 49, 46, 53, 93, 10, 91, 49, 46, 53, 48, 93, 10, 91, 49, 46, 53, 48, 48, 93, 32, 91, 49, 46, 50, 51, 53, 93, 10]",
       "expectation": "Simulation",
       "name": "system_functions::time_format_sets_the_format_of_later_conversions",
       "phase": "execute",
@@ -1003,7 +1036,7 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::timescale_queries_accept_directives_before_unit_declarations at 1537:3: assert_eq ok: expected 0x1, got 0x0",
+      "detail": "system_functions::timescale_queries_accept_directives_before_unit_declarations at 1572:3: assert_eq ok: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "system_functions::timescale_queries_accept_directives_before_unit_declarations",
       "phase": "execute",
@@ -1014,7 +1047,7 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::timescale_queries_accept_leading_zero_magnitudes at 1628:3: assert_eq ok: expected 0x1, got 0x0",
+      "detail": "system_functions::timescale_queries_accept_leading_zero_magnitudes at 1663:3: assert_eq ok: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "system_functions::timescale_queries_accept_leading_zero_magnitudes",
       "phase": "execute",
@@ -1025,7 +1058,7 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::timescale_queries_accept_separate_initial_declarations at 1495:3: assert_eq ok: expected 0x1, got 0x0",
+      "detail": "system_functions::timescale_queries_accept_separate_initial_declarations at 1530:3: assert_eq ok: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "system_functions::timescale_queries_accept_separate_initial_declarations",
       "phase": "execute",
@@ -1036,7 +1069,7 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::timescale_queries_are_constant_in_unqualified_calls at 1177:3: assert_eq ok: expected 0x1, got 0x0",
+      "detail": "system_functions::timescale_queries_are_constant_in_unqualified_calls at 1212:3: assert_eq ok: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "system_functions::timescale_queries_are_constant_in_unqualified_calls",
       "phase": "execute",
@@ -1047,7 +1080,7 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::timescale_queries_distinguish_unit_and_global_precision at 1112:3: assert_eq ok: expected 0x1, got 0x0",
+      "detail": "system_functions::timescale_queries_distinguish_unit_and_global_precision at 1147:3: assert_eq ok: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "system_functions::timescale_queries_distinguish_unit_and_global_precision",
       "phase": "execute",
@@ -1058,7 +1091,7 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::timescale_queries_follow_partial_declarations_and_resetall at 1132:3: assert_eq ok: expected 0x1, got 0x0",
+      "detail": "system_functions::timescale_queries_follow_partial_declarations_and_resetall at 1167:3: assert_eq ok: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "system_functions::timescale_queries_follow_partial_declarations_and_resetall",
       "phase": "execute",
@@ -1069,7 +1102,7 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::timescale_queries_keep_module_and_package_names_independent at 1522:3: assert_eq ok: expected 0x1, got 0x0",
+      "detail": "system_functions::timescale_queries_keep_module_and_package_names_independent at 1557:3: assert_eq ok: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "system_functions::timescale_queries_keep_module_and_package_names_independent",
       "phase": "execute",
@@ -1080,7 +1113,7 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::timescale_queries_preserve_interface_scopes_when_flattened at 1599:3: assert_eq direct_unit: expected 0xfffffff9, got 0xfffffff8",
+      "detail": "system_functions::timescale_queries_preserve_interface_scopes_when_flattened at 1634:3: assert_eq direct_unit: expected 0xfffffff9, got 0xfffffff8",
       "expectation": "Simulation",
       "name": "system_functions::timescale_queries_preserve_interface_scopes_when_flattened",
       "phase": "execute",
@@ -1091,7 +1124,7 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::timescale_queries_preserve_procedural_and_package_scopes at 1158:3: assert_eq ok: expected 0x1, got 0x0",
+      "detail": "system_functions::timescale_queries_preserve_procedural_and_package_scopes at 1193:3: assert_eq ok: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "system_functions::timescale_queries_preserve_procedural_and_package_scopes",
       "phase": "execute",
@@ -1102,7 +1135,7 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::timescale_queries_resolve_declarations_and_return_types at 1063:3: assert_eq ok: expected 0x1, got 0x0",
+      "detail": "system_functions::timescale_queries_resolve_declarations_and_return_types at 1098:3: assert_eq ok: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "system_functions::timescale_queries_resolve_declarations_and_return_types",
       "phase": "execute",
@@ -1113,7 +1146,7 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::timescale_queries_resolve_directives_and_hierarchy at 1094:3: assert_eq ok: expected 0x1, got 0x0",
+      "detail": "system_functions::timescale_queries_resolve_directives_and_hierarchy at 1129:3: assert_eq ok: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "system_functions::timescale_queries_resolve_directives_and_hierarchy",
       "phase": "execute",
@@ -1124,7 +1157,7 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::timescale_queries_resolve_hierarchical_interface_instances at 1754:3: assert_eq u: expected 0xfffffff9, got 0xfffffff7",
+      "detail": "system_functions::timescale_queries_resolve_hierarchical_interface_instances at 1789:3: assert_eq u: expected 0xfffffff9, got 0xfffffff7",
       "expectation": "Simulation",
       "name": "system_functions::timescale_queries_resolve_hierarchical_interface_instances",
       "phase": "execute",
@@ -1135,7 +1168,7 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::timescale_queries_resolve_interface_instances_and_ports at 1704:3: assert_eq direct_u: expected 0xfffffff9, got 0xfffffff7",
+      "detail": "system_functions::timescale_queries_resolve_interface_instances_and_ports at 1739:3: assert_eq direct_u: expected 0xfffffff9, got 0xfffffff7",
       "expectation": "Simulation",
       "name": "system_functions::timescale_queries_resolve_interface_instances_and_ports",
       "phase": "execute",
@@ -1146,7 +1179,7 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::timescale_queries_resolve_packages_with_instantiated_namesakes at 1557:3: assert_eq ok: expected 0x1, got 0x0",
+      "detail": "system_functions::timescale_queries_resolve_packages_with_instantiated_namesakes at 1592:3: assert_eq ok: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "system_functions::timescale_queries_resolve_packages_with_instantiated_namesakes",
       "phase": "execute",
@@ -1157,7 +1190,7 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::timescale_queries_survive_type_parameter_specialization at 1654:3: assert_eq ok: expected 0x1, got 0x0",
+      "detail": "system_functions::timescale_queries_survive_type_parameter_specialization at 1689:3: assert_eq ok: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "system_functions::timescale_queries_survive_type_parameter_specialization",
       "phase": "execute",
@@ -1168,7 +1201,7 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::typename_aggregates at 3183:3: expect_output: expected [101, 110, 117, 109, 32, 108, 111, 103, 105, 99, 91, 49, 58, 48, 93, 123, 82, 61, 50, 39, 100, 48, 44, 71, 61, 50, 39, 100, 50, 125, 116, 121, 112, 101, 110, 97, 109, 101, 95, 112, 107, 103, 58, 58, 99, 111, 108, 111, 114, 95, 116, 10, 101, 110, 117, 109, 123, 65, 61, 51, 50, 39, 115, 100, 48, 44, 66, 61, 51, 50, 39, 115, 100, 49, 44, 67, 61, 51, 50, 39, 115, 100, 57, 57, 125, 116, 121, 112, 101, 110, 97, 109, 101, 95, 112, 107, 103, 58, 58, 97, 98, 99, 95, 116, 10, 115, 116, 114, 117, 99, 116, 32, 112, 97, 99, 107, 101, 100, 123, 98, 105, 116, 32, 97, 59, 98, 105, 116, 32, 98, 59, 125, 84, 111, 112, 46, 97, 98, 95, 116, 36, 91, 48, 58, 57, 93, 10, 115, 116, 114, 117, 99, 116, 32, 112, 97, 99, 107, 101, 100, 32, 115, 105, 103, 110, 101, 100, 123, 108, 111, 103, 105, 99, 91, 51, 58, 48, 93, 32, 120, 59, 98, 105, 116, 32, 121, 59, 125, 84, 111, 112, 46, 115, 105, 103, 110, 101, 100, 95, 116, 10, 115, 116, 114, 117, 99, 116, 32, 112, 97, 99, 107, 101, 100, 32, 115, 105, 103, 110, 101, 100, 123, 108, 111, 103, 105, 99, 91, 51, 58, 48, 93, 32, 120, 59, 98, 105, 116, 32, 121, 59, 125, 84, 111, 112, 46, 115, 105, 103, 110, 101, 100, 95, 116, 91, 49, 58, 48, 93, 10, 117, 110, 105, 111, 110, 32, 112, 97, 99, 107, 101, 100, 123, 108, 111, 103, 105, 99, 91, 51, 58, 48, 93, 32, 97, 59, 98, 105, 116, 91, 51, 58, 48, 93, 32, 98, 59, 125, 84, 111, 112, 46, 101, 105, 116, 104, 101, 114, 95, 116, 10, 115, 116, 114, 117, 99, 116, 32, 112, 97, 99, 107, 101, 100, 123, 115, 116, 114, 117, 99, 116, 32, 112, 97, 99, 107, 101, 100, 123, 98, 105, 116, 32, 97, 59, 98, 105, 116, 32, 98, 59, 125, 84, 111, 112, 46, 97, 98, 95, 116, 32, 105, 110, 110, 101, 114, 59, 105, 110, 116, 32, 106, 59, 125, 84, 111, 112, 46, 111, 117, 116, 101, 114, 95, 116, 10, 115, 116, 114, 117, 99, 116, 32, 112, 97, 99, 107, 101, 100, 123, 98, 105, 116, 32, 97, 59, 98, 105, 116, 32, 98, 59, 125, 84, 111, 112, 46, 97, 98, 95, 116, 10, 115, 116, 114, 117, 99, 116, 123, 98, 105, 116, 32, 97, 59, 98, 105, 116, 32, 98, 59, 125, 84, 111, 112, 46, 112, 97, 105, 114, 95, 116, 10], got [101, 110, 117, 109, 123, 82, 61, 50, 39, 100, 48, 44, 71, 61, 50, 39, 100, 50, 125, 116, 121, 112, 101, 110, 97, 109, 101, 95, 112, 107, 103, 58, 58, 99, 111, 108, 111, 114, 95, 116, 10, 101, 110, 117, 109, 123, 65, 61, 51, 50, 39, 115, 100, 48, 44, 66, 61, 51, 50, 39, 115, 100, 49, 44, 67, 61, 51, 50, 39, 115, 100, 57, 57, 125, 116, 121, 112, 101, 110, 97, 109, 101, 95, 112, 107, 103, 58, 58, 97, 98, 99, 95, 116, 10, 115, 116, 114, 117, 99, 116, 32, 112, 97, 99, 107, 101, 100, 123, 98, 105, 116, 32, 97, 59, 98, 105, 116, 32, 98, 59, 125, 99, 101, 108, 111, 120, 95, 115, 117, 105, 116, 101, 95, 116, 98, 46, 100, 117, 116, 46, 97, 98, 95, 116, 36, 91, 48, 58, 57, 93, 10, 115, 116, 114, 117, 99, 116, 32, 112, 97, 99, 107, 101, 100, 123, 108, 111, 103, 105, 99, 91, 51, 58, 48, 93, 32, 120, 59, 98, 105, 116, 32, 121, 59, 125, 99, 101, 108, 111, 120, 95, 115, 117, 105, 116, 101, 95, 116, 98, 46, 100, 117, 116, 46, 115, 105, 103, 110, 101, 100, 95, 116, 10, 115, 116, 114, 117, 99, 116, 32, 112, 97, 99, 107, 101, 100, 123, 108, 111, 103, 105, 99, 91, 51, 58, 48, 93, 32, 120, 59, 98, 105, 116, 32, 121, 59, 125, 99, 101, 108, 111, 120, 95, 115, 117, 105, 116, 101, 95, 116, 98, 46, 100, 117, 116, 46, 115, 105, 103, 110, 101, 100, 95, 116, 10, 117, 110, 105, 111, 110, 32, 112, 97, 99, 107, 101, 100, 123, 108, 111, 103, 105, 99, 91, 51, 58, 48, 93, 32, 97, 59, 98, 105, 116, 91, 51, 58, 48, 93, 32, 98, 59, 125, 99, 101, 108, 111, 120, 95, 115, 117, 105, 116, 101, 95, 116, 98, 46, 100, 117, 116, 46, 101, 105, 116, 104, 101, 114, 95, 116, 10, 115, 116, 114, 117, 99, 116, 32, 112, 97, 99, 107, 101, 100, 123, 115, 116, 114, 117, 99, 116, 32, 112, 97, 99, 107, 101, 100, 123, 98, 105, 116, 32, 97, 59, 98, 105, 116, 32, 98, 59, 125, 99, 101, 108, 111, 120, 95, 115, 117, 105, 116, 101, 95, 116, 98, 46, 100, 117, 116, 46, 97, 98, 95, 116, 32, 105, 110, 110, 101, 114, 59, 105, 110, 116, 32, 106, 59, 125, 99, 101, 108, 111, 120, 95, 115, 117, 105, 116, 101, 95, 116, 98, 46, 100, 117, 116, 46, 111, 117, 116, 101, 114, 95, 116, 10, 115, 116, 114, 117, 99, 116, 32, 112, 97, 99, 107, 101, 100, 123, 98, 105, 116, 32, 97, 59, 98, 105, 116, 32, 98, 59, 125, 99, 101, 108, 111, 120, 95, 115, 117, 105, 116, 101, 95, 116, 98, 46, 100, 117, 116, 46, 97, 98, 95, 116, 10, 115, 116, 114, 117, 99, 116, 123, 98, 105, 116, 32, 97, 59, 98, 105, 116, 32, 98, 59, 125, 99, 101, 108, 111, 120, 95, 115, 117, 105, 116, 101, 95, 116, 98, 46, 100, 117, 116, 46, 112, 97, 105, 114, 95, 116, 10]",
+      "detail": "system_functions::typename_aggregates at 3218:3: expect_output: expected [101, 110, 117, 109, 32, 108, 111, 103, 105, 99, 91, 49, 58, 48, 93, 123, 82, 61, 50, 39, 100, 48, 44, 71, 61, 50, 39, 100, 50, 125, 116, 121, 112, 101, 110, 97, 109, 101, 95, 112, 107, 103, 58, 58, 99, 111, 108, 111, 114, 95, 116, 10, 101, 110, 117, 109, 123, 65, 61, 51, 50, 39, 115, 100, 48, 44, 66, 61, 51, 50, 39, 115, 100, 49, 44, 67, 61, 51, 50, 39, 115, 100, 57, 57, 125, 116, 121, 112, 101, 110, 97, 109, 101, 95, 112, 107, 103, 58, 58, 97, 98, 99, 95, 116, 10, 115, 116, 114, 117, 99, 116, 32, 112, 97, 99, 107, 101, 100, 123, 98, 105, 116, 32, 97, 59, 98, 105, 116, 32, 98, 59, 125, 84, 111, 112, 46, 97, 98, 95, 116, 36, 91, 48, 58, 57, 93, 10, 115, 116, 114, 117, 99, 116, 32, 112, 97, 99, 107, 101, 100, 32, 115, 105, 103, 110, 101, 100, 123, 108, 111, 103, 105, 99, 91, 51, 58, 48, 93, 32, 120, 59, 98, 105, 116, 32, 121, 59, 125, 84, 111, 112, 46, 115, 105, 103, 110, 101, 100, 95, 116, 10, 115, 116, 114, 117, 99, 116, 32, 112, 97, 99, 107, 101, 100, 32, 115, 105, 103, 110, 101, 100, 123, 108, 111, 103, 105, 99, 91, 51, 58, 48, 93, 32, 120, 59, 98, 105, 116, 32, 121, 59, 125, 84, 111, 112, 46, 115, 105, 103, 110, 101, 100, 95, 116, 91, 49, 58, 48, 93, 10, 117, 110, 105, 111, 110, 32, 112, 97, 99, 107, 101, 100, 123, 108, 111, 103, 105, 99, 91, 51, 58, 48, 93, 32, 97, 59, 98, 105, 116, 91, 51, 58, 48, 93, 32, 98, 59, 125, 84, 111, 112, 46, 101, 105, 116, 104, 101, 114, 95, 116, 10, 115, 116, 114, 117, 99, 116, 32, 112, 97, 99, 107, 101, 100, 123, 115, 116, 114, 117, 99, 116, 32, 112, 97, 99, 107, 101, 100, 123, 98, 105, 116, 32, 97, 59, 98, 105, 116, 32, 98, 59, 125, 84, 111, 112, 46, 97, 98, 95, 116, 32, 105, 110, 110, 101, 114, 59, 105, 110, 116, 32, 106, 59, 125, 84, 111, 112, 46, 111, 117, 116, 101, 114, 95, 116, 10, 115, 116, 114, 117, 99, 116, 32, 112, 97, 99, 107, 101, 100, 123, 98, 105, 116, 32, 97, 59, 98, 105, 116, 32, 98, 59, 125, 84, 111, 112, 46, 97, 98, 95, 116, 10, 115, 116, 114, 117, 99, 116, 123, 98, 105, 116, 32, 97, 59, 98, 105, 116, 32, 98, 59, 125, 84, 111, 112, 46, 112, 97, 105, 114, 95, 116, 10], got [101, 110, 117, 109, 123, 82, 61, 50, 39, 100, 48, 44, 71, 61, 50, 39, 100, 50, 125, 116, 121, 112, 101, 110, 97, 109, 101, 95, 112, 107, 103, 58, 58, 99, 111, 108, 111, 114, 95, 116, 10, 101, 110, 117, 109, 123, 65, 61, 51, 50, 39, 115, 100, 48, 44, 66, 61, 51, 50, 39, 115, 100, 49, 44, 67, 61, 51, 50, 39, 115, 100, 57, 57, 125, 116, 121, 112, 101, 110, 97, 109, 101, 95, 112, 107, 103, 58, 58, 97, 98, 99, 95, 116, 10, 115, 116, 114, 117, 99, 116, 32, 112, 97, 99, 107, 101, 100, 123, 98, 105, 116, 32, 97, 59, 98, 105, 116, 32, 98, 59, 125, 99, 101, 108, 111, 120, 95, 115, 117, 105, 116, 101, 95, 116, 98, 46, 100, 117, 116, 46, 97, 98, 95, 116, 36, 91, 48, 58, 57, 93, 10, 115, 116, 114, 117, 99, 116, 32, 112, 97, 99, 107, 101, 100, 123, 108, 111, 103, 105, 99, 91, 51, 58, 48, 93, 32, 120, 59, 98, 105, 116, 32, 121, 59, 125, 99, 101, 108, 111, 120, 95, 115, 117, 105, 116, 101, 95, 116, 98, 46, 100, 117, 116, 46, 115, 105, 103, 110, 101, 100, 95, 116, 10, 115, 116, 114, 117, 99, 116, 32, 112, 97, 99, 107, 101, 100, 123, 108, 111, 103, 105, 99, 91, 51, 58, 48, 93, 32, 120, 59, 98, 105, 116, 32, 121, 59, 125, 99, 101, 108, 111, 120, 95, 115, 117, 105, 116, 101, 95, 116, 98, 46, 100, 117, 116, 46, 115, 105, 103, 110, 101, 100, 95, 116, 10, 117, 110, 105, 111, 110, 32, 112, 97, 99, 107, 101, 100, 123, 108, 111, 103, 105, 99, 91, 51, 58, 48, 93, 32, 97, 59, 98, 105, 116, 91, 51, 58, 48, 93, 32, 98, 59, 125, 99, 101, 108, 111, 120, 95, 115, 117, 105, 116, 101, 95, 116, 98, 46, 100, 117, 116, 46, 101, 105, 116, 104, 101, 114, 95, 116, 10, 115, 116, 114, 117, 99, 116, 32, 112, 97, 99, 107, 101, 100, 123, 115, 116, 114, 117, 99, 116, 32, 112, 97, 99, 107, 101, 100, 123, 98, 105, 116, 32, 97, 59, 98, 105, 116, 32, 98, 59, 125, 99, 101, 108, 111, 120, 95, 115, 117, 105, 116, 101, 95, 116, 98, 46, 100, 117, 116, 46, 97, 98, 95, 116, 32, 105, 110, 110, 101, 114, 59, 105, 110, 116, 32, 106, 59, 125, 99, 101, 108, 111, 120, 95, 115, 117, 105, 116, 101, 95, 116, 98, 46, 100, 117, 116, 46, 111, 117, 116, 101, 114, 95, 116, 10, 115, 116, 114, 117, 99, 116, 32, 112, 97, 99, 107, 101, 100, 123, 98, 105, 116, 32, 97, 59, 98, 105, 116, 32, 98, 59, 125, 99, 101, 108, 111, 120, 95, 115, 117, 105, 116, 101, 95, 116, 98, 46, 100, 117, 116, 46, 97, 98, 95, 116, 10, 115, 116, 114, 117, 99, 116, 123, 98, 105, 116, 32, 97, 59, 98, 105, 116, 32, 98, 59, 125, 99, 101, 108, 111, 120, 95, 115, 117, 105, 116, 101, 95, 116, 98, 46, 100, 117, 116, 46, 112, 97, 105, 114, 95, 116, 10]",
       "expectation": "Simulation",
       "name": "system_functions::typename_aggregates",
       "phase": "execute",
@@ -1179,7 +1212,7 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::typename_class_parameters at 3244:3: expect_output: expected [114, 101, 115, 111, 117, 114, 99, 101, 35, 40, 105, 110, 116, 41, 124, 114, 101, 115, 111, 117, 114, 99, 101, 35, 40, 114, 101, 115, 111, 117, 114, 99, 101, 95, 112, 107, 103, 58, 58, 105, 116, 101, 109, 41, 124, 114, 101, 115, 111, 117, 114, 99, 101, 35, 40, 98, 105, 116, 91, 51, 58, 48, 93, 41, 10, 114, 101, 115, 111, 117, 114, 99, 101, 35, 40, 101, 110, 117, 109, 32, 98, 105, 116, 123, 79, 70, 70, 61, 49, 39, 100, 48, 44, 79, 78, 61, 49, 39, 100, 49, 125, 114, 101, 115, 111, 117, 114, 99, 101, 95, 112, 107, 103, 58, 58, 115, 119, 105, 116, 99, 104, 95, 116, 41, 10, 105, 110, 116, 124, 114, 101, 115, 111, 117, 114, 99, 101, 95, 112, 107, 103, 58, 58, 105, 116, 101, 109, 124, 98, 105, 116, 91, 51, 58, 48, 93, 124, 108, 111, 103, 105, 99, 91, 52, 58, 48, 93, 10, 114, 101, 115, 111, 117, 114, 99, 101, 95, 112, 107, 103, 58, 58, 114, 101, 115, 111, 117, 114, 99, 101, 35, 40, 105, 110, 116, 41, 124, 114, 101, 115, 111, 117, 114, 99, 101, 95, 112, 107, 103, 58, 58, 114, 101, 115, 111, 117, 114, 99, 101, 35, 40, 114, 101, 115, 111, 117, 114, 99, 101, 95, 112, 107, 103, 58, 58, 105, 116, 101, 109, 41, 124, 84, 111, 112, 46, 108, 111, 99, 97, 108, 95, 99, 108, 97, 115, 115, 124, 114, 101, 115, 111, 117, 114, 99, 101, 95, 112, 107, 103, 58, 58, 105, 116, 101, 109, 10], got [114, 101, 115, 111, 117, 114, 99, 101, 35, 40, 105, 110, 116, 41, 124, 114, 101, 115, 111, 117, 114, 99, 101, 35, 40, 99, 108, 97, 115, 115, 32, 105, 116, 101, 109, 41, 124, 114, 101, 115, 111, 117, 114, 99, 101, 35, 40, 98, 105, 116, 91, 51, 58, 48, 93, 41, 10, 114, 101, 115, 111, 117, 114, 99, 101, 35, 40, 108, 111, 103, 105, 99, 41, 10, 108, 111, 103, 105, 99, 124, 99, 108, 97, 115, 115, 32, 114, 101, 115, 111, 117, 114, 99, 101, 95, 112, 107, 103, 58, 58, 105, 116, 101, 109, 124, 108, 111, 103, 105, 99, 124, 108, 111, 103, 105, 99, 10, 99, 108, 97, 115, 115, 32, 114, 101, 115, 111, 117, 114, 99, 101, 95, 112, 107, 103, 58, 58, 114, 101, 115, 111, 117, 114, 99, 101, 32, 35, 40, 105, 110, 116, 41, 124, 99, 108, 97, 115, 115, 32, 114, 101, 115, 111, 117, 114, 99, 101, 95, 112, 107, 103, 58, 58, 114, 101, 115, 111, 117, 114, 99, 101, 32, 35, 40, 99, 108, 97, 115, 115, 32, 114, 101, 115, 111, 117, 114, 99, 101, 95, 112, 107, 103, 58, 58, 105, 116, 101, 109, 41, 124, 99, 108, 97, 115, 115, 32, 99, 101, 108, 111, 120, 95, 115, 117, 105, 116, 101, 95, 116, 98, 47, 100, 117, 116, 47, 108, 111, 99, 97, 108, 95, 99, 108, 97, 115, 115, 124, 99, 108, 97, 115, 115, 32, 105, 116, 101, 109, 10]",
+      "detail": "system_functions::typename_class_parameters at 3279:3: expect_output: expected [114, 101, 115, 111, 117, 114, 99, 101, 35, 40, 105, 110, 116, 41, 124, 114, 101, 115, 111, 117, 114, 99, 101, 35, 40, 114, 101, 115, 111, 117, 114, 99, 101, 95, 112, 107, 103, 58, 58, 105, 116, 101, 109, 41, 124, 114, 101, 115, 111, 117, 114, 99, 101, 35, 40, 98, 105, 116, 91, 51, 58, 48, 93, 41, 10, 114, 101, 115, 111, 117, 114, 99, 101, 35, 40, 101, 110, 117, 109, 32, 98, 105, 116, 123, 79, 70, 70, 61, 49, 39, 100, 48, 44, 79, 78, 61, 49, 39, 100, 49, 125, 114, 101, 115, 111, 117, 114, 99, 101, 95, 112, 107, 103, 58, 58, 115, 119, 105, 116, 99, 104, 95, 116, 41, 10, 105, 110, 116, 124, 114, 101, 115, 111, 117, 114, 99, 101, 95, 112, 107, 103, 58, 58, 105, 116, 101, 109, 124, 98, 105, 116, 91, 51, 58, 48, 93, 124, 108, 111, 103, 105, 99, 91, 52, 58, 48, 93, 10, 114, 101, 115, 111, 117, 114, 99, 101, 95, 112, 107, 103, 58, 58, 114, 101, 115, 111, 117, 114, 99, 101, 35, 40, 105, 110, 116, 41, 124, 114, 101, 115, 111, 117, 114, 99, 101, 95, 112, 107, 103, 58, 58, 114, 101, 115, 111, 117, 114, 99, 101, 35, 40, 114, 101, 115, 111, 117, 114, 99, 101, 95, 112, 107, 103, 58, 58, 105, 116, 101, 109, 41, 124, 84, 111, 112, 46, 108, 111, 99, 97, 108, 95, 99, 108, 97, 115, 115, 124, 114, 101, 115, 111, 117, 114, 99, 101, 95, 112, 107, 103, 58, 58, 105, 116, 101, 109, 10], got [114, 101, 115, 111, 117, 114, 99, 101, 35, 40, 105, 110, 116, 41, 124, 114, 101, 115, 111, 117, 114, 99, 101, 35, 40, 99, 108, 97, 115, 115, 32, 105, 116, 101, 109, 41, 124, 114, 101, 115, 111, 117, 114, 99, 101, 35, 40, 98, 105, 116, 91, 51, 58, 48, 93, 41, 10, 114, 101, 115, 111, 117, 114, 99, 101, 35, 40, 108, 111, 103, 105, 99, 41, 10, 108, 111, 103, 105, 99, 124, 99, 108, 97, 115, 115, 32, 114, 101, 115, 111, 117, 114, 99, 101, 95, 112, 107, 103, 58, 58, 105, 116, 101, 109, 124, 98, 105, 116, 91, 51, 58, 48, 93, 124, 108, 111, 103, 105, 99, 10, 99, 108, 97, 115, 115, 32, 114, 101, 115, 111, 117, 114, 99, 101, 95, 112, 107, 103, 58, 58, 114, 101, 115, 111, 117, 114, 99, 101, 32, 35, 40, 105, 110, 116, 41, 124, 99, 108, 97, 115, 115, 32, 114, 101, 115, 111, 117, 114, 99, 101, 95, 112, 107, 103, 58, 58, 114, 101, 115, 111, 117, 114, 99, 101, 32, 35, 40, 99, 108, 97, 115, 115, 32, 114, 101, 115, 111, 117, 114, 99, 101, 95, 112, 107, 103, 58, 58, 105, 116, 101, 109, 41, 124, 99, 108, 97, 115, 115, 32, 99, 101, 108, 111, 120, 95, 115, 117, 105, 116, 101, 95, 116, 98, 47, 100, 117, 116, 47, 108, 111, 99, 97, 108, 95, 99, 108, 97, 115, 115, 124, 99, 108, 97, 115, 115, 32, 105, 116, 101, 109, 10]",
       "expectation": "Simulation",
       "name": "system_functions::typename_class_parameters",
       "phase": "execute",
@@ -1190,7 +1223,7 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::typename_elaboration_constant at 3277:46: assert_eq flags: expected 0x9, got 0x0",
+      "detail": "system_functions::typename_elaboration_constant at 3312:46: assert_eq flags: expected 0x9, got 0x0",
       "expectation": "Simulation",
       "name": "system_functions::typename_elaboration_constant",
       "phase": "execute",
@@ -1212,7 +1245,7 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::typename_scopes_and_string_operands at 3342:46: assert_eq local_int: expected 0x1, got 0x0",
+      "detail": "system_functions::typename_scopes_and_string_operands at 3377:46: assert_eq local_int: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "system_functions::typename_scopes_and_string_operands",
       "phase": "execute",
@@ -1223,7 +1256,7 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::typename_vectors_and_arrays at 3139:3: expect_output: expected [98, 105, 116, 91, 50, 58, 48, 93, 124, 105, 110, 116, 124, 108, 111, 103, 105, 99, 91, 51, 58, 48, 93, 124, 108, 111, 103, 105, 99, 32, 115, 105, 103, 110, 101, 100, 91, 48, 58, 55, 93, 124, 98, 105, 116, 91, 51, 58, 48, 93, 91, 49, 58, 48, 93, 124, 108, 111, 103, 105, 99, 10, 105, 110, 116, 101, 103, 101, 114, 124, 105, 110, 116, 101, 103, 101, 114, 32, 117, 110, 115, 105, 103, 110, 101, 100, 124, 116, 105, 109, 101, 124, 98, 121, 116, 101, 124, 115, 104, 111, 114, 116, 105, 110, 116, 124, 108, 111, 110, 103, 105, 110, 116, 124, 105, 110, 116, 32, 117, 110, 115, 105, 103, 110, 101, 100, 10, 114, 101, 97, 108, 124, 115, 104, 111, 114, 116, 114, 101, 97, 108, 124, 114, 101, 97, 108, 124, 115, 116, 114, 105, 110, 103, 10, 105, 110, 116, 36, 91, 93, 124, 105, 110, 116, 36, 91, 36, 93, 124, 105, 110, 116, 36, 91, 36, 58, 53, 93, 124, 105, 110, 116, 36, 91, 115, 116, 114, 105, 110, 103, 93, 124, 105, 110, 116, 36, 91, 105, 110, 116, 93, 10, 108, 111, 103, 105, 99, 91, 55, 58, 48, 93, 36, 91, 48, 58, 51, 93, 91, 48, 58, 51, 93, 124, 98, 105, 116, 91, 57, 58, 49, 93, 124, 98, 105, 116, 91, 57, 58, 49, 93, 10, 108, 111, 103, 105, 99, 124, 98, 105, 116, 91, 51, 58, 48, 93, 124, 105, 110, 116, 32, 117, 110, 115, 105, 103, 110, 101, 100, 10], got [98, 105, 116, 91, 50, 58, 48, 93, 124, 105, 110, 116, 124, 114, 101, 103, 124, 114, 101, 103, 32, 115, 105, 103, 110, 101, 100, 91, 48, 58, 55, 93, 124, 98, 105, 116, 91, 51, 58, 48, 93, 91, 49, 58, 48, 93, 124, 114, 101, 103, 10, 105, 110, 116, 101, 103, 101, 114, 124, 105, 110, 116, 101, 103, 101, 114, 32, 117, 110, 115, 105, 103, 110, 101, 100, 124, 116, 105, 109, 101, 124, 98, 121, 116, 101, 124, 115, 104, 111, 114, 116, 105, 110, 116, 124, 108, 111, 110, 103, 105, 110, 116, 124, 105, 110, 116, 32, 117, 110, 115, 105, 103, 110, 101, 100, 10, 114, 101, 97, 108, 124, 115, 104, 111, 114, 116, 114, 101, 97, 108, 124, 114, 101, 97, 108, 124, 115, 116, 114, 105, 110, 103, 10, 105, 110, 116, 36, 91, 93, 124, 105, 110, 116, 36, 91, 93, 124, 105, 110, 116, 36, 91, 93, 124, 105, 110, 116, 36, 91, 115, 116, 114, 105, 110, 103, 93, 124, 105, 110, 116, 36, 91, 105, 110, 116, 93, 10, 108, 111, 103, 105, 99, 91, 55, 58, 48, 93, 36, 91, 48, 58, 51, 93, 91, 48, 58, 51, 93, 124, 98, 105, 116, 91, 57, 58, 49, 93, 124, 98, 105, 116, 91, 57, 58, 49, 93, 10, 108, 111, 103, 105, 99, 124, 108, 111, 103, 105, 99, 124, 108, 111, 103, 105, 99, 10]",
+      "detail": "system_functions::typename_vectors_and_arrays at 3174:3: expect_output: expected [98, 105, 116, 91, 50, 58, 48, 93, 124, 105, 110, 116, 124, 108, 111, 103, 105, 99, 91, 51, 58, 48, 93, 124, 108, 111, 103, 105, 99, 32, 115, 105, 103, 110, 101, 100, 91, 48, 58, 55, 93, 124, 98, 105, 116, 91, 51, 58, 48, 93, 91, 49, 58, 48, 93, 124, 108, 111, 103, 105, 99, 10, 105, 110, 116, 101, 103, 101, 114, 124, 105, 110, 116, 101, 103, 101, 114, 32, 117, 110, 115, 105, 103, 110, 101, 100, 124, 116, 105, 109, 101, 124, 98, 121, 116, 101, 124, 115, 104, 111, 114, 116, 105, 110, 116, 124, 108, 111, 110, 103, 105, 110, 116, 124, 105, 110, 116, 32, 117, 110, 115, 105, 103, 110, 101, 100, 10, 114, 101, 97, 108, 124, 115, 104, 111, 114, 116, 114, 101, 97, 108, 124, 114, 101, 97, 108, 124, 115, 116, 114, 105, 110, 103, 10, 105, 110, 116, 36, 91, 93, 124, 105, 110, 116, 36, 91, 36, 93, 124, 105, 110, 116, 36, 91, 36, 58, 53, 93, 124, 105, 110, 116, 36, 91, 115, 116, 114, 105, 110, 103, 93, 124, 105, 110, 116, 36, 91, 105, 110, 116, 93, 10, 108, 111, 103, 105, 99, 91, 55, 58, 48, 93, 36, 91, 48, 58, 51, 93, 91, 48, 58, 51, 93, 124, 98, 105, 116, 91, 57, 58, 49, 93, 124, 98, 105, 116, 91, 57, 58, 49, 93, 10, 108, 111, 103, 105, 99, 124, 98, 105, 116, 91, 51, 58, 48, 93, 124, 105, 110, 116, 32, 117, 110, 115, 105, 103, 110, 101, 100, 10], got [98, 105, 116, 91, 50, 58, 48, 93, 124, 105, 110, 116, 124, 114, 101, 103, 124, 114, 101, 103, 32, 115, 105, 103, 110, 101, 100, 91, 48, 58, 55, 93, 124, 98, 105, 116, 91, 51, 58, 48, 93, 91, 49, 58, 48, 93, 124, 114, 101, 103, 10, 105, 110, 116, 101, 103, 101, 114, 124, 105, 110, 116, 101, 103, 101, 114, 32, 117, 110, 115, 105, 103, 110, 101, 100, 124, 116, 105, 109, 101, 124, 98, 121, 116, 101, 124, 115, 104, 111, 114, 116, 105, 110, 116, 124, 108, 111, 110, 103, 105, 110, 116, 124, 105, 110, 116, 32, 117, 110, 115, 105, 103, 110, 101, 100, 10, 114, 101, 97, 108, 124, 115, 104, 111, 114, 116, 114, 101, 97, 108, 124, 114, 101, 97, 108, 124, 115, 116, 114, 105, 110, 103, 10, 105, 110, 116, 36, 91, 93, 124, 105, 110, 116, 36, 91, 36, 93, 124, 105, 110, 116, 36, 91, 36, 58, 53, 93, 124, 105, 110, 116, 36, 91, 115, 116, 114, 105, 110, 103, 93, 124, 105, 110, 116, 36, 91, 105, 110, 116, 93, 10, 108, 111, 103, 105, 99, 91, 55, 58, 48, 93, 36, 91, 48, 58, 51, 93, 91, 48, 58, 51, 93, 124, 98, 105, 116, 91, 57, 58, 49, 93, 124, 98, 105, 116, 91, 57, 58, 49, 93, 10, 108, 111, 103, 105, 99, 124, 108, 111, 103, 105, 99, 124, 108, 111, 103, 105, 99, 10]",
       "expectation": "Simulation",
       "name": "system_functions::typename_vectors_and_arrays",
       "phase": "execute",
@@ -1234,40 +1267,40 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::unpacked_dimensions_accepts_defaulted_function_arguments at 2036:3: assert_eq runtime_rank: expected 0x0, got 0x1",
+      "detail": "",
       "expectation": "Simulation",
       "name": "system_functions::unpacked_dimensions_accepts_defaulted_function_arguments",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
     },
     {
       "category": "Functions",
-      "detail": "system_functions::unpacked_dimensions_accepts_explicit_default_omissions at 2082:3: assert_eq runtime_rank: expected 0x0, got 0x1",
+      "detail": "",
       "expectation": "Simulation",
       "name": "system_functions::unpacked_dimensions_accepts_explicit_default_omissions",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
     },
     {
       "category": "Functions",
-      "detail": "system_functions::unpacked_dimensions_accepts_function_result_arguments at 2154:3: assert_eq ansi_result: expected 0x9, got 0xc",
+      "detail": "",
       "expectation": "Simulation",
       "name": "system_functions::unpacked_dimensions_accepts_function_result_arguments",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
     },
     {
       "category": "Functions",
-      "detail": "system_functions::unpacked_dimensions_checks_unevaluated_indices at 2222:3: assert_eq constant_rank: expected 0x1, got 0x0",
+      "detail": "system_functions::unpacked_dimensions_checks_unevaluated_indices at 2257:3: assert_eq constant_rank: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "system_functions::unpacked_dimensions_checks_unevaluated_indices",
       "phase": "execute",
@@ -1278,29 +1311,29 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::unpacked_dimensions_counts_declared_arrays at 1786:5: assert_eq nonarray_type: expected 0x0, got 0x1",
+      "detail": "",
       "expectation": "Simulation",
       "name": "system_functions::unpacked_dimensions_counts_declared_arrays",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
     },
     {
       "category": "Functions",
-      "detail": "system_functions::unpacked_dimensions_is_independent_of_unknown_values at 1913:5: assert_eq element: expected 0x0, got 0x1",
+      "detail": "",
       "expectation": "Simulation",
       "name": "system_functions::unpacked_dimensions_is_independent_of_unknown_values",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
     },
     {
       "category": "Functions",
-      "detail": "system_functions::unpacked_dimensions_prefers_values_over_imported_types at 2203:3: assert_eq type_rank: expected 0x1, got 0x0",
+      "detail": "system_functions::unpacked_dimensions_prefers_values_over_imported_types at 2238:3: assert_eq type_rank: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "system_functions::unpacked_dimensions_prefers_values_over_imported_types",
       "phase": "execute",
@@ -1311,11 +1344,11 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::unpacked_dimensions_preserves_selection_and_return_types at 1823:5: assert_eq whole: expected 0x2, got 0x1",
+      "detail": "",
       "expectation": "Simulation",
       "name": "system_functions::unpacked_dimensions_preserves_selection_and_return_types",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -1344,7 +1377,7 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::unpacked_dimensions_resolves_package_array_constants at 1974:3: assert_eq whole: expected 0x1, got 0x0",
+      "detail": "system_functions::unpacked_dimensions_resolves_package_array_constants at 2009:3: assert_eq whole: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "system_functions::unpacked_dimensions_resolves_package_array_constants",
       "phase": "execute",
@@ -1355,7 +1388,7 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::unpacked_dimensions_resolves_preceding_block_declarations at 1994:3: assert_eq width_value: expected 0x2, got 0x1",
+      "detail": "system_functions::unpacked_dimensions_resolves_preceding_block_declarations at 2029:3: assert_eq width_value: expected 0x2, got 0x1",
       "expectation": "Simulation",
       "name": "system_functions::unpacked_dimensions_resolves_preceding_block_declarations",
       "phase": "execute",
@@ -1399,7 +1432,7 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::unpacked_dimensions_resolves_types_and_constant_scopes at 1882:3: assert_eq alias_type: expected 0x2, got 0x0",
+      "detail": "system_functions::unpacked_dimensions_resolves_types_and_constant_scopes at 1917:3: assert_eq alias_type: expected 0x2, got 0x0",
       "expectation": "Simulation",
       "name": "system_functions::unpacked_dimensions_resolves_types_and_constant_scopes",
       "phase": "execute",
@@ -1421,33 +1454,33 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::unpacked_dimensions_selects_integral_atoms at 2266:3: assert_eq runtime_rank: expected 0x0, got 0x1",
+      "detail": "",
       "expectation": "Simulation",
       "name": "system_functions::unpacked_dimensions_selects_integral_atoms",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
     },
     {
       "category": "Functions",
-      "detail": "system_functions::unpacked_dimensions_types_function_pattern_arguments at 2012:3: assert_eq runtime_rank: expected 0x0, got 0x1",
+      "detail": "",
       "expectation": "Simulation",
       "name": "system_functions::unpacked_dimensions_types_function_pattern_arguments",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
     },
     {
       "category": "Functions",
-      "detail": "system_functions::unpacked_dimensions_validates_writable_function_arguments at 2105:3: assert_eq rank: expected 0x0, got 0x1",
+      "detail": "",
       "expectation": "Simulation",
       "name": "system_functions::unpacked_dimensions_validates_writable_function_arguments",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -1465,7 +1498,7 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::urandom_extends_signed_seed_values at 2823:5: assert_eq ff_ok: expected 0x1, got 0x0",
+      "detail": "system_functions::urandom_extends_signed_seed_values at 2858:5: assert_eq ff_ok: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "system_functions::urandom_extends_signed_seed_values",
       "phase": "execute",
@@ -1487,11 +1520,11 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::urandom_keeps_process_and_instance_streams_independent at 2684:5: assert_eq same: expected 0x1, got 0x0",
+      "detail": "",
       "expectation": "Simulation",
       "name": "system_functions::urandom_keeps_process_and_instance_streams_independent",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -1509,7 +1542,7 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::urandom_reseeds_and_shares_the_calling_process_stream at 2653:5: assert_eq ok: expected 0x1, got 0x0",
+      "detail": "system_functions::urandom_reseeds_and_shares_the_calling_process_stream at 2688:5: assert_eq ok: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "system_functions::urandom_reseeds_and_shares_the_calling_process_stream",
       "phase": "execute",
@@ -1520,11 +1553,11 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::urandom_respects_short_circuits_and_evaluates_indices_once at 2708:3: assert_eq ok: expected 0x1, got 0x0",
+      "detail": "",
       "expectation": "Simulation",
       "name": "system_functions::urandom_respects_short_circuits_and_evaluates_indices_once",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -1542,7 +1575,7 @@
     },
     {
       "category": "Functions",
-      "detail": "system_functions::wide_enumerated_types at 3893:3: expect_output: expected [49, 32, 72, 73, 71, 72, 10, 49, 32, 72, 73, 71, 72, 10, 48, 32, 72, 73, 71, 72, 10, 72, 73, 71, 72, 32, 90, 69, 82, 79, 32, 72, 73, 71, 72, 10, 49, 32, 77, 73, 78, 85, 83, 10, 48, 32, 77, 73, 78, 85, 83, 32, 45, 53, 10, 72, 73, 71, 72, 10, 49, 32, 49, 32, 49, 10], got [49, 32, 90, 69, 82, 79, 10, 49, 32, 90, 69, 82, 79, 10, 49, 32, 79, 78, 69, 10, 90, 69, 82, 79, 32, 90, 69, 82, 79, 32, 90, 69, 82, 79, 10, 48, 32, 80, 76, 85, 83, 10, 48, 32, 80, 76, 85, 83, 32, 55, 10, 90, 69, 82, 79, 10, 48, 32, 48, 32, 49, 10]",
+      "detail": "system_functions::wide_enumerated_types at 3928:3: expect_output: expected [49, 32, 72, 73, 71, 72, 10, 49, 32, 72, 73, 71, 72, 10, 48, 32, 72, 73, 71, 72, 10, 72, 73, 71, 72, 32, 90, 69, 82, 79, 32, 72, 73, 71, 72, 10, 49, 32, 77, 73, 78, 85, 83, 10, 48, 32, 77, 73, 78, 85, 83, 32, 45, 53, 10, 72, 73, 71, 72, 10, 49, 32, 49, 32, 49, 10], got [49, 32, 72, 73, 71, 72, 10, 49, 32, 72, 73, 71, 72, 10, 48, 32, 72, 73, 71, 72, 10, 72, 73, 71, 72, 32, 90, 69, 82, 79, 32, 72, 73, 71, 72, 10, 49, 32, 77, 73, 78, 85, 83, 10, 48, 32, 77, 73, 78, 85, 83, 32, 45, 53, 10, 72, 73, 71, 72, 10, 48, 32, 48, 32, 49, 10]",
       "expectation": "Simulation",
       "name": "system_functions::wide_enumerated_types",
       "phase": "execute",

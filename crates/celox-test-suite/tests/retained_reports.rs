@@ -138,11 +138,7 @@ fn specparam_result(tool: &str, name: &str) -> Option<(&'static str, &'static st
     if name == "specparam_imports::procedural_shadowing" {
         return match tool {
             "verilator" => Some(("compile_error", "compile", "has no member named")),
-            "xezim" => Some((
-                "mismatch",
-                "execute",
-                "assert_eq explicit_value: expected 0x2, got 0x7",
-            )),
+            "xezim" => Some(("passed", "execute", "")),
             _ => None,
         };
     }
@@ -201,8 +197,13 @@ fn specparam_result(tool: &str, name: &str) -> Option<(&'static str, &'static st
             | "module_path_cancelled_leading_edge"
             | "module_path_negative_pulse"
             | "module_path_pulse_styles"
-            | "module_path_transition_tables",
+            | "conditional_path_specparam_operands",
         ) => ("mismatch", "execute", "assert_eq ok: expected 0x1, got 0x0"),
+        ("xezim", "module_path_rounding") => (
+            "mismatch",
+            "execute",
+            "reads z with unknown bits in a two-state run",
+        ),
         ("xezim", "reject_internal_module_path_source" | "reject_module_path_delay_count") => (
             "unexpected_accept",
             "execute",
@@ -289,8 +290,8 @@ fn specparam_result(tool: &str, name: &str) -> Option<(&'static str, &'static st
         ("xezim", "isolated_specify_blocks") => {
             ("mismatch", "execute", "assert_eq ok: expected 0x1, got 0x0")
         }
-        ("xezim", "real_and_mintypmax") => {
-            ("compile_error", "compile", "Undeclared identifier 'D'")
+        ("xezim", "module_path_transition_tables" | "real_and_mintypmax") => {
+            ("passed", "execute", "")
         }
         (
             "xezim",
@@ -447,10 +448,23 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                     assert!(!row["detail"].as_str().unwrap().is_empty(), "{name}");
                     assert!(row.get("known_issue").is_none(), "{name}");
                     let (phase, expectation) = match status {
-                        // xezim rejects these as required, with a diagnostic
-                        // that names no source location.
+                        // xezim rejects these invalid designs. The adapter
+                        // cannot classify these diagnostics as source rejections.
                         "compile_error"
                             if let Some(diagnostic) = match name {
+                                "containers::inner_dimension_variable_size_is_illegal" => {
+                                    Some("$size dimension 2 is variable-sized")
+                                }
+                                "generate::rejects_an_escaped_generate_block_named_like_a_port" => {
+                                    Some("duplicate declaration of 'a': already declared in module")
+                                }
+                                "hierarchical_references::package_import_explicit_is_private"
+                                | "hierarchical_references::package_import_wildcard_is_private" => {
+                                    Some("'value' is only imported into the instantiated module")
+                                }
+                                "types::local_enum_reject_duplicate" => Some(
+                                    "duplicate declaration of 'B': already declared in this block",
+                                ),
                                 "types::ranged_enum_reject_unknown_bound"
                                 | "types::ranged_enum_reject_zero_count" => {
                                     Some("error: enum name sequence 'Unused'")
@@ -462,6 +476,7 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                                     "error: a module instantiation is not allowed in a program block",
                                 ),
                                 "timing::blocking_intra_assignment_rejects_net"
+                                | "timing::blocking_intra_assignment_rejects_task_net_write"
                                 | "timing::blocking_intra_assignment_rejects_net_port_select" => {
                                     Some("error: net 'w' is the target of a procedural assignment")
                                 }

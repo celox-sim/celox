@@ -35,11 +35,11 @@
     },
     {
       "category": "Types",
-      "detail": "state_cast_semantics::signed_four_state_function_formal_preserves_unknown_bits at 122:5: assert_eq c: expected 0xaX, got 0xaX (c)",
+      "detail": "",
       "expectation": "Simulation",
       "name": "state_cast_semantics::signed_four_state_function_formal_preserves_unknown_bits",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

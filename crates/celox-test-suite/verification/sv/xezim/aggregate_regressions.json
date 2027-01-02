@@ -92,6 +92,17 @@
       "category": "Regression",
       "detail": "",
       "expectation": "Simulation",
+      "name": "aggregate_regressions::packed_parameter_member_sizes_typedef",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Regression",
+      "detail": "",
+      "expectation": "Simulation",
       "name": "aggregate_regressions::parameter_element_forwarding",
       "phase": "execute",
       "status": "passed",

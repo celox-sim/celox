@@ -79,6 +79,28 @@
     },
     {
       "category": "ControlFlow",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "procedural::automatic_variable_defaults_four_state",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "ControlFlow",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "procedural::block_wildcard_import_package_variable_initializers",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "ControlFlow",
       "detail": "procedural::concatenated_targets_fix_their_positions_first at 587:5: assert_eq data: expected 0x1, got 0x2",
       "expectation": "Simulation",
       "name": "procedural::concatenated_targets_fix_their_positions_first",
@@ -431,11 +453,11 @@
     },
     {
       "category": "ControlFlow",
-      "detail": "procedural::disable_block_stops_combinational_loop at 1888:19: assert_eq z: expected 0x2, got 0xd",
+      "detail": "xezim testbench failed: exit status: 0, without $finish; see runtime.log and protocol.log\n",
       "expectation": "Simulation",
       "name": "procedural::disable_block_stops_combinational_loop",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "runtime_error",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -464,7 +486,7 @@
     },
     {
       "category": "ControlFlow",
-      "detail": "procedural::disable_module_qualified_suspended_block at 2147:17: assert_eq c0: expected 0x1, got 0x0",
+      "detail": "procedural::disable_module_qualified_suspended_block at 2147:34: assert_eq c1: expected 0x0, got 0x1",
       "expectation": "Simulation",
       "name": "procedural::disable_module_qualified_suspended_block",
       "phase": "execute",
@@ -486,11 +508,11 @@
     },
     {
       "category": "ControlFlow",
-      "detail": "procedural::disable_prefix_named_block at 2087:27: assert_eq n: expected 0x2, got 0x10",
+      "detail": "",
       "expectation": "Simulation",
       "name": "procedural::disable_prefix_named_block",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -607,7 +629,7 @@
     },
     {
       "category": "ControlFlow",
-      "detail": "xezim build exit status: 1; see <case>/build.log\nParsed 1 file(s): 2 descriptions, 0 errors, 0 warnings\n<case>/source_0.sv:10:13: error: the width of an indexed part-select must be a constant expression (IEEE 1800-2017 §11.5.1)\n    10 |         r = v[1 +: obj.f(2)];\n       |             ^~~~~~~~~~~~~~~~\n",
+      "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:10:13: error: the width of an indexed part-select must be a constant expression (IEEE 1800-2017 §11.5.1)\n    10 |         r = v[1 +: obj.f(2)];\n       |             ^~~~~~~~~~~~~~~~\n",
       "expectation": "CompilationError",
       "name": "procedural::indexed_part_select_widths_that_call_methods_of_objects_are_rejected",
       "phase": "compile",
@@ -717,7 +739,7 @@
     },
     {
       "category": "ControlFlow",
-      "detail": "xezim build exit status: 1; see <case>/build.log\nParsed 1 file(s): 2 descriptions, 0 errors, 0 warnings\n<case>/source_0.sv:10:13: error: the bounds of a part-select `[l:r]` must be constant expressions; use `[base +: width]` or `[base -: width]` for a variable base (IEEE 1800-2017 §11.5.1)\n    10 |         r = v[obj.f(3):0];\n       |             ^~~~~~~~~~~~~\n",
+      "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:10:13: error: the bounds of a part-select `[l:r]` must be constant expressions; use `[base +: width]` or `[base -: width]` for a variable base (IEEE 1800-2017 §11.5.1)\n    10 |         r = v[obj.f(3):0];\n       |             ^~~~~~~~~~~~~\n",
       "expectation": "CompilationError",
       "name": "procedural::part_select_bounds_that_call_methods_of_objects_are_rejected",
       "phase": "compile",
@@ -739,11 +761,11 @@
     },
     {
       "category": "ControlFlow",
-      "detail": "procedural::randcase_in_always_comb at 1763:3: assert_eq y: expected 0xa, got 0x9",
+      "detail": "",
       "expectation": "Simulation",
       "name": "procedural::randcase_in_always_comb",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -755,6 +777,17 @@
       "name": "procedural::randcase_weights",
       "phase": "execute",
       "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "ControlFlow",
+      "detail": "procedural::randsequence_weight_code at 2636:3: assert_eq result: expected 0x25, got 0x0",
+      "expectation": "Simulation",
+      "name": "procedural::randsequence_weight_code",
+      "phase": "execute",
+      "status": "mismatch",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -816,9 +849,9 @@
     },
     {
       "category": "ControlFlow",
-      "detail": "procedural::select_index_call_skipped_by_logical_and at 551:5: assert_eq count: expected 0x0, got 0x1",
+      "detail": "procedural::select_fixed_array_results at 2730:3: assert_eq first: expected 0x17, got 0x0",
       "expectation": "Simulation",
-      "name": "procedural::select_index_call_skipped_by_logical_and",
+      "name": "procedural::select_fixed_array_results",
       "phase": "execute",
       "status": "mismatch",
       "stronger_than_sv": false,
@@ -827,11 +860,22 @@
     },
     {
       "category": "ControlFlow",
-      "detail": "procedural::select_index_calls_run_as_written at 519:5: assert_eq mux_count: expected 0x0, got 0x1",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "procedural::select_index_call_skipped_by_logical_and",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "ControlFlow",
+      "detail": "",
       "expectation": "Simulation",
       "name": "procedural::select_index_calls_run_as_written",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -915,11 +959,11 @@
     },
     {
       "category": "ControlFlow",
-      "detail": "",
+      "detail": "procedural::static_function_real_locals_and_results_keep_value at 1450:42: assert_eq cached: expected 0x3ff4000000000000, got 0x0",
       "expectation": "Simulation",
       "name": "procedural::static_function_real_locals_and_results_keep_value",
       "phase": "execute",
-      "status": "passed",
+      "status": "mismatch",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -970,11 +1014,11 @@
     },
     {
       "category": "ControlFlow",
-      "detail": "procedural::static_function_unpacked_scratch_bits_at_element_boundaries at 1090:5: assert_eq y: expected 0x1, got 0x3ffffffffffffff",
+      "detail": "",
       "expectation": "Simulation",
       "name": "procedural::static_function_unpacked_scratch_bits_at_element_boundaries",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -1058,11 +1102,11 @@
     },
     {
       "category": "ControlFlow",
-      "detail": "procedural::wide_constant_functions_inside_conditional_parameter_initializers at 1187:3: assert_eq selected4: expected 0x3000000020000000100000000000000, got 0x0",
+      "detail": "",
       "expectation": "Simulation",
       "name": "procedural::wide_constant_functions_inside_conditional_parameter_initializers",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -1074,39 +1118,6 @@
       "name": "procedural::wildcard_import_after_a_variable_initializer",
       "phase": "execute",
       "status": "passed",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "ControlFlow",
-      "detail": "procedural::randsequence_weight_code at 2636:3: assert_eq result: expected 0x25, got 0x0",
-      "expectation": "Simulation",
-      "name": "procedural::randsequence_weight_code",
-      "phase": "execute",
-      "status": "mismatch",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "ControlFlow",
-      "detail": "procedural::automatic_variable_defaults_four_state at 2703:40: assert_eq checks: expected 0xf, got 0x7",
-      "expectation": "Simulation",
-      "name": "procedural::automatic_variable_defaults_four_state",
-      "phase": "execute",
-      "status": "mismatch",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "ControlFlow",
-      "detail": "procedural::select_fixed_array_results at 2730:3: assert_eq first: expected 0x17, got 0x0",
-      "expectation": "Simulation",
-      "name": "procedural::select_fixed_array_results",
-      "phase": "execute",
-      "status": "mismatch",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
