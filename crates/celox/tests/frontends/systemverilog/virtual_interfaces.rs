@@ -60,37 +60,70 @@ fn virtual_interface_members_index_arrays_and_packed_vectors() {
     }
 }
 
-/// A `wait` through a handle that an automatic variable or an argument
-/// holds, directly or as a class property of an object one holds, would
-/// have to follow changes of the handle while its condition is evaluated
-/// (IEEE 1800-2023 9.4.3), which nothing watches; it is rejected rather
-/// than sampled.
+/// Suspending between changes must preserve both the local handle
+/// and subscriptions to handle and property stores (9.4.3, 25.9).
 #[test]
-fn level_waits_through_non_static_handles_are_unsupported() {
-    let waits = [
-        "class C; task run(virtual bus_if b); wait (b.clk); endtask endclass",
-        "class C; task run(virtual bus_if b); virtual bus_if v; v = b; wait (v.clk); endtask endclass",
-        "class C; virtual bus_if vif; task run(virtual bus_if b); C o = new; o.vif = b; wait (o.vif.clk); endtask endclass",
-    ];
-    for wait in waits {
-        let source = format!(
-            "interface bus_if(input logic clk); endinterface
-             {wait}
-             module top; logic clk = 0; bus_if bus(clk);
-                 initial begin automatic C c = new; c.run(bus); end
-             endmodule"
-        );
-        let Err(error) =
-            Simulator::from_sv_sources(vec![(source.as_str(), Path::new("vif.sv"))], "top")
-                .build_interpreter()
-        else {
-            panic!("a wait through a non-static handle is unsupported: {wait}");
-        };
-        let error = error.to_string();
-        assert!(
-            error.contains("wait on a member through a virtual interface held by"),
-            "{wait}: {error}"
-        );
+fn level_waits_follow_virtual_interfaces_in_automatic_scopes() {
+    let source = r#"`timescale 1ns/1ns
+interface Bus(input bit live);
+    modport monitor(input live);
+endinterface
+package clients;
+    class Agent;
+        virtual Bus.monitor vif;
+    endclass
+    class Driver;
+        Agent agent;
+        task start();
+            wait (agent.vif.live === 1'b1);
+        endtask
+    endclass
+endpackage
+module Top(output int direct, local_copy, through_class, shared);
+    import clients::*;
+    bit first, second;
+    Bus a(first), b(second);
+    task automatic await_input(virtual Bus.monitor v);
+        wait (v.live);
+    endtask
+    task automatic await_copy(virtual Bus.monitor v);
+        virtual Bus.monitor copy;
+        copy = v;
+        wait (copy.live);
+    endtask
+    initial begin
+        automatic Driver d = new;
+        automatic virtual Bus.monitor selected = a;
+        d.agent = new;
+        d.agent.vif = a;
+        fork
+            begin await_input(a); direct = $time; end
+            begin await_copy(b); local_copy = $time; end
+            begin d.start(); through_class = $time; end
+            begin wait (selected.live); shared = $time; end
+            begin
+                #1 second = 1;
+                #1 selected = b;
+                #1 d.agent.vif = b;
+                #1 first = 1;
+            end
+        join
+    end
+endmodule"#;
+    let mut sim = celox::Simulation::from_sv_sources(vec![(source, Path::new("vif.sv"))], "Top")
+        .build()
+        .unwrap();
+    for tick in 0..=5 {
+        sim.run_until(tick).unwrap();
+        for (port, at) in [
+            ("direct", 4),
+            ("local_copy", 1),
+            ("through_class", 3),
+            ("shared", 2),
+        ] {
+            let value = if tick >= at { at as u32 } else { 0 };
+            assert_eq!(sim.get(sim.signal(port)), value.into(), "{port} at {tick}");
+        }
     }
 }
 
