@@ -22,6 +22,158 @@ fn sorted_lines(source: &str, four_state: bool) -> Vec<String> {
     lines
 }
 
+/// Resolve the declared range before substituting the storage of a
+/// task-local table. An inner declaration hides its element constants
+/// temporarily. The loop passes a different element to each task call.
+#[test]
+fn local_array_parameter_elements_preserve_shape_and_scope() {
+    let source = r#"`timescale 1ns/1ns
+module top;
+  localparam int PAT[2] = '{41, 93};
+  task automatic show(input int raw);
+    $display("value %0d",raw);
+  endtask
+  task automatic check_patterns();
+    localparam logic signed [7:0] N=3, PAT[4:2]='{8'h80,N,12};
+    localparam int FIRST = PAT[4];
+    for (int p=2; p<=4; p++) begin
+      #1 show(PAT[p]);
+    end
+    begin
+      localparam logic [3:0] PAT[1]='{4'b1xz0};
+      $display("inner %b", PAT[0]);
+    end
+    $display("again %0d %0d %0d", FIRST, PAT[3], $size(PAT));
+  endtask
+  initial begin
+    check_patterns();
+    $display("outer %0d %0d", PAT[0], $size(PAT));
+  end
+endmodule"#;
+    for four_state in [false, true] {
+        assert_eq!(
+            sorted_lines(source, four_state),
+            [
+                "again -128 3 3",
+                if four_state {
+                    "inner 1xz0"
+                } else {
+                    "inner 1000"
+                },
+                "outer 41 2",
+                "value -128",
+                "value 12",
+                "value 3",
+            ]
+        );
+    }
+}
+
+#[test]
+fn local_array_parameters_keep_their_declared_bounds() {
+    let source = r#"module top;
+  task automatic check(input int k);
+    localparam int N=2;
+    localparam int A[N]='{11,22};
+    localparam logic [N*4-1:0] B[N:N-1]='{8'h33,8'hf7};
+    begin
+      localparam int N=1;
+      $display("A %0d %0d %0d %0d %0d", A[k], A[k+1], A[k+1][3:0], $size(A), $bits(A));
+      $display("B %0d %0d %0d %0d %0d", B[k], B[k+1], $left(B), $right(B), $bits(B[k]));
+      $display("invalid %b %b", A[0][40+k +: 2], B[k-1][1:0]);
+    end
+  endtask
+  initial check(1);
+endmodule"#;
+    for four_state in [false, true] {
+        assert_eq!(
+            sorted_lines(source, four_state),
+            [
+                "A 22 0 0 2 64",
+                "B 247 51 2 1 8",
+                if four_state {
+                    "invalid xx xx"
+                } else {
+                    "invalid 00 00"
+                },
+            ]
+        );
+    }
+}
+
+#[test]
+fn local_array_parameters_restore_isunbounded_after_shadowing() {
+    let source = r#"module top;
+  task automatic check();
+    localparam int T = $;
+    begin
+      localparam int T[2] = '{1,2};
+      localparam bit U = $isunbounded(T);
+      $display("inner %0d %0d", $isunbounded(T), U);
+    end
+    $display("outer %0d", $isunbounded(T));
+  endtask
+  initial check();
+endmodule"#;
+    assert_eq!(sorted_lines(source, false), ["inner 0 0", "outer 1"]);
+}
+
+#[test]
+fn local_real_array_parameters_decode_only_the_selected_element() {
+    let source = r#"`timescale 1ns/1ns
+module top;
+  localparam real A[2] = '{6.75, -1.25};
+  task automatic check(input int k);
+    localparam real A[2] = '{1.5, -3.25};
+    localparam shortreal S[2] = '{2.25, -4.5};
+    real v;
+    v = A[k];
+    $display("item %.2f %.2f %.2f %.2f %.2f", A[k], S[k], A[1], A[k]+0.25, v);
+  endtask
+  initial begin
+    int k;
+    k=0;
+    check(k);
+    k=1;
+    check(k);
+    $display("outer %.2f %.2f", A[k],A[0]);
+  end
+endmodule"#;
+    for four_state in [false, true] {
+        assert_eq!(
+            sorted_lines(source, four_state),
+            [
+                "item -3.25 -4.50 -3.25 -3.00 -3.25",
+                "item 1.50 2.25 -3.25 1.75 1.50",
+                "outer -1.25 6.75",
+            ]
+        );
+    }
+}
+
+#[test]
+fn local_array_parameters_require_constants_and_unique_names() {
+    for (declaration, expected) in [
+        ("localparam int T[2]='{i,1};", "constant"),
+        (
+            "localparam int T[2]='{2,3}, T[2]='{4,5};",
+            "duplicate declaration",
+        ),
+    ] {
+        let source = format!("module top; initial begin int i; {declaration} end endmodule");
+        let Err(error) =
+            celox::Simulation::from_sv_sources(vec![(&source, Path::new("local.sv"))], "top")
+                .build_interpreter()
+        else {
+            panic!("accepted {declaration}");
+        };
+        assert!(
+            error.to_string().contains(expected),
+            "{declaration}: {error}"
+        );
+    }
+}
+
 /// The value of an array parameter is an expression of the array type: a
 /// conditional whose condition is a constant selects one of its operands
 /// whole (11.4.11), and another array parameter gives its value.

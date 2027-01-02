@@ -332,9 +332,11 @@ pub(in crate::ast) fn expr_from_selection(
     {
         return value;
     }
-    // A fixed array loaded from a record is a raw bit payload. Decode
-    // just the selected element for both a value and a compound assignment.
-    let real = packed_dimensions.get(lhs.name()).filter(|shape| shape.real);
+    // A fixed array loaded from a record or substituted as a local
+    // parameter literal is a raw bit payload. Decode just the selected
+    // element, keeping slices as arrays of stored bits.
+    let shape = packed_dimensions.get(lhs.name());
+    let real = shape.filter(|shape| shape.real);
     let stored_bits = matches!(
         variable,
         Expr::Select { .. }
@@ -342,7 +344,7 @@ pub(in crate::ast) fn expr_from_selection(
                 callee: Callee::Object(_),
                 ..
             }
-    );
+    ) || real.is_some_and(|shape| shape.literal_array);
     // An unpacked slice is an array, even when it contains one real element
     // (7.4.6, 7.6). Select its stored payload, so its flattened bit bounds
     // cannot be mistaken for a scalar real element read.
@@ -357,6 +359,25 @@ pub(in crate::ast) fn expr_from_selection(
         Expr::Concat(vec![variable])
     } else {
         variable
+    };
+    // A substituted literal no longer has typed storage. Restore the
+    // default for invalid indices on the element read (7.4.5), before
+    // any packed part-select that can itself introduce X (11.5.1).
+    let load = |value, msb, lsb, signed| {
+        let bits = Expr::Select {
+            expr: Box::new(value),
+            msb,
+            lsb,
+            signed,
+        };
+        if shape.is_some_and(|s| s.literal_array && s.is_2state) {
+            Expr::Unary {
+                op: UnaryOp::ToTwoState,
+                expr: Box::new(bits),
+            }
+        } else {
+            bits
+        }
     };
     let (base, array_slice_width, array_slice_reversed) = match lhs {
         LValue::Ident(_) => return variable,
@@ -407,23 +428,13 @@ pub(in crate::ast) fn expr_from_selection(
                         }
                     };
                     Expr::Select {
-                        expr: Box::new(Expr::Select {
-                            expr: Box::new(variable),
-                            msb: bound(window.msb),
-                            lsb: bound(window.lsb),
-                            signed: false,
-                        }),
+                        expr: Box::new(load(variable, bound(window.msb), bound(window.lsb), false)),
                         msb: within(msb),
                         lsb: within(lsb),
                         signed: *signed,
                     }
                 }
-                None => Expr::Select {
-                    expr: Box::new(variable),
-                    msb: msb.clone(),
-                    lsb: lsb.clone(),
-                    signed: *signed,
-                },
+                None => load(variable, msb.clone(), lsb.clone(), *signed),
             },
             array_slice_width,
             *array_slice_reversed,
