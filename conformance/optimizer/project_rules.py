@@ -59,9 +59,11 @@ import sir_cache_rules
 import sir_call_rules
 import sir_endpoint_rules
 import sir_event_merge_rules
+import sir_exact_rules
 import sir_hazard_range_rules
 import sir_hazard_rules
 import sir_lane_rules
+import sir_low_slice_rules
 import sir_parallel_edit_rules
 import sir_parallel_rules
 import sir_peel_rules
@@ -70,6 +72,7 @@ import sir_register_rules
 import sir_runner_rules
 import sir_scatter_build_rules
 import sir_scatter_rules
+import sir_selector_rules
 import sir_sparse_rules
 import sir_undefined_rules
 import sir_unified_rules
@@ -511,6 +514,9 @@ def _parts(root, mir=None, originals=None):
     yield read(sir_scatter_rules, SIR, passes / "dataflow/pass_packed_scatter_store.rs")
     yield read(sir_peel_rules, SIR, passes / "dataflow/pass_packed_scatter_store.rs")
     yield read(sir_scatter_build_rules, SIR, passes / "dataflow/pass_packed_scatter_store.rs")
+    yield read(sir_exact_rules, SIR, passes / "analysis/exact_value.rs")
+    yield read(sir_selector_rules, SIR, passes / "dataflow/pass_packed_scatter_store.rs")
+    yield read(sir_low_slice_rules, SIR, passes / "dataflow/pass_packed_scatter_store.rs")
 
 
 def from_source(root: Path) -> str:

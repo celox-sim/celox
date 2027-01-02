@@ -426,6 +426,9 @@ scheduling and the Rust frontend are outside this theorem.
 | [Packed scatter access bounds](SirScatterBounds.lean) | Relate the checked dynamic and static lane accesses to their byte footprints, including unaligned tails and overflow. |
 | [Scatter rewrite decisions and arithmetic](SirScatterIndex.lean) | Derive each selector test and the scalar or element index from the recovered keys. Account for modular arithmetic and both directions of the bias. |
 | [Packed scatter store effects](SirScatterStore.lean) | Compare the MSB-first concat of per-lane muxes to a base copy followed by the selected update, with arbitrary payload and mask bits and repeated destinations. |
+| [Exact keys and shift amounts](SirExactValue.lean) | Check the iterative cache evaluator over typed SIR. Prove that a known payload denotes the complete, mask-free register value, including shared dependencies. |
+| [Scatter equality and selector matching](SirScatterSelector.lean) | Follow one-bit aliases, exact constants, zero-padded selectors, whole slices and unsigned widening. Derive the source equality on the canonical key. |
+| [Scatter base slices and gated lanes](SirScatterSlice.lean) | Track the source bit interval through casts, slices, shifts and masks. Recover each lane mux under the pass's clear selector, gate and base conditions. |
 
 IEEE 1800-2023 §§4.6, 4.9.4 and 10.4.2 require sampling the right-hand side and the target before performing a nonblocking update. A sparse next-state object represents the previously stable contents with each staged write applied in execution order. Publication is untriggered and covers the whole object. This model assumes an event batch with no intervening writer of its stable objects.
 
