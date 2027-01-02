@@ -339,6 +339,17 @@ private theorem select_map (p : Roots α) (f g : α → Executable)
         | some xs => exact .some (by simpa using all (p.observe ++ xs))
     | _ => exact opt _
 
+/-- This also applies to expanded control-flow graphs whose private
+    temporaries have been inlined into executable block expressions. -/
+theorem executable_traces (p : Roots α) (f g : α → Executable)
+    {view : Memory → View} (obs : Observes R view)
+    (h : ∀ x, Aligned R (f x) (g x)) (m : Memory) (inputs : List Input) :
+    Trace.observe (machine view (p.map f)) (.ready m inputs) =
+      Trace.observe (machine view (p.map g)) (.ready m inputs) := by
+  apply Trace.stutter_sound (rel := CursorRel R) _ (.ready inputs (obs.refl m))
+  apply machine_step obs
+  exact select_map p f g h
+
 /-- A relation on memories is admissible when external input patches
     preserve it and all observations agree, including error exits. -/
 theorem equivalent_aligned (p : Roots α) (f g : α → ExecutionUnit) (four : Bool)
@@ -346,11 +357,8 @@ theorem equivalent_aligned (p : Roots α) (f g : α → ExecutionUnit) (four : B
     (h : ∀ x, Aligned R (lower four (f x)) (lower four (g x))) :
     Equivalent four view (p.map f) (p.map g) := by
   intro m inputs
-  unfold observe
-  apply Trace.stutter_sound (rel := CursorRel R) _ (.ready inputs (obs.refl m))
-  apply machine_step obs
-  simpa only [Roots.map, List.map_map, Option.map_map, Function.comp_def] using
-    select_map p (lower four ∘ f) (lower four ∘ g) h
+  simpa only [observe, Roots.map, List.map_map, Option.map_map, Function.comp_def] using
+    executable_traces p (lower four ∘ f) (lower four ∘ g) obs h m inputs
 
 theorem equivalent_on (p : Roots α) (f g : α → ExecutionUnit) (four : Bool)
     {view : Memory → View} (obs : Observes R view)
@@ -364,6 +372,7 @@ theorem equivalent_of_units (p : Roots α) (f g : α → ExecutionUnit) (four : 
   equivalent_on (R := Eq) p f g four
     ⟨fun _ => rfl, fun i {_ _} => congrArg i.drive, fun {_ _} => congrArg view⟩ h
 
+#print axioms executable_traces
 #print axioms equivalent_aligned
 #print axioms equivalent_on
 #print axioms equivalent_of_units
