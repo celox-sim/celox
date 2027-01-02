@@ -56,6 +56,7 @@ import sccp_rules
 import segment_rules
 import sink_rules
 import sir_cache_rules
+import sir_hazard_rules
 import sir_pending_rules
 import sir_runner_rules
 import sir_sparse_rules
@@ -482,6 +483,7 @@ def _parts(root, mir=None, originals=None):
     yield read(sir_cache_rules, SIR, passes.parent / "pipeline/cache.rs")
     yield read(sir_pending_rules, SIR, passes / "memory/commit_ops.rs")
     yield read(sir_unified_rules, SIR, passes.parent / "pipeline/runner.rs", passes / "memory/pass_commit_sinking.rs", passes / "memory/pass_inline_commit_forwarding.rs")
+    yield read(sir_hazard_rules, SIR, passes / "memory/commit_ops.rs")
 
 
 def from_source(root: Path) -> str:
