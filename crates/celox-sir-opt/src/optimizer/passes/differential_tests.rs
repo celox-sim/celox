@@ -27,6 +27,7 @@ enum Event {
 struct Machine {
     memory: crate::HashMap<Addr, SIRValue>,
     events: Vec<Event>,
+    enabled_site: Option<u32>,
 }
 
 impl Machine {
@@ -152,12 +153,22 @@ impl InterpMachine<Addr> for Machine {
 
     fn emit_comb_capture_event(
         &mut self,
-        _: u32,
-        _: &[SIRValue],
-        _: Option<i64>,
-        _: bool,
+        site: u32,
+        args: &[SIRValue],
+        fatal_error_code: Option<i64>,
+        consume_enabled: bool,
     ) -> Result<()> {
-        unreachable!("no capture consumer in these units")
+        if self.enabled_site != Some(site) {
+            return Ok(());
+        }
+        if consume_enabled {
+            self.enabled_site = None;
+        }
+        self.emit_runtime_event(site, args)?;
+        if let Some(code) = fatal_error_code {
+            return Err(InterpError::Fatal(code));
+        }
+        Ok(())
     }
 
     fn enable_comb_capture_if_changed(
@@ -2486,12 +2497,30 @@ fn parallel_publication_waits_for_fallible_units() {
     ));
     let mut fail = finish(SIRBuilder::new());
     fail.blocks.get_mut(&BlockId(0)).unwrap().terminator = SIRTerminator::Error(17);
+    let mut capture = SIRBuilder::new();
+    capture.emit(SIRInstruction::CombCaptureEvent {
+        site_id: 7,
+        args: vec![],
+        fatal_error_code: Some(17),
+        consume_enabled: true,
+    });
+    let capture = finish(capture);
     let empty = finish(SIRBuilder::new());
     let eval = finish(eval);
     let apply = finish(apply);
-    for (evaluations, applications) in [
-        ([eval.clone(), fail.clone()], [apply.clone(), empty.clone()]),
-        ([empty, eval], [fail, apply]),
+    for (evaluations, applications, emits) in [
+        (
+            [eval.clone(), fail.clone()],
+            [apply.clone(), empty.clone()],
+            false,
+        ),
+        ([empty.clone(), eval.clone()], [fail, apply.clone()], false),
+        (
+            [eval.clone(), capture.clone()],
+            [apply.clone(), empty.clone()],
+            true,
+        ),
+        ([empty, eval], [capture, apply], true),
     ] {
         let lanes = |units: [Unit; 2]| {
             let [first, second] = units;
@@ -2504,16 +2533,28 @@ fn parallel_publication_waits_for_fallible_units() {
         // Run evaluations, then applications in the order required by
         // ParallelEventKernel. A failed unit ends the event.
         let execute = |kernel: &ParallelEventKernel<Addr>, four| {
-            let mut m = Machine::default();
+            let mut m = Machine {
+                enabled_site: Some(7),
+                ..Default::default()
+            };
             let status = kernel.units().try_for_each(|lane| {
                 lane.unit.verify_result().unwrap();
                 execute_unit(&lane.unit, &mut m, &[], four).map(|_| ())
             });
-            (status, m.read(&stable, 0, 8))
+            (status, m.read(&stable, 0, 8), m.events)
         };
         for four in [false, true] {
             let expected = execute(&kernel, four);
-            assert_eq!(expected, (Err(InterpError::Fatal(17)), SIRValue::new(0u8)));
+            assert_eq!(expected.0, Err(InterpError::Fatal(17)));
+            assert_eq!(expected.1, SIRValue::new(0u8));
+            assert_eq!(
+                expected.2,
+                if emits {
+                    vec![Event::Runtime(7, vec![])]
+                } else {
+                    vec![]
+                }
+            );
             assert_eq!(
                 execute(&optimize_kernel(event, &kernel, four), four),
                 expected
