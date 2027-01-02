@@ -94,6 +94,7 @@ pub(super) fn initialize_native_backend(
     let mut sim = Simulator::with_backend_and_program(backend, program, warnings);
     sim.components.set_injected(injected_components);
     sim.diagnostics = options.diagnostics.clone();
+    sim.trace_max_array = options.trace_max_array;
     sim.set_plusargs(options.plusargs.clone());
     sim.use_file_system(&options.file_system);
     if let Err(error) = validate_native_vcd_layout(sim.layout(), &sim.program, &vcd_path) {

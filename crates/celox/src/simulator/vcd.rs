@@ -27,6 +27,30 @@ pub(crate) fn waveform_width(
     }
 }
 
+/// Whether `address` is an unpacked array whose total element count exceeds
+/// `trace_max_array`. Scalar and packed variables always return `false`.
+pub(crate) fn exceeds_trace_max_array(
+    design: &RuntimeDesign,
+    address: &AbsoluteAddr,
+    trace_max_array: Option<usize>,
+) -> bool {
+    let Some(limit) = trace_max_array else {
+        return false;
+    };
+    let Some(metadata) = design.state_objects.get(address) else {
+        return false;
+    };
+    if metadata.array_dims.is_empty() {
+        return false;
+    }
+    let elements = metadata
+        .array_dims
+        .iter()
+        .copied()
+        .fold(1usize, usize::saturating_mul);
+    elements > limit
+}
+
 /// Build hierarchical VCD signal descriptors for every dumpable variable in
 /// `design` in deterministic instance/declaration order, using real module
 /// hierarchy scope names (`Top`, `Top.dut`, package names).
@@ -37,6 +61,7 @@ pub(crate) fn build_design_vcd_descs<B: SimBackend>(
     design: &RuntimeDesign,
     backend: &B,
     four_state: bool,
+    trace_max_array: Option<usize>,
 ) -> Vec<VcdSignalDesc> {
     let top_name = design
         .instances()
@@ -67,6 +92,9 @@ pub(crate) fn build_design_vcd_descs<B: SimBackend>(
             let Some(width) = waveform_width(design, address, signal.width) else {
                 continue;
             };
+            if exceeds_trace_max_array(design, address, trace_max_array) {
+                continue;
+            }
             if signal
                 .array_layout
                 .is_some_and(|array| array.element_stride * 8 != array.element_width)
@@ -317,6 +345,7 @@ pub(crate) struct DumpvarsSelection {
     #[cfg(feature = "host-runtime")]
     pub(crate) hidden_root: bool,
     pub(crate) names_instances: bool,
+    pub(crate) excluded_by_max_array: bool,
 }
 
 /// Resolve the internal design signals selected by a `$dumpvars` call.
@@ -326,6 +355,7 @@ pub(crate) fn select_dumpvars_descs<B: SimBackend>(
     backend: &B,
     site: &HostRequestSite<SignalSlot>,
     args: &[BigUint],
+    trace_max_array: Option<usize>,
 ) -> Result<DumpvarsSelection, String> {
     let levels = args
         .first()
@@ -378,6 +408,7 @@ pub(crate) fn select_dumpvars_descs<B: SimBackend>(
     sorted_instances.sort_by_key(|instance| instance.id);
 
     let mut descs = Vec::new();
+    let mut excluded_by_max_array = false;
     for instance in &sorted_instances {
         let package = design.is_package_instance(instance.id);
         let path = instance.display_path.join(".");
@@ -422,6 +453,10 @@ pub(crate) fn select_dumpvars_descs<B: SimBackend>(
             let Some(width) = waveform_width(design, address, signal.width) else {
                 continue;
             };
+            if exceeds_trace_max_array(design, address, trace_max_array) {
+                excluded_by_max_array = true;
+                continue;
+            }
             if signal
                 .array_layout
                 .is_some_and(|array| array.element_stride * 8 != array.element_width)
@@ -459,5 +494,6 @@ pub(crate) fn select_dumpvars_descs<B: SimBackend>(
         #[cfg(feature = "host-runtime")]
         hidden_root,
         names_instances,
+        excluded_by_max_array,
     })
 }

@@ -996,6 +996,7 @@ impl<'a> SimulatorBuilder<'a, Simulator> {
             Simulator::with_backend_and_program(backend, laid_out.into_runtime(), warnings);
         sim.components.set_injected(injected_components);
         sim.diagnostics = options.diagnostics.clone();
+        sim.trace_max_array = options.trace_max_array;
         sim.set_plusargs(options.plusargs.clone());
         sim.use_file_system(&options.file_system);
         if let Some((path, format)) = vcd_path {
@@ -1040,6 +1041,7 @@ impl<'a> SimulatorBuilder<'a, Simulator> {
             sim.backend.is_direct() && options.scheduler != crate::SchedulerMode::Reference;
         sim.components.set_injected(injected_components);
         sim.diagnostics = options.diagnostics.clone();
+        sim.trace_max_array = options.trace_max_array;
         sim.set_plusargs(options.plusargs.clone());
         sim.use_file_system(&options.file_system);
         if let Some((path, format)) = vcd_path {
@@ -1183,6 +1185,7 @@ impl<'a> SimulatorBuilder<'a, Simulator> {
             sim.backend.is_direct() && options.scheduler != crate::SchedulerMode::Reference;
         sim.components.set_injected(injected_components);
         sim.diagnostics = options.diagnostics.clone();
+        sim.trace_max_array = options.trace_max_array;
         sim.set_plusargs(options.plusargs.clone());
         sim.use_file_system(&options.file_system);
         if let Some((path, format)) = vcd_path {
@@ -1268,6 +1271,7 @@ impl<'a> SimulatorBuilder<'a, Simulator> {
             Simulator::with_backend_and_program(backend, laid_out.into_runtime(), warnings);
         sim.components.set_injected(injected_components);
         sim.diagnostics = options.diagnostics.clone();
+        sim.trace_max_array = options.trace_max_array;
         sim.set_plusargs(options.plusargs.clone());
         sim.use_file_system(&options.file_system);
         if let Some((path, format)) = vcd_path {
@@ -1492,6 +1496,7 @@ impl<'a> SimulatorBuilder<'a, Simulator> {
             Simulator::with_backend_and_program(backend, laid_out.into_runtime(), warnings);
         sim.components.set_injected(injected_components);
         sim.diagnostics = options.diagnostics.clone();
+        sim.trace_max_array = options.trace_max_array;
         sim.set_plusargs(options.plusargs.clone());
         sim.use_file_system(&options.file_system);
         if let Some((path, format)) = vcd_path {
@@ -1733,6 +1738,7 @@ impl<'a> SimulatorBuilder<'a, Simulator> {
             sim.components
                 .set_injected(self.injected_components.clone());
             sim.diagnostics = self.options.diagnostics.clone();
+            sim.trace_max_array = self.options.trace_max_array;
             sim.set_plusargs(self.options.plusargs.clone());
             sim.use_file_system(&self.options.file_system);
             sim.apply_initial_values();

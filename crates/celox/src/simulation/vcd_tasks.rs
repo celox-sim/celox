@@ -91,6 +91,7 @@ impl<B: SimBackend> Simulator<B> {
                     &self.backend,
                     site,
                     &args,
+                    self.trace_max_array,
                 )?;
                 let mut external = Vec::new();
                 for (index, mut desc) in self.components.trace_descriptors().into_iter().enumerate()
@@ -111,7 +112,11 @@ impl<B: SimBackend> Simulator<B> {
                         external.push((index, desc));
                     }
                 }
-                if selection.descs.is_empty() && external.is_empty() && !selection.names_instances {
+                if selection.descs.is_empty()
+                    && external.is_empty()
+                    && !selection.names_instances
+                    && !selection.excluded_by_max_array
+                {
                     return Err("$dumpvars selection matches no dumpable variables".into());
                 }
                 for desc in selection.descs {

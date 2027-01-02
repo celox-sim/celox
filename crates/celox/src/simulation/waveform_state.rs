@@ -45,6 +45,7 @@ impl<B: SimBackend> crate::Simulator<B> {
             && old.sv_vcd.selections.is_empty()
             && !old.sv_vcd.ports.active()
         {
+            self.trace_max_array = old.trace_max_array;
             self.sv_vcd = std::mem::take(&mut old.sv_vcd);
             return Some(());
         }
@@ -71,6 +72,7 @@ impl<B: SimBackend> crate::Simulator<B> {
             writer.relocate(location)?;
         }
         self.vcd_writer = old.vcd_writer.take();
+        self.trace_max_array = old.trace_max_array;
         self.sv_vcd = control;
         old.sv_vcd = Default::default();
         Some(())

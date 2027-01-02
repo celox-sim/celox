@@ -106,6 +106,9 @@ pub struct SimulatorOptions {
     /// when there are several (IEEE 1800-2023 23.3.1); empty for the one
     /// top the builder names. See [`crate::SimulatorBuilder::tops`].
     pub top_level_modules: Vec<String>,
+    /// Maximum unpacked array element count included in waveform dumps
+    /// (`None` = unlimited).
+    pub trace_max_array: Option<usize>,
 }
 
 impl Default for SimulatorOptions {
@@ -151,6 +154,7 @@ impl Default for SimulatorOptions {
             defer_initialization: false,
             scheduler: crate::SchedulerMode::default(),
             top_level_modules: Vec::new(),
+            trace_max_array: None,
         }
     }
 }
