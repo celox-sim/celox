@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798905346649,
+  "lastUpdate": 1798905688631,
   "repoUrl": "https://github.com/celox-sim/celox",
   "entries": {
     "Rust Benchmarks": [
@@ -512740,6 +512740,32 @@ window.BENCHMARK_DATA = {
             "name": "heliodor-celox-jit/heliodor_suite_71v_linux_boot_execution",
             "unit": "ms",
             "value": 212244.487531
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "mergify[bot]",
+            "email": "37929162+mergify[bot]@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "email": "noreply@github.com"
+          },
+          "id": "c52708d4d0ed0315fe90041d4008bc418e6e021a",
+          "message": "fix(sv): preserve X and Z in coverpoint enumerators (#7875)",
+          "timestamp": "2027-01-01T09:57:51Z",
+          "url": "https://github.com/celox-sim/celox/commit/c52708d4d0ed0315fe90041d4008bc418e6e021a"
+        },
+        "date": 1798905688631,
+        "cpu": "AMD EPYC 7763",
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "heliodor-celox-tiered/heliodor_suite_71v_linux_boot_end_to_end",
+            "unit": "ms",
+            "value": 264140.481121
           }
         ]
       }
