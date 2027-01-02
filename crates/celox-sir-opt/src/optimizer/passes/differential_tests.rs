@@ -252,6 +252,53 @@ fn object(region: u32) -> Addr {
 }
 
 #[test]
+fn working_seed_is_a_snapshot_even_when_stable_changes() {
+    let stable = object(STABLE_REGION);
+    let working = object(WORKING_REGION);
+    let mut b = SIRBuilder::new();
+    let later = b.alloc_logic(8);
+    let pending = b.alloc_logic(8);
+    let store = |address, source| {
+        SIRInstruction::Store(address, SIROffset::Static(0), 8, source, vec![], vec![])
+    };
+    let copy = |src, dst| SIRInstruction::Commit(src, dst, SIROffset::Static(0), 8, vec![]);
+    b.emit(SIRInstruction::Imm(later, SIRValue::new(0xacu8)));
+    b.emit(copy(stable, working));
+    b.emit(store(stable, later));
+    b.emit(SIRInstruction::Load(
+        pending,
+        working,
+        SIROffset::Static(0),
+        8,
+    ));
+    b.emit(SIRInstruction::RuntimeEvent {
+        site_id: 0,
+        args: vec![pending],
+    });
+    b.emit(store(working, later));
+    b.emit(copy(working, stable));
+    let before = finish(b);
+    let mut after = before.clone();
+    assert!(crate::optimizer::promote_eval_apply_working_round_trips(
+        &mut after
+    ));
+    after.verify_result().unwrap();
+    for four in [false, true] {
+        let observe = |unit: &Unit| {
+            let mut machine = Machine::default();
+            let seed = SIRValue::new_four_state(0x35u8, if four { 0x18u8 } else { 0 });
+            machine.memory.insert(stable, seed);
+            assert_eq!(
+                execute_unit(unit, &mut machine, &[], four),
+                Ok(UnitExit::Return)
+            );
+            (machine.events, machine.memory.get(&stable).cloned())
+        };
+        assert_eq!(observe(&after), observe(&before), "four_state={four}");
+    }
+}
+
+#[test]
 fn forwarding_partitions_repeated_overwrites_across_a_word_boundary() {
     for four in [false, true] {
         for width in [8, 64, 65, 137] {
