@@ -18,6 +18,7 @@ import process_rules
 import builder_rules
 import cofactor_rules
 import x86_bound_rules
+import sir_sparse_rules
 import x86_frame_rules
 import array_search_rules
 import block_rules
@@ -135,6 +136,8 @@ MODULES = {
         "dedup_pair", "dedup_operand", "dedup_keep", "bound_flag", "bound_mask", "bound_and", "bound_select",
         "bound_boolean", "bound_shift", "bound_reads", "selected_arm", "selected_value", "selected_input",
         "clone_binding", "shared_zero", "frame_relative", "frame_uses", "frame_base", "frame_operand",
+        "sparse_single", "sparse_src", "sparse_dst", "sparse_remove", "sparse_keep", "sparse_block",
+        "sparse_name", "sparse_entry", "sparse_transition", "sparse_fromInputs", "sparse_disabled",
     ],
     "SirEquivalence": [
         "projected_parity", "valid_optimize", "bypass_empty_jump", "optimizer_correct", "divergence",
@@ -817,6 +820,34 @@ MODULES = {
         "power_data", "modulo", "quotient", "division", "special_ok", "width", "written", "computed", "row",
         "phi_ok", "inst_ok", "all", "initial", "inferred", "from_scratch", "inductive_facts", "weaken",
     ],
+    "SirSparse": [
+        "independent", "install_first", "no_writes", "complete", "reorder", "posted", "stable_read",
+        "first_image", "after_write", "all_writes", "nba", "deposited", "accumulated", "shadow_read",
+        "included", "unseeded",
+    ],
+    "SirDeferred": [
+        "scan_eq", "keep_eq", "found", "legal", "covers", "discarded", "edit", "valid", "body_eq",
+        "same_edges", "evaluator_eq", "emitted_tail", "tail_valid", "tail_eq",
+    ],
+    "SirEvents": [
+        "scheduled_iff", "move_eq", "move_valid", "order", "preserved", "updates", "executables",
+        "all_requests", "disabled", "well_scheduled", "straight", "moved", "exact_group", "delayed",
+    ],
+    "SirEventInput": [
+        "keys_after", "member", "listed", "recover", "recover_event", "recover_roots", "assembled",
+        "optional", "all_inputs",
+    ],
+    "SirFocus": [
+        "controls", "unchanged", "all", "skip", "storage", "active", "reverse", "self", "guarded_sound",
+        "step_sound", "selected", "pass_sound", "passes_sound", "passes_off", "stage_sound", "stage_off",
+        "stage_all", "preserves", "local_off", "step_off", "step_all", "run_sound", "run_off", "run_all",
+        "arbitrary", "unselected", "everyone",
+    ],
+    "SirOccurrences": [
+        "pass_eq", "stage_eq", "step_eq", "ops_eq", "pipeline_eq", "any_roots", "numbers", "recover",
+        "lookup", "member", "valid", "owner", "restored", "event", "roots_eq", "auxiliary", "all_roots",
+        "optional", "standalone", "all_inputs",
+    ],
 }
 ALLOWED = {"propext", "Classical.choice", "Quot.sound"}
 
@@ -888,6 +919,72 @@ CIRCULAR_APPLY = "celox-sir-opt/src/optimizer/passes/dataflow/pass_circular_prio
 X86_DEDUP = "constants::constant_dedup"
 REGION_ROOT = "celox-sir-opt/src/optimizer/passes/control_flow/pass_guarded_region_sinking.rs"
 MUTATIONS = [
+    (
+        "sparse_single", "celox-sir-opt/src/optimizer/pipeline/runner.rs",
+        "if units.len() <= 1", "if units.len() < 1",
+        sir_sparse_rules.MOVE,
+        r"\bLe\(", r"Lt(",
+    ),
+    (
+        "sparse_src", "celox-sir-opt/src/optimizer/pipeline/runner.rs",
+        "if src.region == SPARSE_WORKING_REGION", "if src.region != SPARSE_WORKING_REGION",
+        sir_sparse_rules.RETAIN,
+        r"Eq(\(move _\d+, const celox_design::SPARSE_WORKING_REGION\))", r"Ne\1",
+    ),
+    (
+        "sparse_dst", "celox-sir-opt/src/optimizer/pipeline/runner.rs",
+        "&& dst.region == STABLE_REGION", "&& dst.region != STABLE_REGION",
+        sir_sparse_rules.RETAIN,
+        r"Eq(\(move _\d+, const celox_design::STABLE_REGION\))", r"Ne\1",
+    ),
+    (
+        "sparse_remove", "celox-sir-opt/src/optimizer/pipeline/runner.rs",
+        "commits.push(inst.clone());\n                        false", "commits.push(inst.clone());\n                        true",
+        sir_sparse_rules.RETAIN,
+        r"_0 = const false;", r"_0 = const true;",
+    ),
+    (
+        "sparse_keep", "celox-sir-opt/src/optimizer/pipeline/runner.rs",
+        "} else {\n                        true\n                    }\n                });", "} else {\n                        false\n                    }\n                });",
+        sir_sparse_rules.RETAIN,
+        r"_0 = const true;", r"_0 = const false;",
+    ),
+    (
+        "sparse_block", "celox-sir-opt/src/optimizer/pipeline/runner.rs",
+        "blocks.insert(\n            BlockId(0),", "blocks.insert(\n            BlockId(7),",
+        sir_sparse_rules.MOVE,
+        r"(celox_sir::BlockId\(const )0_usize(\);\s+_\d+ = celox_sir::BlockId\()", r"\g<1>7_usize\2",
+    ),
+    (
+        "sparse_name", "celox-sir-opt/src/optimizer/pipeline/runner.rs",
+        "id: BlockId(0),\n                params:", "id: BlockId(7),\n                params:",
+        sir_sparse_rules.MOVE,
+        r"(celox_sir::BlockId\(const 0_usize\);\s+_\d+ = celox_sir::BlockId\(const )0_usize", r"\g<1>7_usize",
+    ),
+    (
+        "sparse_entry", "celox-sir-opt/src/optimizer/pipeline/runner.rs",
+        "entry_block_id: BlockId(0)", "entry_block_id: BlockId(7)",
+        sir_sparse_rules.MOVE,
+        r"(celox_sir::BlockId\(const )0_usize(\);\s+_\d+ = <std::collections::HashMap<celox_sir::RegisterId)", r"\g<1>7_usize\2",
+    ),
+    (
+        "sparse_transition", "celox-sir-opt/src/optimizer/pipeline/runner.rs",
+        ".groups_mut(celox_sir::UpdateEntry::Transition),\n    );", ".groups_mut(celox_sir::UpdateEntry::Publish),\n    );",
+        sir_sparse_rules.REQUIRED,
+        r" = Transition;", r" = Publish;",
+    ),
+    (
+        "sparse_fromInputs", "celox-sir-opt/src/optimizer/pipeline/runner.rs",
+        ".groups_mut(celox_sir::UpdateEntry::FromInputs),\n    );", ".groups_mut(celox_sir::UpdateEntry::Sample),\n    );",
+        sir_sparse_rules.REQUIRED,
+        r" = FromInputs;", r" = Sample;",
+    ),
+    (
+        "sparse_disabled", "celox-sir-opt/src/optimizer/pipeline.rs",
+        "if !options.optimize_options.any_enabled()", "if options.optimize_options.any_enabled()",
+        sir_sparse_rules.RUN,
+        r"(switchInt\(move _\d+\) -> \[0: )(bb\d+)(, otherwise: )(bb\d+)\];", r"\1\4\3\2];",
+    ),
     (
         "frame_relative", X86_WINDOW,
         "(0..self.size).contains(&relative)", "(1..self.size).contains(&relative)",

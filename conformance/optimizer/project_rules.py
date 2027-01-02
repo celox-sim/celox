@@ -55,6 +55,7 @@ import round_rules
 import sccp_rules
 import segment_rules
 import sink_rules
+import sir_sparse_rules
 import split_rules
 import store_rules
 import typed_rules
@@ -470,6 +471,9 @@ def _parts(root, mir=None, originals=None):
 
 
     yield read(x86_frame_rules, X86, x86, x86.with_name("function_unit.rs"), x86.with_name("emit") / "operands.rs")
+
+
+    yield read(sir_sparse_rules, SIR, passes.parent / "pipeline/runner.rs", passes.parent / "pipeline.rs")
 
 
 def from_source(root: Path) -> str:
