@@ -1126,6 +1126,15 @@ MODULES = {
         "no_use", "idle", "one", "args", "parameters", "arities", "valid", "roots", "transition", "compare",
         "all_inputs", "visible", "all_stable",
     ],
+    "SirSparseKinds": [
+        "no_working", "absent", "missing", "classify", "used", "storage", "absent_slot", "key", "kind",
+        "keys_eq", "covers", "kinds", "source", "all_inputs",
+    ],
+    "SirSparseReuse": [
+        "same", "suffix", "refreshed", "dormant", "first_use", "lengths", "prior", "prefix_ok", "tail_ok",
+        "start_here", "idle", "keeps_scratch", "chain", "dense", "working",
+    ],
+    "SirSparseProgram": ["event", "stable", "exposes", "transition", "trace", "schedules", "all_inputs"],
 }
 ALLOWED = {"propext", "Classical.choice", "Quot.sound"}
 

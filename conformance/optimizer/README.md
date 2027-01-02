@@ -420,6 +420,9 @@ scheduling and the Rust frontend are outside this theorem.
 | [Sparse ownership across optimization](SirSparseOwner.lean) | Derive the exact change in the source interpreter's sparse initialization when editing one object, using only staged addresses and the original pair guards. |
 | [Mixed lane scheduling](SirSparseSchedule.lean) | Compare both kernels with the same entry semantics. Include the intervening evaluation and application lanes, arbitrary branches and early termination. |
 | [Mixed sparse and dense publication](SirSparseMixed.lean) | Compare complete traces on an arbitrary list of requests using identical sparse entry and full-flush semantics on both sides of the parallel publication pass. |
+| [Working and sparse storage](SirSparseKinds.lean) | Determine both publication modes by whether each staged address occurs, instead of asking the caller to reproduce the trial flags. |
+| [Reused sparse scratch storage](SirSparseReuse.lean) | Relate the two invocations of an unmodified sparse object after other edits, including writes from more than one evaluation. |
+| [Complete parallel publication traces](SirSparseProgram.lean) | Derive the chosen addresses and compare all stable state, failure and observation traces with scratch reused across events. |
 
 IEEE 1800-2023 §§4.6, 4.9.4 and 10.4.2 require sampling the right-hand side and the target before performing a nonblocking update. A sparse next-state object represents the previously stable contents with each staged write applied in execution order. Publication is untriggered and covers the whole object. This model assumes an event batch with no intervening writer of its stable objects.
 
