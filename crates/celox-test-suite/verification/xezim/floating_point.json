@@ -13,11 +13,11 @@
     },
     {
       "category": "Operators",
-      "detail": "floating_point::f32_precision_and_conversion at 45:3: assert_eq narrow: expected 0x1000000, got 0x1000001",
+      "detail": "",
       "expectation": "Simulation",
       "name": "floating_point::f32_precision_and_conversion",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

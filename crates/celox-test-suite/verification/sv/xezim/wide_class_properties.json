@@ -4,6 +4,17 @@
       "category": "Types",
       "detail": "",
       "expectation": "Simulation",
+      "name": "wide_class_properties::constrained_randomize_wide_properties_and_arrays",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
       "name": "wide_class_properties::properties_extend_by_the_value_signedness",
       "phase": "execute",
       "status": "passed",

@@ -15,7 +15,7 @@
     # The xezim reference simulator for the shared test suite, pinned by
     # release tag. Updatecli refreshes the tag and both lockfiles together.
     xezim = {
-      url = "github:aionhw/xezim/0.11.7";
+      url = "github:aionhw/xezim/0.12.0";
       flake = false;
     };
   };

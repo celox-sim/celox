@@ -90,11 +90,11 @@
     },
     {
       "category": "Operators",
-      "detail": "expression_semantics::short_circuit_operators_skip_effectful_operands at 276:3: assert_eq and_state: expected 0x0, got 0x1",
+      "detail": "",
       "expectation": "Simulation",
       "name": "expression_semantics::short_circuit_operators_skip_effectful_operands",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

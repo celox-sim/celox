@@ -2,22 +2,22 @@
   "cases": [
     {
       "category": "StandardLibrary",
-      "detail": "",
+      "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:111:20: error: packed and unpacked array types are incompatible at port 'o_data' (§7.6, §23.3.3.1)\n    111 |         .o_data   (data_arr)\n        |                    ^~~~~~~~\n",
       "expectation": "Simulation",
       "name": "std_mux::test_demux_build_smoke",
-      "phase": "execute",
-      "status": "passed",
+      "phase": "compile",
+      "status": "compile_error",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
     },
     {
       "category": "StandardLibrary",
-      "detail": "",
+      "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:173:20: error: packed and unpacked array types are incompatible at port 'i_data' (§7.6, §23.3.3.1)\n    173 |         .i_data   (data_arr),\n        |                    ^~~~~~~~\n",
       "expectation": "Simulation",
       "name": "std_mux::test_mux_build_smoke",
-      "phase": "execute",
-      "status": "passed",
+      "phase": "compile",
+      "status": "compile_error",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

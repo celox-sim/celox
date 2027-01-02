@@ -24,7 +24,7 @@
     },
     {
       "category": "Regression",
-      "detail": "xezim build exit status: 1; see <case>/build.log\nParsed 2 file(s): 2 descriptions, 0 errors, 0 warnings\n<case>/parameters.sv:3:10: error: instance 'dut' of module 'Top' names 'P', which is not an overridable parameter (IEEE 1800-2017 §23.10.2): a parameter declared in the body of a module with a parameter port list is local (§6.20.1); --no-strict accepts it\n    3 |   Top #(.P(205)) dut ();\n      |          ^\n",
+      "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/parameters.sv:3:10: error: instance 'dut' of module 'Top' names 'P', which is not an overridable parameter (IEEE 1800-2017 §23.10.2): a parameter declared in the body of a module with a parameter port list is local (§6.20.1); --no-strict accepts it\n    3 |   Top #(.P(205)) dut ();\n      |          ^\n",
       "expectation": "CompilationError",
       "name": "review_regressions::body_parameters_are_local_with_a_parameter_port_list",
       "phase": "compile",
@@ -123,11 +123,11 @@
     },
     {
       "category": "Regression",
-      "detail": "review_regressions::normalizes_function_parameter_cast_dimensions at 188:5: assert_eq y: expected 0x3f, got 0x0",
+      "detail": "",
       "expectation": "Simulation",
       "name": "review_regressions::normalizes_function_parameter_cast_dimensions",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -222,7 +222,7 @@
     },
     {
       "category": "Regression",
-      "detail": "review_regressions::preserves_use_site_dimensions_in_function_alias_types at 75:5: assert_eq sizes: expected 0x3ff, got 0x1ff",
+      "detail": "review_regressions::preserves_use_site_dimensions_in_function_alias_types at 74:5: assert_eq signed_y: expected 0xab, got 0xffab",
       "expectation": "Simulation",
       "name": "review_regressions::preserves_use_site_dimensions_in_function_alias_types",
       "phase": "execute",

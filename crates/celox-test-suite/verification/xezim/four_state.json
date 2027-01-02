@@ -288,11 +288,11 @@
     },
     {
       "category": "FourState",
-      "detail": "four_state::test_four_state_internal_async_reset_edges_follow_table_9_2 at 2637:5: assert_eq hits_l: expected 0x1, got 0x0",
+      "detail": "",
       "expectation": "Simulation",
       "name": "four_state::test_four_state_internal_async_reset_edges_follow_table_9_2",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

@@ -13,11 +13,11 @@
     },
     {
       "category": "Regression",
-      "detail": "",
+      "detail": "xezim build exit status: 1; see <case>/build.log\nSimulation error: Variable 'dut.o_a' is written by an always_comb or always_latch block and by another process (IEEE 1800-2017 §9.2.2.2)\n  or accept it with a warning: --relax-driver-conflicts (env XEZIM_RELAX_DRIVER_CONFLICTS=1)\n",
       "expectation": "Simulation",
       "name": "duplicate_varpath::test_duplicate_scoped_var_with_generate_for",
-      "phase": "execute",
-      "status": "passed",
+      "phase": "compile",
+      "status": "compile_error",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
