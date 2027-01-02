@@ -18,6 +18,7 @@ import process_rules
 import builder_rules
 import cofactor_rules
 import x86_bound_rules
+import sir_layout_alias_rules
 import sir_late_join_rules
 import sir_late_updates_rules
 import sir_pass_calls_rules
@@ -254,7 +255,8 @@ MODULES = {
         "lateUpdates_sink", "lateUpdates_dispatch", "lateUpdates_branch", "lateUpdates_gvn",
         "lateUpdates_simplify", "lateUpdates_start", "lateUpdates_mode", "lateUpdates_aliases",
         "lateUpdates_calls", "lateUpdates_repair", "lateJoin_recover", "lateJoin_global", "lateJoin_enable",
-        "lateJoin_equal", "lateJoin_absent", "lateJoin_skip",
+        "lateJoin_equal", "lateJoin_absent", "lateJoin_skip", "alias_root", "alias_cache", "alias_step",
+        "alias_memo", "alias_publish",
     ],
     "SirEquivalence": [
         "projected_parity", "valid_optimize", "bypass_empty_jump", "optimizer_correct", "divergence",
@@ -1319,6 +1321,12 @@ MODULES = {
         "representable_iff", "after", "emitted", "four_bypass", "consumes", "want_iff", "accepted",
         "fresh_join", "every_stage", "chosen", "preserves", "all_inputs",
     ],
+    "SirStateAlias": [
+        "unique", "follow", "same", "longer", "no_root", "terminal", "empty", "push", "stop", "lookup",
+        "updates", "source", "apply", "complete", "fresh_cons", "removed", "extends", "walk_ok", "sweep_ok",
+        "valid_output", "all_inputs", "deterministic", "order_independent", "sharing", "cycle", "prepend",
+        "endpoint", "owner", "no_accidental_sharing",
+    ],
 }
 ALLOWED = {"propext", "Classical.choice", "Quot.sound"}
 
@@ -1390,6 +1398,36 @@ CIRCULAR_APPLY = "celox-sir-opt/src/optimizer/passes/dataflow/pass_circular_prio
 X86_DEDUP = "constants::constant_dedup"
 REGION_ROOT = "celox-sir-opt/src/optimizer/passes/control_flow/pass_guarded_region_sinking.rs"
 MUTATIONS = [
+    (
+        "alias_root", "celox-state-layout/src/lib.rs",
+        "break offsets.get(&current).copied();", "break offsets.get(&alias).copied();",
+        sir_layout_alias_rules.RUN,
+        r"(_16 = &)_12;", r"\g<1>_11;",
+    ),
+    (
+        "alias_cache", "celox-state-layout/src/lib.rs",
+        "if let Some(&home) = resolved.get(&current) {", "if let Some(&home) = resolved.get(&alias) {",
+        sir_layout_alias_rules.RUN,
+        r"(_23 = &)_12;", r"\g<1>_11;",
+    ),
+    (
+        "alias_step", "celox-state-layout/src/lib.rs",
+        "            current = next;\n        }", "            current = alias;\n        }",
+        sir_layout_alias_rules.RUN,
+        r"(_12 = copy )_17;", r"\g<1>_11;",
+    ),
+    (
+        "alias_memo", "celox-state-layout/src/lib.rs",
+        "resolved.insert(address, Some(offset));", "resolved.insert(alias, Some(offset));",
+        sir_layout_alias_rules.RUN,
+        r"(::insert\(move _43, copy )_41,", r"\g<1>_11,",
+    ),
+    (
+        "alias_publish", "celox-state-layout/src/lib.rs",
+        "offsets.insert(address, offset);\n            }\n        }\n        path.clear();", "offsets.insert(alias, offset);\n            }\n        }\n        path.clear();",
+        sir_layout_alias_rules.RUN,
+        r"(::insert\(copy _1, copy )_41,", r"\g<1>_11,",
+    ),
     (
         "lateJoin_recover", "celox-sir-opt/src/optimizer/passes/control_flow/pass_branchify_mux.rs",
         "run_branchify_mux(eu, options, Some(previous_max_block), true, true);", "run_branchify_mux(eu, options, Some(previous_max_block), false, true);",

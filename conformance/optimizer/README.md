@@ -444,14 +444,29 @@ scheduling and the Rust frontend are outside this theorem.
 | [SIR pass call eligibility](SirPassCalls.lean) | Resolve the call capabilities of all 28 Rust pass types and the two execution guards. Prove selection for normal, function and late pipelines even with arbitrary call detection. |
 | [Sequential observe pass selection](SirLateUpdates.lean) | Capture the initial watermark before identity-store bypass. Verify the stage order and the branch/repair/compression group against the parallel loop for every option set. Keep alias decisions separate. |
 | [Late SIR pipeline](SirLatePipeline.lean) | Connect scatter discovery and cleanup, typed phi compression, control, GVN and structured local edits to both schedules. Cover arbitrary requests from the post-alias program. The analysis policies still choose branchification and placement edits. |
+| [Physical alias resolution](SirStateAlias.lean) | An alias walk terminates and yields the original offset of the final key independent of enumeration order. Cyclic paths retain their own homes. |
 
 IEEE 1800-2023 §§4.6, 4.9.4 and 10.4.2 require sampling the right-hand side and the target before performing a nonblocking update. A sparse next-state object represents the previously stable contents with each staged write applied in execution order. Publication is untriggered and covers the whole object. This model assumes an event batch with no intervening writer of its stable objects.
+
+
+### Physical homes for SIR aliases
+
+[SirStateAlias.lean](SirStateAlias.lean) proves the result of
+`apply_state_aliases` on any finite map of accepted edges. The reference
+follows edges to an original home. A path with no such home keeps its own
+offset. Every walk terminates, including paths into cycles. The result is
+independent of key order. If original homes are distinct, two different
+objects can share an offset only at a common terminal object.
+
+The proof starts after the representation and FF checks. It covers the
+stable offsets before sensed signals are inserted. It assumes the usual
+map and vector operations and successful allocation.
 
 ### Connection to the Rust implementation
 
 [check.py](check.py) runs `cargo rustc --locked --lib` on the SIR, design,
-SIR optimizer and native backend crates with the dev profile and default
-features. The emitted rustc MIR describes the **Rust optimizer**. Celox MIR
+SIR optimizer, state layout and native backend crates with the dev profile
+and default features. The emitted rustc MIR describes the **Rust optimizer**. Celox MIR
 is the target-specific program that this optimizer transforms.
 
 [typed_rules.py](typed_rules.py) matches selected basic blocks, operands,
