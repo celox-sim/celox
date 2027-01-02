@@ -513,6 +513,77 @@ fn sv_and_mixed_compile_entry_points_apply_the_diagnostic_policy() {
 }
 
 #[test]
+fn initial_writes_to_always_ff_targets_warn_and_still_simulate() {
+    for event in ["clk", "(clk & en)"] {
+        let source = format!(
+            r#"module Top(output bit [7:0] q);
+                timeunit 1ps / 1ps;
+                bit clk, en;
+                initial begin q = 4; q = 5; en = 1; #1 clk = 1; end
+                always_ff @(posedge {event}) q <= q + 1;
+            endmodule"#
+        );
+        let build = || {
+            celox::Simulation::from_sv_sources(
+                vec![(source.as_str(), std::path::Path::new("initial_ff.sv"))],
+                "Top",
+            )
+        };
+        let mut sim = build().build().unwrap();
+        assert_eq!(sim.warnings().len(), 1, "{event}: {:?}", sim.warnings());
+        let warning = celox::render_diagnostic(&sim.warnings()[0]);
+        assert!(warning.contains("multiple_always_ff_drivers"), "{warning}");
+        let q = sim.signal("q");
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(q), 5u8.into());
+        sim.run_until(1).unwrap();
+        assert_eq!(sim.get(q), 6u8.into());
+
+        let error = build().strict(true).build().err().unwrap().to_string();
+        assert!(error.contains("multiple_always_ff_drivers"), "{error}");
+        let allowed = build()
+            .diagnostic_policy(policy("multiple_always_ff_drivers", DiagnosticLevel::Allow))
+            .build()
+            .unwrap();
+        assert!(allowed.warnings().is_empty());
+    }
+}
+
+#[test]
+fn initial_writes_respect_always_ff_slices_and_array_elements() {
+    for (target, expected) in [
+        ("q[0]", 0),
+        ("q[1]", 1),
+        ("mem[0]", 0),
+        ("mem[1]", 1),
+        ("{q[1], mem[1]}", 2),
+    ] {
+        let source = format!(
+            r#"module Top(input bit clk, output bit [1:0] q, output wire y);
+                bit mem [2];
+                bit ordinary;
+                initial begin {target} = 1; ordinary = 1; end
+                always @(posedge clk) ordinary <= 0;
+                always_ff @(posedge clk) begin q[1] <= ordinary; mem[1] <= q[1]; end
+                assign y = mem[1];
+            endmodule"#
+        );
+        let sim = celox::Simulation::from_sv_sources(
+            vec![(&source, std::path::Path::new("initial_slice.sv"))],
+            "Top",
+        )
+        .build()
+        .unwrap();
+        assert_eq!(
+            sim.warnings().len(),
+            expected,
+            "{target}: {:?}",
+            sim.warnings()
+        );
+    }
+}
+
+#[test]
 fn overlapping_always_ff_memories_require_explicit_relaxation() {
     const SOURCE: &str = r#"module Top(input bit a, b, input bit[1:0] x, y,
       output wire[7:0] q);

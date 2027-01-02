@@ -176,7 +176,9 @@ CLI でも同じ設定を使います: `celox run top.sv --top Top --diagnostic 
 
 `duplicate_module` の既定値は `warn`（strict mode では `error`）です。デザインは各モジュールを 1 回だけ宣言します。`warn` または `allow` を選ぶと、ソース順で最初の宣言をそのモジュールとして使い、同名の後続の宣言は取り除きます（警告だけを出すツールと同じ扱いです）。interface・program・package の重複宣言は引き続きエラーになります。
 
-`multiple_always_ff_drivers` は、`always_ff` と別のエッジプロセスが同じメモリへ書く場合に既定で `warn`（strict mode では `error`）になります（IEEE 1800-2023 §9.2.2.4）。`warn` または `allow` では、非ブロッキング代入の変更範囲を次状態領域に保持してコミットします。通常の `always` 同士による共有にはこの診断は出ません。異なるプロセスが同時に同じビットへ書く順序は、移植可能な動作として保証されません。
+`multiple_always_ff_drivers` は、同じモジュール内の明示的な `initial` ブロックと `always_ff` が変数の重なる範囲へ書く場合に既定で `warn`（strict mode では `error`）になります（IEEE 1800-2023 §9.2.2.4）。`warn` または `allow` では両方のプロセスを実行します。別のプロセスからも書く必要がある場合は、通常の `always @(posedge clk)` を使ってください。
+
+`always_ff` と別のエッジプロセスによるメモリへの書き込み範囲が重なる場合も同じ診断が出ます。Celox は非ブロッキング代入の変更範囲を次状態領域に保持してコミットします。通常の `always` 同士による共有にはこの診断は出ません。異なるプロセスが同時に同じビットへ書く順序は、移植可能な動作として保証されません。
 
 プロジェクトのシミュレータ生成時は `Veryl.toml` と同じ場所の設定を読み込みます。CLI は単独の SystemVerilog プロジェクトにも対応します。
 

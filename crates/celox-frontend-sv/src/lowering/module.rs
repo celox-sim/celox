@@ -653,6 +653,7 @@ fn lower_module_with_overrides(
         .cloned()
         .collect();
     validate_variable_driver_ranges(module, &drivers, &shared_all)?;
+    warn_initial_always_ff_writes(module, &drivers, warnings);
     validate_foreign_drivers(module, &drivers, &shared_memories, foreign_writes)?;
     // Track creation order before scheduling can reorder process indices.
     let required = required_level_processes(module, &drivers);

@@ -931,6 +931,47 @@ pub(super) fn validate_scheduled_comb_drivers(
     Ok(())
 }
 
+/// An explicit initial block is a separate writer under IEEE 1800-2023
+/// 9.2.2.4. Keep simulating this common initialization idiom by default.
+/// Check the original selections before lowering moves edges to the scheduler.
+pub(super) fn warn_initial_always_ff_writes(
+    module: &sv::ir::Module,
+    drivers: &ModuleDrivers,
+    warnings: &mut Vec<crate::warning::PendingWarning>,
+) {
+    for (name, writes) in &drivers.writes {
+        if !writes.iter().any(|write| write.always_ff) {
+            continue;
+        }
+        let overlap = writes.iter().any(|write| {
+            let Some(index) = write.initial else {
+                return false;
+            };
+            let process = &module.initial_processes()[index];
+            !process.repeats()
+                && !process.is_initializer()
+                && !process.is_final()
+                && !process.is_synthetic()
+                && writes.iter().any(|other| {
+                    other.always_ff
+                        && net_driver_ranges_overlap(
+                            write.range.or(write.element),
+                            other.range.or(other.element),
+                        )
+                })
+        });
+        if overlap {
+            warnings.push((
+                crate::FrontendWarningKind::MultipleAlwaysFfDrivers {
+                    module: module.name().into(),
+                    signal: name.clone(),
+                },
+                None,
+            ));
+        }
+    }
+}
+
 pub(super) fn validate_variable_driver_ranges(
     module: &sv::ir::Module,
     drivers: &ModuleDrivers,

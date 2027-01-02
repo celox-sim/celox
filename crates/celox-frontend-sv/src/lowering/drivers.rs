@@ -671,6 +671,8 @@ pub(super) struct DriverWrite {
     /// The driver among the processes, `always` blocks and edge processes
     /// that [`ModuleDrivers::local`] counts, if the process is one of them.
     pub(super) local: Option<usize>,
+    /// This writer is an `always_ff`, including one run by the scheduler.
+    pub(super) always_ff: bool,
     /// The continuous assignment, if the process is one.
     pub(super) continuous: Option<usize>,
     /// The `initial` process or declaration initializer, if it is one.
@@ -843,7 +845,8 @@ impl ModuleDrivers {
                         local: Option<usize>,
                         continuous: Option<usize>,
                         initial: Option<usize>,
-                        process: bool| {
+                        process: bool,
+                        always_ff: bool| {
             if local.is_none() && continuous.is_none() && initial.is_none() {
                 return;
             }
@@ -913,6 +916,7 @@ impl ModuleDrivers {
                     let entry = writes.entry(name.to_string()).or_default();
                     let write = |range, element| DriverWrite {
                         local,
+                        always_ff,
                         continuous,
                         initial,
                         range,
@@ -966,6 +970,7 @@ impl ModuleDrivers {
             for (name, range) in rows {
                 writes.entry(name).or_default().push(DriverWrite {
                     local,
+                    always_ff,
                     continuous,
                     initial,
                     range: Some(range),
@@ -988,10 +993,18 @@ impl ModuleDrivers {
                     .then_some(index),
                 None,
                 false,
+                false,
             );
         }
         for (index, process) in ff.iter().enumerate() {
-            walk(process.body(), Some(comb.len() + index), None, None, false);
+            walk(
+                process.body(),
+                Some(comb.len() + index),
+                None,
+                None,
+                false,
+                process.is_always_ff(),
+            );
         }
         // Ordinary always processes with timing (including edge processes
         // converted after timed-task classification) retain their driver
@@ -1015,6 +1028,10 @@ impl ModuleDrivers {
                 None,
                 (active && !process.is_scheduled_edge()).then_some(index),
                 true,
+                process.repeats()
+                    && process
+                        .site()
+                        .is_some_and(|site| site.construct == "always_ff"),
             );
         }
         Self {
