@@ -18,6 +18,7 @@ import process_rules
 import builder_rules
 import cofactor_rules
 import x86_bound_rules
+import sir_scatter_prune_rules
 import sir_scatter_apply_rules
 import sir_scatter_plan_rules
 import sir_low_slice_rules
@@ -225,7 +226,10 @@ MODULES = {
         "scatterPlan_testId", "scatterPlan_writeId", "scatterPlan_benefit", "applyScatter_counts",
         "applyScatter_mode", "applyScatter_tail", "applyScatter_suffix", "applyScatter_first",
         "applyScatter_entry", "applyScatter_dynamic", "applyScatter_join", "applyScatter_step",
-        "applyScatter_last", "applyScatter_next", "applyScatter_done",
+        "applyScatter_last", "applyScatter_next", "applyScatter_done", "pruneScatter_seed",
+        "pruneScatter_seen", "pruneScatter_none", "pruneScatter_live", "pruneScatter_erase",
+        "pruneScatter_keep", "pruneScatter_register", "pruneScatter_effect", "pruneScatter_true",
+        "pruneScatter_false",
     ],
     "SirEquivalence": [
         "projected_parity", "valid_optimize", "bypass_empty_jump", "optimizer_correct", "divergence",
@@ -1225,6 +1229,29 @@ MODULES = {
         "at_store", "required_store", "read_packed", "split", "installed", "outside", "at_prefix", "region",
         "returns", "packs", "covers", "install_ok", "all_inputs",
     ],
+    "SirScatterPrune": [
+        "exits_eq", "initial", "lookup", "pop", "tracked_result", "pure_dst", "coverage", "keep_eq",
+        "erased_iff", "still_present", "body_eq", "changes", "preserves", "explicit", "retained", "boundary",
+        "minimal", "finish_ok", "sound", "backwards", "backwards_pack", "all_inputs",
+    ],
+    "SirScatterOperations": [
+        "arg_eq", "restored", "execute_change", "sequence", "whole", "copied", "trimmed", "base_step",
+        "copy_body", "write_step", "write_body", "gate_eq", "test_eq", "flag_eq", "computed",
+        "execute_tests", "flag_args", "same_base", "same_write", "branched", "straight", "append",
+        "copies_uses", "write_uses", "test_uses", "header_uses",
+    ],
+    "SirScatterCfg": [
+        "member", "extra_iff", "install", "installed_old", "original", "cases_block", "covers",
+        "fresh_target", "fallback", "valid_jump", "old_edge", "valid_edges", "entry_signature", "jump",
+        "choose_target", "linked_tail", "linked_first", "linked_next", "small_term", "small_inputs",
+        "original_finish", "chunk", "emitted_step", "original_code", "suffix", "before_site", "run_head",
+        "run_old", "run_new", "materializes", "preserves_execution", "explicit", "emitted_all_inputs",
+    ],
+    "SirScatterInputs": [
+        "row", "walk_inside", "canonical_inside", "normalized_inside", "test_inside", "follows",
+        "next_inside", "root_inside", "lane_inputs", "ladder_inputs", "internal", "uses_internal",
+        "prefix_closed", "ready",
+    ],
 }
 ALLOWED = {"propext", "Classical.choice", "Quot.sound"}
 
@@ -1296,6 +1323,66 @@ CIRCULAR_APPLY = "celox-sir-opt/src/optimizer/passes/dataflow/pass_circular_prio
 X86_DEDUP = "constants::constant_dedup"
 REGION_ROOT = "celox-sir-opt/src/optimizer/passes/control_flow/pass_guarded_region_sinking.rs"
 MUTATIONS = [
+    (
+        "pruneScatter_seed", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "if !is_removable_pure(instruction) {\n                work.extend(instruction_uses(instruction));", "if is_removable_pure(instruction) {\n                work.extend(instruction_uses(instruction));",
+        sir_scatter_prune_rules.PRUNE,
+        r"(is_removable_pure\(copy _\d+\)[^\n]+\n\s*\}\s*bb\d+: \{\s*switchInt\(move _\d+\) -> \[)0:", r"\g<1>1:",
+    ),
+    (
+        "pruneScatter_seen", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "if !live.insert(register) {", "if live.insert(register) {",
+        sir_scatter_prune_rules.PRUNE,
+        r"(HashSet::<celox_sir::RegisterId,[^\n]+::insert\(move _\d+, copy _\d+\)[^\n]+\n\s*\}\s*bb\d+: \{\s*switchInt\(move _\d+\) -> \[)0:", r"\g<1>1:",
+    ),
+    (
+        "pruneScatter_none", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "def_reg(instruction).is_none_or(|register| !live.contains(&register))", "def_reg(instruction).is_some_and(|register| !live.contains(&register))",
+        sir_scatter_prune_rules.KEEP,
+        r"::is_none_or::", r"::is_some_and::",
+    ),
+    (
+        "pruneScatter_live", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "!live.contains(&register)", "live.contains(&register)",
+        sir_scatter_prune_rules.DEAD,
+        r"_0 = Not\(move (_\d+)\)", r"_0 = move \1",
+    ),
+    (
+        "pruneScatter_erase", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "if remove && let Some(register) = def_reg(instruction)", "if !remove && let Some(register) = def_reg(instruction)",
+        sir_scatter_prune_rules.KEEP,
+        r"(= copy _\d+;\s+switchInt\(move _\d+\) -> \[)0:", r"\g<1>1:",
+    ),
+    (
+        "pruneScatter_keep", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "!remove\n        });", "remove\n        });",
+        sir_scatter_prune_rules.KEEP,
+        r"_0 = Not\(move (_\d+)\)", r"_0 = move \1",
+    ),
+    (
+        "pruneScatter_register", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "!removed_registers.contains(register)", "removed_registers.contains(register)",
+        sir_scatter_prune_rules.REGISTER,
+        r"_0 = Not\(move (_\d+)\)", r"_0 = move \1",
+    ),
+    (
+        "pruneScatter_effect", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "!instruction.has_side_effects()", "instruction.has_side_effects()",
+        sir_scatter_prune_rules.PURE,
+        r"_0 = Not\(move (_\d+)\)", r"_0 = move \1",
+    ),
+    (
+        "pruneScatter_true", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "result.extend(true_block.1.iter().copied());", "result.extend(false_block.1.iter().copied());",
+        sir_scatter_prune_rules.TERM,
+        r"((_\d+) = &\(\(\(\*_1\) as Branch\)\.1:[^;]+;\s+(_\d+) = &\(\(\(\*_1\) as Branch\)\.2:[^;]+;[\s\S]*?= &\(\(\*)\2(?=\)\.1: std::vec::Vec<celox_sir::RegisterId>)", r"\1\3",
+    ),
+    (
+        "pruneScatter_false", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
+        "result.extend(false_block.1.iter().copied());", "result.extend(true_block.1.iter().copied());",
+        sir_scatter_prune_rules.TERM,
+        r"((_\d+) = &\(\(\(\*_1\) as Branch\)\.1:[^;]+;\s+(_\d+) = &\(\(\(\*_1\) as Branch\)\.2:[^;]+;[\s\S]*?= &\(\(\*)\3(?=\)\.1: std::vec::Vec<celox_sir::RegisterId>)", r"\1\2",
+    ),
     (
         "applyScatter_counts", "celox-sir-opt/src/optimizer/passes/dataflow/pass_packed_scatter_store.rs",
         "blocks.static_updates.len() != plan.rewrite.static_updates.len()", "blocks.static_updates.len() == plan.rewrite.static_updates.len()",

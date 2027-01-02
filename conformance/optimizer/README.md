@@ -432,6 +432,10 @@ scheduling and the Rust frontend are outside this theorem.
 | [Packed scatter plan recognition](SirScatterPlan.lean) | Derive the destination group and the order of every source lane from the static stores, matched concat and selector checks. |
 | [Packed scatter branch and suffix blocks](SirScatterBlocks.lean) | Check the fresh block numbers, dynamic and peeled branches, jumps, and fall-through splice, including the empty and singleton key domains. |
 | [Observable behavior of scatter replacement](SirScatterPass.lean) | Lift a successful replacement through the original prefix, continuation, arbitrary CFG visits and the complete request trace. Private operands in the generated head are inlined. |
+| [Scatter cleanup](SirScatterPrune.lean) | Trace both branch argument lists and every effect operand through the local mark and sweep. Check the register map, SSA validity and all request traces. |
+| [Scatter operations](SirScatterOperations.lean) | Reify the base, element and scalar stores and selector tests as SIR with explicit operands. Relate their execution to the recovered update on every frame. |
+| [Scatter block graph](SirScatterCfg.lean) | Connect the generated branch chain and the straight-line alternative to ordinary finite SIR blocks, including the private flag registers, original transfers, and suffix failures. |
+| [Scatter dependencies](SirScatterInputs.lean) | Follow all recovered operands back through the typed expression graph. Show they are existing data dependencies of the original packed value, including alias and mask chains. |
 
 IEEE 1800-2023 §§4.6, 4.9.4 and 10.4.2 require sampling the right-hand side and the target before performing a nonblocking update. A sparse next-state object represents the previously stable contents with each staged write applied in execution order. Publication is untriggered and covers the whole object. This model assumes an event batch with no intervening writer of its stable objects.
 
