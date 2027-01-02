@@ -303,6 +303,7 @@ pub(crate) fn run_regalloc_with_label_and_trace_and_diagnostics(
         diagnostics,
         native_tick_loop,
         RegallocStrategy::Optimizing,
+        None,
         is_cancelled,
     )?;
     *func = working;
@@ -315,6 +316,7 @@ pub(crate) fn run_regalloc_with_label_and_trace_and_diagnostics(
 /// on a clone. Native emission owns and discards this MIR on error, so cloning
 /// a multi-million-instruction function only to provide the same rollback is
 /// redundant.
+#[cfg(test)]
 pub(crate) fn run_regalloc_for_codegen(
     func: &mut MFunction,
     label: &str,
@@ -331,10 +333,37 @@ pub(crate) fn run_regalloc_for_codegen(
         diagnostics,
         native_tick_loop,
         strategy,
+        None,
         is_cancelled,
     )
 }
 
+/// Allocate the code-generation-owned MIR with an optional offline AOT PGO
+/// profile guiding spill/join cost weighting.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_regalloc_for_codegen_with_pgo(
+    func: &mut MFunction,
+    label: &str,
+    trace: Option<&mut RegallocTrace>,
+    diagnostics: &crate::NativeDiagnostics,
+    native_tick_loop: bool,
+    strategy: RegallocStrategy,
+    aot_pgo_profile: Option<&super::pgo::PgoFunctionProfile>,
+    is_cancelled: impl Fn() -> bool,
+) -> Result<RegallocResult, RegallocError> {
+    run_regalloc_in_place(
+        func,
+        label,
+        trace,
+        diagnostics,
+        native_tick_loop,
+        strategy,
+        aot_pgo_profile,
+        is_cancelled,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn run_regalloc_in_place(
     func: &mut MFunction,
     label: &str,
@@ -342,6 +371,7 @@ fn run_regalloc_in_place(
     diagnostics: &crate::NativeDiagnostics,
     native_tick_loop: bool,
     strategy: RegallocStrategy,
+    aot_pgo_profile: Option<&super::pgo::PgoFunctionProfile>,
     is_cancelled: impl Fn() -> bool,
 ) -> Result<RegallocResult, RegallocError> {
     // Shared borrow so the checkpoint closure and downstream callees observe
@@ -447,6 +477,9 @@ fn run_regalloc_in_place(
             }
         }
     };
+    let pgo_block_counts = aot_pgo_profile
+        .filter(|profile| profile.entry_count() > 0)
+        .and_then(|profile| profile.map_block_counts_for_cfg(func));
     let (mut assignment, mut spill_frame_size) = match baseline {
         Some(allocation) => allocation,
         None => allocate_optimizing(
@@ -461,6 +494,7 @@ fn run_regalloc_in_place(
                 RegallocStrategy::Baseline { spill_budget } => Some(spill_budget),
             },
             release_unused_pages,
+            pgo_block_counts.as_deref(),
             is_cancelled,
         )?,
     };
@@ -569,6 +603,7 @@ fn allocate_optimizing(
     verify: bool,
     spill_budget: Option<usize>,
     release_unused_pages: bool,
+    pgo_block_counts: Option<&[u64]>,
     is_cancelled: impl Fn() -> bool,
 ) -> Result<(AssignmentMap, u32), RegallocError> {
     let is_cancelled = &is_cancelled;
@@ -648,6 +683,7 @@ fn allocate_optimizing(
         timing,
         verify,
         spill_budget,
+        pgo_block_counts,
         is_cancelled,
     )?;
     Ok((allocation.assignment, allocation.spill_frame_size))

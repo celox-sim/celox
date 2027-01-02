@@ -17,6 +17,7 @@ pub(super) struct Allocation {
 
 /// Execute scheduling's downstream phases exactly once: W/S planning, SSA
 /// reconstruction, late Perm construction, and implicit chordal coloring.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn allocate(
     func: &mut MFunction,
     cfg: &NormalizedCfg,
@@ -27,6 +28,7 @@ pub(super) fn allocate(
     timing: bool,
     verify: bool,
     baseline_spill_budget: Option<usize>,
+    pgo_block_counts: Option<&[u64]>,
     is_cancelled: impl Fn() -> bool,
 ) -> Result<Allocation, super::RegallocError> {
     // Observed between allocation stages so a cancelled compile unwinds at
@@ -47,6 +49,7 @@ pub(super) fn allocate(
         &planning_recipes,
         register_count,
         &constraints,
+        pgo_block_counts,
     )
     .map_err(|error| {
         super::RegallocError::new(
