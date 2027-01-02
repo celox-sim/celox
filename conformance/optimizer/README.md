@@ -375,6 +375,10 @@ scheduling and the Rust frontend are outside this theorem.
 | [SIR runner dispatch](SirRunner.lean) | Recover per-entry pass managers, combined observation and fused batches, late work, and the split, process and function schedules from the Rust source and typed control flow. Connect their unit stages to indexed SIR semantics. |
 | [SIR group classification](SirGrouping.lean) | Check all three Rust reuse tests, including exact equality after both prefilters. Track representative slices through flattening, splitting and alias restoration. |
 | [SIR representative substitution](SirCached.lean) | Compose representative optimization with the dispatcher. Reconstruct output by position under every original execution root, including aliases sharing mutable memory. |
+| [Pending SIR stores](SirPending.lean) | Read the reverse scan, barriers and stable sort keys. Prove the reorderings permitted by store and publication independence, including zero-width writes and two-plane state. |
+| [Stable ordering of pending writes](SirPendingOrder.lean) | The reverse scan proves a crossing invariant for every recorded last read. The stable sort uses it to preserve memory, register availability, and events across the complete block. |
+| [Pending writes across an event](SirPendingEvent.lean) | Compute working-slot observers from every block of each event group. Lift the selected rewrites to arbitrary requests and check overlapping pending stores and remote observers. |
+| [Complete SIR event pipeline](SirUnified.lean) | Project both complete-event loops, flags and hazard scope. Use one observer inventory per event address. Run typed sinking and forwarding candidates in the extracted order. |
 
 IEEE 1800-2023 §§4.6, 4.9.4 and 10.4.2 require sampling the right-hand side and the target before performing a nonblocking update. A sparse next-state object represents the previously stable contents with each staged write applied in execution order. Publication is untriggered and covers the whole object. This model assumes an event batch with no intervening writer of its stable objects.
 
