@@ -14,15 +14,35 @@ structure Snapshot (p : Range) (f : Facts) (m n : Memory) : Prop where
 
 variable (g : Pair) (p : Range)
 
-def pending (m n : Memory) :=
-  ∃ f, reached g p (g.id true g.application.code.entry) f ∧ Snapshot p f m n
+abbrev Decode := {w : Nat → Nat} → List (Instruction w) → List (Instruction w)
+
+def decoded (f : Decode) (b : Block w) := {b with instructions := f b.instructions}
+
+/-- Separate the two initial conditions for WORKING and sparse storage.
+    Both simulations consume the same per-block and per-edge results. -/
+structure Flow where
+  decode : Decode
+  erase : ∀ {w} (xs : List (Instruction w)),
+    RoundTrip.target (script p (decode xs)) = RoundTrip.target (script p xs)
+  entry : WorldRel
+  seen : Nat → Facts → Prop
+  start : ∀ m n, entry m n → ∃ f, seen (g.id false g.evaluation.code.entry) f ∧ Snapshot p f m n
+  safe : ∀ {phase pc b f}, (g.unit phase).code.blocks pc = some b →
+    seen (g.id phase pc) f → Checked g p phase pc (decoded decode b) f
+  follow : ∀ {phase pc b f}, (g.unit phase).code.blocks pc = some b →
+    seen (g.id phase pc) f → ∀ {dst}, dst ∈ g.next phase pc → seen dst (afterBlock p f (decoded decode b))
+
+def cut (seen : Nat → Facts → Prop) (m n : Memory) :=
+  ∃ f, seen (g.id true g.application.code.entry) f ∧ Snapshot p f m n
+
+def pending := cut g p (reached g p)
 
 abbrev visible := Visibility.Same p.publicCell
 
 def affected (obj : Nat) := obj = g.layout.object p.src
 
-theorem local_pending (same : g.layout.object p.dst = g.layout.object p.src) :
-    Sequence.Local g.layout (affected g p) (pending g p) := by
+theorem local_cut (seen : Nat → Facts → Prop) (same : g.layout.object p.dst = g.layout.object p.src) :
+    Sequence.Local g.layout (affected g p) (cut g p seen) := by
   have contains (r j) (hit : p.privateCell r j) :
       Access.inside g.layout (affected g p) r j := by
     rcases hit.1 with eq|eq
@@ -42,23 +62,30 @@ theorem local_pending (same : g.layout.object p.dst = g.layout.object p.src) :
     · intro j hit defined
       exact (left _ _ rfl).trans ((atCut.staged j hit defined).trans (right _ _ same).symm)
 
-def incoming (phase : Bool) : WorldRel := if phase then pending g p else visible p
-def outgoing (phase : Bool) : WorldRel := if phase then visible p else pending g p
+theorem local_pending (same : g.layout.object p.dst = g.layout.object p.src) :
+    Sequence.Local g.layout (affected g p) (pending g p) := local_cut g p _ same
+
+variable (flow : Flow g p)
+
+def incoming (phase : Bool) : WorldRel := if phase then cut g p flow.seen else flow.entry
+def outgoing (phase : Bool) : WorldRel := if phase then visible p else cut g p flow.seen
 
 def rel (phase : Bool) (pc : Nat) (s : Frame (g.unit phase).code.width)
     (pc' : Nat) (t : Frame (g.unit phase).code.width) :=
   pc = pc' ∧ ∃ b f, (g.unit phase).code.blocks pc = some b ∧
-    reached g p (g.id phase pc) f ∧ Agree p f s t
+    flow.seen (g.id phase pc) f ∧ Agree p f s t
 
-theorem start (phase : Bool) (m n : Memory) (h : incoming g p phase m n) (seed : Seed) :
+theorem start (phase : Bool) (m n : Memory) (h : incoming g p flow phase m n) (seed : Seed) :
     let u := (g.unit phase).code
-    rel g p phase u.entry (preload u.width m seed) u.entry (preload u.width n seed) := by
+    rel g p flow phase u.entry (preload u.width m seed) u.entry (preload u.width n seed) := by
   obtain ⟨b,hit⟩ := (g.unit phase).entry_block
-  cases phase with
-  | false => exact ⟨rfl,b,_,hit,initial g p,Agree.start ⟨rfl,h⟩⟩
-  | true =>
-    obtain ⟨f,seen,state⟩ := (show pending g p m n from h)
-    exact ⟨rfl,b,f,hit,seen,⟨rfl,state.outside⟩,state.old,state.staged⟩
+  have ready : ∃ f, flow.seen (g.id phase (g.unit phase).code.entry) f ∧ Snapshot p f m n := by
+    cases phase with
+    | false => exact flow.start m n h
+    | true => exact h
+  obtain ⟨f,seen,state⟩ := ready
+  exact ⟨rfl,b,f,hit,seen,⟨rfl,state.outside⟩,state.old,state.staged⟩
+#print axioms local_cut
 #print axioms local_pending
 #print axioms start
 end Optimizer.Sir.Execution.Parallel.Dense
@@ -68,43 +95,43 @@ open Optimization Worklist RoundTrip
 open Publication (Range)
 variable {w : Nat → Nat} {pc i : Nat} {p : Range} {four : Bool}
 
-variable (g : Pair) (p : Range) {phase : Bool}
+variable (g : Pair) (p : Range) (flow : Flow g p) {phase : Bool}
 variable {b : Block (g.unit phase).code.width} {f : Facts}
 variable {s t : Frame (g.unit phase).code.width}
 
 theorem exit (hit : (g.unit phase).code.blocks pc = some b)
-    (seen : reached g p (g.id phase pc) f) (check : Checked g p phase pc b f)
-    (same : Agree p (afterBlock p f b) s t)
+    (seen : flow.seen (g.id phase pc) f) (check : Checked g p phase pc (decoded flow.decode b) f)
+    (same : Agree p (afterBlock p f (decoded flow.decode b)) s t)
     {status : Status} (stop : choose b.term s = .inr status) :
-    Sequence.leaving (visible p) (outgoing g p phase) status s.world t.world := by
+    Sequence.leaving (visible p) (outgoing g p flow phase) status s.world t.world := by
   cases term : b.term <;> rw [term] at stop <;> cases stop
   · cases phase with
     | false =>
       have edge : g.id true g.application.code.entry ∈ g.next false pc := by
         rw [g.resume hit term]
         exact List.mem_cons_self
-      exact (show pending g p s.world t.world from
-        ⟨_,follow g hit seen edge,same.outside.memory,same.old,same.staged⟩)
+      exact (show cut g p flow.seen s.world t.world from
+        ⟨_,flow.follow hit seen edge,same.outside.memory,same.old,same.staged⟩)
     | true => exact (same.finish (check.done (g.done hit term))).world
   · exact (same.finish (check.done (g.failure hit term))).world
 
 theorem finish_link (hit : (g.unit phase).code.blocks pc = some b)
-    (seen : reached g p (g.id phase pc) f) (check : Checked g p phase pc b f)
-    (same : Agree p (afterBlock p f b) s t) :
-    Sequence.Next (visible p) (outgoing g p phase) (rel g p phase)
-      (finish (g.unit phase).code b.term s)
+    (seen : flow.seen (g.id phase pc) f) (check : Checked g p phase pc (decoded flow.decode b) f)
+    (same : Agree p (afterBlock p f (decoded flow.decode b)) s t) :
+    Sequence.Next (visible p) (outgoing g p flow phase) (rel g p flow phase)
+      (finish (Visibility.rewrite (g.unit phase).code (fun _ => flow.decode)) b.term s)
       (finish (RoundTrip.rewrite p (g.unit phase)).code b.term t) := by
   have eq : choose b.term t = choose b.term s := by
     generalize b.term = k
     cases k <;> simp only [choose,same.outside.regs]
   simp only [finish,eq,RoundTrip.rewrite,Visibility.apply,Visibility.rewrite]
   cases selected : choose b.term s with
-  | inr status => exact .exit status (exit g p hit seen check same selected)
+  | inr status => exact .exit status (exit g p flow hit seen check same selected)
   | inl e =>
     obtain ⟨dst,hb,fit⟩ := FiniteUnit.target_block hit (choose_mem selected)
     obtain ⟨x,y,left,right,next⟩ := RoundTrip.transfer_eq fit same same
     simp only [hb,Option.map_some,Option.bind_some,left,right]
-    exact .go ⟨rfl,dst,_,hb,follow g hit seen (g.chosen hit selected),next⟩
+    exact .go ⟨rfl,dst,_,hb,flow.follow hit seen (g.chosen hit selected),next⟩
 #print axioms exit
 #print axioms finish_link
 end Optimizer.Sir.Execution.Parallel.Dense
@@ -116,36 +143,68 @@ variable {w : Nat → Nat} {pc i : Nat} {p : Range} {four : Bool}
 
 variable (g : Pair) (p : Range)
 
-def source (four : Bool) (phase : Bool) := lower four (g.unit phase).code
+def source (f : Decode) (four : Bool) (phase : Bool) :=
+  lower four (Visibility.rewrite (g.unit phase).code fun _ => f)
 
 def target (four : Bool) (phase : Bool) := lower four (RoundTrip.rewrite p (g.unit phase)).code
 
-theorem step (ok : accepts g p) (phase : Bool) :
-    Sequence.Piece (visible p) (incoming g p phase) (outgoing g p phase)
-      (source g four phase) (target g p four phase) := by
-  refine ⟨rel g p phase,?_,start g p phase,?_⟩
+theorem step (flow : Flow g p) (phase : Bool) :
+    Sequence.Piece (visible p) (incoming g p flow phase) (outgoing g p flow phase)
+      (source g flow.decode four phase) (target g p four phase) := by
+  refine ⟨rel g p flow phase,?_,start g p flow phase,?_⟩
   · simp [source,target,lower,signature,RoundTrip.rewrite,Visibility.apply,Visibility.rewrite,
       Option.map_map,Function.comp_def]
   rintro pc s _ t ⟨rfl,b,f,hit,seen,same⟩
-  have okBlock := checked ok hit seen
-  have action := RoundTrip.block four (g.unit phase).code.signed (script p b.instructions) same
+  have okBlock := flow.safe hit seen
+  have action := RoundTrip.block four (g.unit phase).code.signed (script p (flow.decode b.instructions)) same
     okBlock.legal okBlock.ready
-  rw [source_script] at action
+  rw [source_script,flow.erase] at action
   obtain ⟨events,left,right,agree⟩ := action
   simp only [source,target,lower,RoundTrip.rewrite,Visibility.apply,Visibility.rewrite,
     hit,Option.map_some,left,right]
-  exact ⟨events,finish_link g p hit seen okBlock agree⟩
+  exact ⟨events,finish_link g p flow hit seen okBlock agree⟩
+
+def dense (ok : accepts g p) : Flow g p where
+  decode := fun xs => xs
+  erase _ := rfl
+  entry := visible p
+  seen := reached g p
+  start _ _ h := ⟨_,initial g p,
+    fun a i outside => h a i (fun hit => outside ⟨.inl hit.1,hit.2⟩),
+    fun _ _ _ => h _ _ (fun eq => p.distinct eq.1.symm),
+    fun _ _ missing => False.elim (missing rfl)⟩
+  safe hit seen := checked ok hit seen
+  follow hit seen := fun {_} edge => follow g hit seen edge
+
+theorem unmodified (four : Bool) (phase : Bool) :
+    source g (fun xs => xs) four phase = lower four (g.unit phase).code := by
+  let u := (g.unit phase).code
+  have eq : (Visibility.rewrite u fun _ xs => xs) = u := by
+    suffices (Visibility.rewrite u fun _ xs => xs).blocks = u.blocks from
+      congrArg (fun blocks => {u with blocks}) this
+    funext pc
+    simp [Visibility.rewrite]
+  exact congrArg (lower four) eq
 
 theorem evaluate (ok : accepts g p) :
     Sequence.Piece (visible p) (visible p) (pending g p)
-      (lower four g.evaluation.code) (lower four (RoundTrip.rewrite p g.evaluation).code) :=
-  step g p ok false
+      (lower four g.evaluation.code) (lower four (RoundTrip.rewrite p g.evaluation).code) := by
+  have h := unmodified g four false
+  change source g (dense g p ok).decode four false = _ at h
+  rw [show (g.unit false).code = g.evaluation.code from rfl] at h
+  rw [← h]
+  exact step g p (dense g p ok) false
 
 theorem apply (ok : accepts g p) :
     Sequence.Piece (visible p) (pending g p) (visible p)
-      (lower four g.application.code) (lower four (RoundTrip.rewrite p g.application).code) :=
-  step g p ok true
+      (lower four g.application.code) (lower four (RoundTrip.rewrite p g.application).code) := by
+  have h := unmodified g four true
+  change source g (dense g p ok).decode four true = _ at h
+  rw [show (g.unit true).code = g.application.code from rfl] at h
+  rw [← h]
+  exact step g p (dense g p ok) true
 #print axioms step
+#print axioms unmodified
 #print axioms evaluate
 #print axioms apply
 end Optimizer.Sir.Execution.Parallel.Dense
@@ -165,13 +224,21 @@ structure Regions : Prop where
   stable : l.stable p.dst
   same : l.object p.dst = l.object p.src
 
-theorem redirects (ok : Regions l p) :
+structure Locations : Prop where
+  staged : EventGraph.staged l.toGraph p.src
+  stable : l.stable p.dst
+  same : l.object p.dst = l.object p.src
+
+theorem locations (ok : Regions l p) : Locations l p :=
+  ⟨by simp [EventGraph.staged,ok.working],ok.stable,ok.same⟩
+
+theorem redirects (ok : Locations l p) :
     Rewrite.address l (select l p) p.src = p.dst ∧
     Rewrite.address l (select l p) p.dst = p.dst ∧
     Rewrite.keep l (select l p) p.dst p.src = false ∧
     Rewrite.keep l (select l p) p.src p.dst = false := by
   have yes : select l p (l.object p.src) := by simp [select]
-  have staged : EventGraph.staged l.toGraph p.src := by simp [EventGraph.staged,ok.working]
+  have staged := ok.staged
   have first := Rewrite.stable l (select l p) p.src
     ((Rewrite.chosen_iff ..).mpr ⟨staged,yes⟩)
   have other : Rewrite.address l (select l p) p.dst = p.dst := by
@@ -207,7 +274,7 @@ theorem retained (ins : Instruction w)
     rfl
   | _ => rfl
 
-theorem edit (ok : Regions l p) (a : Action p w) (accept : aligned l p a) :
+theorem edit (ok : Locations l p) (a : Action p w) (accept : aligned l p a) :
     (Rewrite.instruction l (select l p) a.source).toList = a.target := by
   obtain ⟨src,dst,seed,publish⟩ := redirects l p ok
   cases a with
@@ -216,6 +283,7 @@ theorem edit (ok : Regions l p) (a : Action p w) (accept : aligned l p a) :
   | write | staged => rw [Action.source,Rewrite.instruction,src]; rfl
   | old => rw [Action.source,Rewrite.instruction,dst]; rfl
   | other ins => rw [Action.source,retained l p ins accept]; rfl
+#print axioms locations
 #print axioms redirects
 #print axioms retained
 #print axioms edit
@@ -230,7 +298,7 @@ variable (l : Rewrite.Layout) (p : Range)
 
 def compatible (u : FiniteUnit) := (script p (Access.code u)).all (aligned l p)
 
-theorem block_eq (ok : Regions l p) (as' : List (Action p w)) (all : as'.all (aligned l p)) :
+theorem block_eq (ok : Locations l p) (as' : List (Action p w)) (all : as'.all (aligned l p)) :
     (RoundTrip.source as').filterMap (Rewrite.instruction l (select l p)) =
       RoundTrip.target as' := by
   induction as' with
@@ -242,7 +310,7 @@ theorem block_eq (ok : Regions l p) (as' : List (Action p w)) (all : as'.all (al
     rw [List.map_cons,List.filterMap_cons,List.flatMap_cons,← rule,ih rest]
     cases Rewrite.instruction l (select l p) a.source <;> rfl
 
-theorem unit_eq (ok : Regions l p) (u : FiniteUnit) (all : compatible l p u) :
+theorem rewrite_eq (ok : Locations l p) (u : FiniteUnit) (all : compatible l p u) :
     Rewrite.unit l (select l p) u = RoundTrip.rewrite p u := by
   have perBlock (pc) (b : Block u.code.width) (hb : u.code.blocks pc = some b) :
       b.instructions.filterMap (Rewrite.instruction l (select l p)) =
@@ -265,11 +333,16 @@ theorem unit_eq (ok : Regions l p) (u : FiniteUnit) (all : compatible l p u) :
     rfl
   exact ext _ _ same rfl
 
+theorem unit_eq (ok : Regions l p) (u : FiniteUnit) (all : compatible l p u) :
+    Rewrite.unit l (select l p) u = RoundTrip.rewrite p u :=
+  rewrite_eq l p (locations l p ok) u all
+
 theorem preserves (ok : Regions l p) (u : FiniteUnit) (all : compatible l p u)
     (valid : SSA.Valid u) : SSA.Valid (Rewrite.unit l (select l p) u) := by
   rw [unit_eq l p ok u all]
   exact RoundTrip.valid valid p
 #print axioms block_eq
+#print axioms rewrite_eq
 #print axioms unit_eq
 #print axioms preserves
 end Optimizer.Sir.Execution.Parallel.Dense

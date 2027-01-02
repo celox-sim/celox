@@ -411,6 +411,10 @@ scheduling and the Rust frontend are outside this theorem.
 | [SIR private storage across unedited lanes](SirScratch.lean) | Track each overwritten bit on CFG paths, including loop back edges. Carry the bits defined on every returning path across lanes and stop on the first failure. |
 | [SIR scratch initialization under independent edits](SirScratchRewrite.lean) | Show that redirecting and removing operations on other objects preserves the path analysis and its inter-lane return sets. |
 | [SIR publication with reused private storage](SirScratchPublish.lean) | Derive parallel event and observation trace equality from definite initialization of private reads. Other events may stage and commit the same object in different units. |
+| [Sparse lane entry](SirSparseEntry.lean) | Take the stable snapshot on entry, keep the overlaid writes on every back edge and relate the logical slot to an arbitrary clean backing store. |
+| [Sparse publication hazards](SirSparseMarks.lean) | Relate arbitrary sparse stores and whole-object flushes with the pending-write report on the unmodified, merged control flow. |
+| [Sparse pair publication](SirSparseEdit.lean) | Prove direct publication against lazy entry and complete dirty flushes through the entire kernel, including intervening and failing lanes. |
+| [Sparse instruction inventory](SirSparseSites.lean) | Derive slot isolation and valid logical actions from the source inventory and the bounds of its loads and stores. |
 
 IEEE 1800-2023 §§4.6, 4.9.4 and 10.4.2 require sampling the right-hand side and the target before performing a nonblocking update. A sparse next-state object represents the previously stable contents with each staged write applied in execution order. Publication is untriggered and covers the whole object. This model assumes an event batch with no intervening writer of its stable objects.
 

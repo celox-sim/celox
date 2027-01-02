@@ -85,11 +85,10 @@ theorem other_pairs (pick : Access.candidate l f obj k i) :
 
 variable (p : Range)
 
-theorem clear_of_unused (working : l.working p.src)
+theorem clear_of_unused (staged : EventGraph.staged l p.src)
     (pick : Access.candidate l f (l.object p.src) k i)
     {a : Lane Annotated} (here : a ∈ k.units) (off : Access.directUsers l (l.object p.src) a = false) :
     clear f p a := by
-  have staged : EventGraph.staged l p.src := by simp [EventGraph.staged,working]
   have skip := (Access.exclusive l f _ k i pick).1 a here
   refine List.all_eq_true.mpr ?_
   intro ins mem
@@ -117,7 +116,7 @@ theorem surrounding (ok : Regions l p)
     (pick : Access.candidate l.toGraph f (l.object p.src) k i) :
     ∀ a ∈ k.evaluations.take i ++ k.applications.drop (i+1), clear f p a := by
   intro a mem
-  apply clear_of_unused _ f k i p ok.working pick _ (other_pairs _ _ _ _ _ pick a mem)
+  apply clear_of_unused _ f k i p (locations _ p ok).staged pick _ (other_pairs _ _ _ _ _ pick a mem)
   apply List.mem_append.mpr
   exact (List.mem_append.mp mem).imp (fun m => List.mem_of_mem_take m)
     (fun m => List.mem_of_mem_drop m)
