@@ -1251,6 +1251,7 @@ mod tests {
                         timeunit 1ns; timeprecision 1ns;
                         {configure}
                         initial repeat (3) @(negedge other);
+                        assert property (@(posedge other) 1'b1 |=> value == $past(value) + 2);
                         always #1 begin value++; other = ~other; end
                     endmodule"#
                 );
@@ -1273,6 +1274,8 @@ mod tests {
                 let reference = std::fs::read_to_string(&path).unwrap();
                 assert!(reference.contains("#8\n"), "{reference}");
                 assert!(!reference.contains("$repeat["), "{reference}");
+                assert!(!reference.contains(" sampled@"), "{reference}");
+                assert!(!reference.contains(" history@"), "{reference}");
                 assert_eq!(
                     reference.contains(" other $end"),
                     matches!(mode, "host" | "all")
