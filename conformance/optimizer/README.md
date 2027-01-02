@@ -415,6 +415,11 @@ scheduling and the Rust frontend are outside this theorem.
 | [Sparse publication hazards](SirSparseMarks.lean) | Relate arbitrary sparse stores and whole-object flushes with the pending-write report on the unmodified, merged control flow. |
 | [Sparse pair publication](SirSparseEdit.lean) | Prove direct publication against lazy entry and complete dirty flushes through the entire kernel, including intervening and failing lanes. |
 | [Sparse instruction inventory](SirSparseSites.lean) | Derive slot isolation and valid logical actions from the source inventory and the bounds of its loads and stores. |
+| [Transport across other selections](SirSparseLift.lean) | Preserve safety for one sparse or dense slot when unrelated stores are redirected and short sparse markers are expanded to logical copies. |
+| [Sparse kernel expansion](SirSparsePlan.lean) | Expand sparse markers before executing a kernel. Prove the access counts and eligibility of independent edits are unchanged and the expansion commutes with the pass. |
+| [Sparse ownership across optimization](SirSparseOwner.lean) | Derive the exact change in the source interpreter's sparse initialization when editing one object, using only staged addresses and the original pair guards. |
+| [Mixed lane scheduling](SirSparseSchedule.lean) | Compare both kernels with the same entry semantics. Include the intervening evaluation and application lanes, arbitrary branches and early termination. |
+| [Mixed sparse and dense publication](SirSparseMixed.lean) | Compare complete traces on an arbitrary list of requests using identical sparse entry and full-flush semantics on both sides of the parallel publication pass. |
 
 IEEE 1800-2023 §§4.6, 4.9.4 and 10.4.2 require sampling the right-hand side and the target before performing a nonblocking update. A sparse next-state object represents the previously stable contents with each staged write applied in execution order. Publication is untriggered and covers the whole object. This model assumes an event batch with no intervening writer of its stable objects.
 
