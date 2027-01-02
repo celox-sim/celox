@@ -914,17 +914,15 @@ pub(super) fn waiting_edges(
     if module.ff_processes().is_empty() {
         return HashSet::default();
     }
-    let sharing = edge_processes_sharing_variables(module, constants, parameter_types, storage);
     let assertion_control = module
         .signals()
         .iter()
         .any(|signal| signal.name() == sv::ASSERTIONS_OFF);
     let character_targets = subroutine_character_targets(module);
-    module
+    let mut waits = module
         .ff_processes()
         .iter()
-        .enumerate()
-        .filter_map(|(index, process)| {
+        .filter_map(|process| {
             let waits = runs_as_process(
                 module,
                 process,
@@ -932,15 +930,16 @@ pub(super) fn waiting_edges(
                 constants,
                 parameter_types,
             ) || shares_foreign_variable(module, process, foreign_writes)
-                || sharing.contains(&index)
                 || tables.writes_armed_input(module, process)
                 || (assertion_control && controls_assertions(module, process));
             waits.then(|| process.process_id())
         })
-        .collect()
+        .collect();
+    edge_processes_sharing_variables(module, constants, parameter_types, storage, &mut waits);
+    waits
 }
 
-/// The edge processes, by index, that are an edge-sensitive `always`
+/// Schedule each edge-sensitive `always`
 /// writing bits of a variable another ordinary `always` of the module
 /// writes too, where the flip-flop form cannot share it. Several such
 /// procedures may write one variable, the last write determining its value
@@ -958,12 +957,13 @@ fn edge_processes_sharing_variables(
     constants: &HashMap<String, i128>,
     parameter_types: &HashMap<String, (usize, bool)>,
     storage: EdgeStorage,
-) -> HashSet<usize> {
+    waits: &mut HashSet<sv::ir::ProcessId>,
+) {
     let ff = module.ff_processes();
-    let mut sharing = HashSet::default();
     if ff.iter().all(sv::ir::FfProcess::is_always_ff) {
-        return sharing;
+        return;
     }
+    let mut peers = HashMap::<_, Vec<_>>::default();
     let edge = module.comb_processes().len()..module.comb_processes().len() + ff.len();
     // An edge-sensitive `always`, or an ordinary `always` run as a process.
     let ordinary = |driver: usize| {
@@ -994,27 +994,58 @@ fn edge_processes_sharing_variables(
         writers.sort_unstable();
         writers.dedup();
         let only_edges = writers.iter().all(|(driver, _)| edge.contains(driver));
-        if writers.iter().all(|(driver, _)| *driver == writers[0].0)
-            || (storage == EdgeStorage::Shared
-                && only_edges
-                && (flip_flop_shared.contains(name) || memories.contains(name.as_str())))
-        {
+        if writers.iter().all(|(driver, _)| *driver == writers[0].0) {
             continue;
         }
-        for (index, &(left, left_range)) in writers.iter().enumerate() {
-            for &(right, right_range) in &writers[index + 1..] {
-                if left != right && net_driver_ranges_overlap(left_range, right_range) {
-                    sharing.extend(
-                        [left, right]
-                            .into_iter()
-                            .filter(|driver| edge.contains(driver))
-                            .map(|driver| driver - edge.start),
-                    );
-                }
+        let mut overlaps = writers
+            .iter()
+            .enumerate()
+            .flat_map(|(index, &(left, left_range))| {
+                writers[index + 1..]
+                    .iter()
+                    .filter_map(move |&(right, right_range)| {
+                        (left != right && net_driver_ranges_overlap(left_range, right_range))
+                            .then_some([left, right])
+                    })
+            });
+        if storage == EdgeStorage::Shared
+            && only_edges
+            && (flip_flop_shared.contains(name) || memories.contains(name.as_str()))
+        {
+            // Disjoint stores need no shared storage. Where stores
+            // overlap, shared storage needs every writer of the variable
+            // to stay in the edge representation. A chain connects the
+            // writers without allocating a link for every pair.
+            if overlaps.next().is_none() {
+                continue;
+            }
+            writers.dedup_by_key(|(driver, _)| *driver);
+            for pair in writers.windows(2) {
+                let left = ff[pair[0].0 - edge.start].process_id();
+                let right = ff[pair[1].0 - edge.start].process_id();
+                peers.entry(left).or_default().push(right);
+                peers.entry(right).or_default().push(left);
+            }
+        } else {
+            waits.extend(
+                overlaps
+                    .flatten()
+                    .filter(|driver| edge.contains(driver))
+                    .map(|driver| ff[driver - edge.start].process_id()),
+            );
+        }
+    }
+    // A process moved for one variable can also be a writer of
+    // another. Propagate until no shared storage straddles the two
+    // representations, regardless of the order of the driver table.
+    if !peers.is_empty() {
+        let mut pending: Vec<_> = waits.iter().copied().collect();
+        while let Some(id) = pending.pop() {
+            if let Some(others) = peers.get(&id) {
+                pending.extend(others.iter().copied().filter(|other| waits.insert(*other)));
             }
         }
     }
-    sharing
 }
 
 /// Character updates apply to the string present in the NBA region. A flip-flop's
