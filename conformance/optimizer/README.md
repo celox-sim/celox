@@ -372,6 +372,9 @@ scheduling and the Rust frontend are outside this theorem.
 | [From event storage to builder inputs](SirEventInput.lean) | Enumerate a finite program including new publication units. Derive validity and compose required scheduling with typed SIR builder invocations over the full input trace. |
 | [SIR unit selection and shared storage](SirFocus.lean) | Select any subset of units per pass, including stages that hide private working memory. Derive validity, parameter preservation and trace equivalence for the resulting mixed schedules. |
 | [SIR entry kinds and unit occurrences](SirOccurrences.lean) | Distinguish equal units by entry, event and ordinal. Derive validity for standalone function and process bodies, including calls to the optimizer with arbitrary execution roots. |
+| [SIR runner dispatch](SirRunner.lean) | Recover per-entry pass managers, combined observation and fused batches, late work, and the split, process and function schedules from the Rust source and typed control flow. Connect their unit stages to indexed SIR semantics. |
+| [SIR group classification](SirGrouping.lean) | Check all three Rust reuse tests, including exact equality after both prefilters. Track representative slices through flattening, splitting and alias restoration. |
+| [SIR representative substitution](SirCached.lean) | Compose representative optimization with the dispatcher. Reconstruct output by position under every original execution root, including aliases sharing mutable memory. |
 
 IEEE 1800-2023 §§4.6, 4.9.4 and 10.4.2 require sampling the right-hand side and the target before performing a nonblocking update. A sparse next-state object represents the previously stable contents with each staged write applied in execution order. Publication is untriggered and covers the whole object. This model assumes an event batch with no intervening writer of its stable objects.
 
