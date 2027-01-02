@@ -491,7 +491,7 @@ fn retain_aliases_valid_for_units(
     });
 }
 
-/// `Some(None)` means that this projection does not write the alias at all.
+/// `Some(None)` means that this projection leaves both homes alone.
 /// `Some(Some(store))` names the one exact removable identity Store.
 /// `None` means the projection can make the two homes observably diverge.
 fn proven_alias_store(
@@ -504,8 +504,15 @@ fn proven_alias_store(
     if facts.unknown_accesses {
         return None;
     }
-    match facts.accesses.get(&alias).map_or(0, |access| access.writes) {
-        0 => return Some(None),
+    let canonical_writes = facts
+        .accesses
+        .get(&canonical)
+        .map_or(0, |access| access.writes);
+    let access = facts.accesses.get(&alias).copied().unwrap_or_default();
+    match access.writes {
+        // Another projection may omit the copy. A write to the source
+        // would then change the otherwise untouched alias.
+        0 => return (canonical_writes == 0 && access.reads == 0).then_some(None),
         1 => {}
         _ => return None,
     }
@@ -515,14 +522,12 @@ fn proven_alias_store(
         return None;
     }
 
-    // A fused comb+FF unit can publish a new FF value after the copy has
-    // captured the old one. Sharing their homes would turn a later alias
-    // read into a read of that new value instead of the captured value.
-    let canonical_writes = facts
-        .accesses
-        .get(&canonical)
-        .map_or(0, |access| access.writes);
-    let identity_copy = canonical_fixed_before(facts, &store, canonical)
+    // Each projection must keep the original load order on both sides.
+    // A read of the alias before its copy could see the new source value.
+    // A later write to the source (e.g. a fused FF publication) could
+    // change what subsequent alias reads see.
+    let identity_copy = (access.reads == 0 || reads_follow_store(facts, &store))
+        && canonical_fixed_before(facts, &store, canonical)
         && plan_treats_as_copy(facts, alias, canonical)
         && store.identity_source.is_some_and(|source| {
             source.address.region == STABLE_REGION
@@ -531,7 +536,8 @@ fn proven_alias_store(
                     || source.z_preserving
                     || metadata.get(&alias).is_some_and(|info| !info.is_4state))
         });
-    let duplicate_store = canonical_writes == 1
+    let duplicate_store = access.reads == 0
+        && canonical_writes == 1
         && facts.stores_of(canonical).any(|other| {
             other.eu_index == store.eu_index
                 && other.block == store.block
