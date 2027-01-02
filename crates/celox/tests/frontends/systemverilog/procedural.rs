@@ -498,6 +498,33 @@ fn always_comb_blocks_may_not_share_a_variable() {
     assert!(error.contains("shared.sv:11"), "{error}");
 }
 
+#[test]
+fn a_scheduled_queue_writer_still_conflicts_with_always_ff() {
+    let source = r#"
+        module Top(input bit clk);
+            int q[$];
+            bit pending;
+            always_ff @(posedge clk) q.push_back(42);
+            always @(posedge clk) pending <= 1;
+            always @(negedge clk) if (pending) begin
+                void'(q.pop_front());
+                pending <= 0;
+            end
+        endmodule"#;
+    let Err(error) =
+        celox::Simulation::from_sv_sources(vec![(source, Path::new("exclusive_queue.sv"))], "Top")
+            .build_native()
+    else {
+        panic!("accepted a second writer to a queue written by always_ff");
+    };
+    assert!(
+        error
+            .to_string()
+            .contains("multiple variable drivers for `q`"),
+        "{error}"
+    );
+}
+
 /// Processes that write bits of a variable through selects indexed by the
 /// variables of `for` loops, next to other drivers of its other bits. A
 /// process drives the bits it may write, those a select takes in the loop's
@@ -765,6 +792,45 @@ sv_backends! {
         for (name, value) in [("q", 0b1101u8), ("r", 0b0101), ("m", 0x05), ("seen", 0xf)] {
             assert_eq!(sim.get(sim.signal(name)), BigUint::from(value), "{name}");
         }
+    }
+
+    // The two NBAs to pending need scheduled processes. Follow the
+    // writers from the queue to word_in and then mem, so the compiled
+    // scheduler never splits their blocking stores across representations.
+    fn scheduled_edge_writes_propagate_through_shared_storage(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+module Top(output int seen, residue);
+  bit first, second, clk, pending;
+  int mem[2], word_in, q[$];
+  always @(posedge first) mem[1] = 37;
+  always @(posedge second) begin
+    mem[1] += 2;
+    word_in = mem[1];
+  end
+  always @(posedge clk) begin
+    word_in += 3;
+    q.push_back(word_in);
+  end
+  always @(posedge clk) pending <= 1;
+  always @(negedge clk) if (pending) begin
+    seen = q[0];
+    void'(q.pop_front());
+    pending <= 0;
+  end
+  initial begin
+    #1 first = 1;
+    #1 second = 1;
+    #1 clk = 1;
+    #1 clk = 0;
+    #1 residue = q.size();
+  end
+endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("shared_queue.sv"))], "Top");
+        sim.run_until(6).unwrap();
+        assert_eq!(sim.get(sim.signal("seen")), 42u8.into());
+        assert_eq!(sim.get(sim.signal("residue")), 0u8.into());
     }
 
     // An `always @*` and an edge-sensitive `always` may write one variable
