@@ -18,6 +18,8 @@ import process_rules
 import builder_rules
 import cofactor_rules
 import x86_bound_rules
+import sir_cache_rules
+import sir_runner_rules
 import sir_sparse_rules
 import x86_frame_rules
 import array_search_rules
@@ -138,6 +140,11 @@ MODULES = {
         "clone_binding", "shared_zero", "frame_relative", "frame_uses", "frame_base", "frame_operand",
         "sparse_single", "sparse_src", "sparse_dst", "sparse_remove", "sparse_keep", "sparse_block",
         "sparse_name", "sparse_entry", "sparse_transition", "sparse_fromInputs", "sparse_disabled",
+        "runner_transitionBuilder", "runner_inputBuilder", "runner_lateBuilder", "runner_postBuilder",
+        "runner_observeBuilder", "runner_sampleBuilder", "runner_publishBuilder", "runner_processBuilder",
+        "runner_functionBuilder", "runner_first", "runner_second", "runner_readEntry", "runner_writeEntry",
+        "runner_sinking", "runner_forwarding", "runner_compare", "runner_op", "runner_lateEntry",
+        "grouping_shape", "grouping_hash", "grouping_body", "grouping_chunk", "grouping_skip",
     ],
     "SirEquivalence": [
         "projected_parity", "valid_optimize", "bypass_empty_jump", "optimizer_correct", "divergence",
@@ -848,6 +855,22 @@ MODULES = {
         "lookup", "member", "valid", "owner", "restored", "event", "roots_eq", "auxiliary", "all_roots",
         "optional", "standalone", "all_inputs",
     ],
+    "SirRunner": [
+        "batch", "split", "initial", "order", "paths", "disabled", "selected", "local_only", "unit_passes",
+        "all_inputs",
+    ],
+    "SirGrouping": [
+        "exact_match", "collision", "insert_valid", "insert_members", "classify_from", "classification",
+        "separate", "sorted", "collision_case", "distinct", "restore", "batch_map", "ordered",
+        "example_lengths", "owner", "own", "never_cleared", "retained", "scatter", "untouched", "written",
+        "outside", "filled", "copied", "result", "same_input", "sizes", "duplicate_empty",
+    ],
+    "SirCached": [
+        "unchanged", "run", "chain", "map_map", "reuse", "belongs", "same", "untouched", "active",
+        "representative", "schedule_rows", "valid", "inactive", "numbered", "indices", "index", "present",
+        "position", "unique", "addr", "same_entry", "located", "whole", "tag", "step_correct",
+        "schedule_correct", "off", "all_roots", "restored", "all_inputs",
+    ],
 }
 ALLOWED = {"propext", "Classical.choice", "Quot.sound"}
 
@@ -919,6 +942,144 @@ CIRCULAR_APPLY = "celox-sir-opt/src/optimizer/passes/dataflow/pass_circular_prio
 X86_DEDUP = "constants::constant_dedup"
 REGION_ROOT = "celox-sir-opt/src/optimizer/passes/control_flow/pass_guarded_region_sinking.rs"
 MUTATIONS = [
+    (
+        "grouping_shape", "celox-sir-opt/src/optimizer/pipeline/cache.rs",
+        "class.shape == candidate_shape", "class.shape != candidate_shape",
+        sir_cache_rules.MATCH,
+        r"(<Vec<UnitShape> as PartialEq>)::eq", r"\1::ne",
+    ),
+    (
+        "grouping_hash", "celox-sir-opt/src/optimizer/pipeline/cache.rs",
+        "class.fingerprint == candidate_fingerprint", "class.fingerprint != candidate_fingerprint",
+        sir_cache_rules.MATCH,
+        r"\bEq\(", r"Ne(",
+    ),
+    (
+        "grouping_body", "celox-sir-opt/src/optimizer/pipeline/cache.rs",
+        "groups[&class.representative] == groups[&address]", "groups[&class.representative] != groups[&address]",
+        sir_cache_rules.MATCH,
+        r"(<&mut [^;\n]+ as PartialEq>)::eq", r"\1::ne",
+    ),
+    (
+        "grouping_chunk", "celox-sir-opt/src/optimizer/pipeline/cache.rs",
+        "optimized.by_ref().take(count).collect()", "optimized.by_ref().skip(count).collect()",
+        sir_cache_rules.RUN,
+        r"::take(\(copy _\d+, copy _\d+\) -> \[return: bb\d+, unwind: bb\d+\];\s+\}\s+bb\d+: \{\s+_\d+ = <std::iter::)Take<", r"::skip\1Skip<",
+    ),
+    (
+        "grouping_skip", "celox-sir-opt/src/optimizer/pipeline/cache.rs",
+        "if class.aliases.is_empty() {", "if !class.aliases.is_empty() {",
+        sir_cache_rules.RUN,
+        r"(?s)(::is_empty\([^;]+return: (bb\d+),[^;]+;.*?\s\2: \{\s+switchInt\(move _\d+\) -> \[0: )(bb\d+)(, otherwise: )(bb\d+)\];", r"\1\5\4\3];",
+    ),
+    (
+        "runner_transitionBuilder", "celox-sir-opt/src/optimizer/pipeline/runner.rs",
+        "pipeline_builder.fused_ff(", "pipeline_builder.fused_comb_ff(",
+        sir_runner_rules.RUN,
+        r"::fused_ff\(", r"::fused_comb_ff(",
+    ),
+    (
+        "runner_inputBuilder", "celox-sir-opt/src/optimizer/pipeline/runner.rs",
+        "pipeline_builder.fused_comb_ff(", "pipeline_builder.fused_ff(",
+        sir_runner_rules.RUN,
+        r"::fused_comb_ff\(", r"::fused_ff(",
+    ),
+    (
+        "runner_lateBuilder", "celox-sir-opt/src/optimizer/pipeline/runner.rs",
+        "pipeline_builder.fused_comb_ff_late(", "pipeline_builder.eval_only(",
+        sir_runner_rules.RUN,
+        r"::fused_comb_ff_late\(", r"::eval_only(",
+    ),
+    (
+        "runner_postBuilder", "celox-sir-opt/src/optimizer/pipeline/runner.rs",
+        "pipeline_builder.fused_ff_post(", "pipeline_builder.apply_only(",
+        sir_runner_rules.RUN,
+        r"::fused_ff_post\(", r"::apply_only(",
+    ),
+    (
+        "runner_observeBuilder", "celox-sir-opt/src/optimizer/pipeline/runner.rs",
+        "pipeline_builder.combinational(", "pipeline_builder.fused_comb_ff(",
+        sir_runner_rules.RUN,
+        r"::combinational\(", r"::fused_comb_ff(",
+    ),
+    (
+        "runner_sampleBuilder", "celox-sir-opt/src/optimizer/pipeline/runner.rs",
+        "pipeline_builder.eval_only(", "pipeline_builder.combinational(",
+        sir_runner_rules.RUN,
+        r"::eval_only\(", r"::combinational(",
+    ),
+    (
+        "runner_publishBuilder", "celox-sir-opt/src/optimizer/pipeline/runner.rs",
+        "pipeline_builder.apply_only(", "pipeline_builder.fused_ff_post(",
+        sir_runner_rules.RUN,
+        r"::apply_only\(", r"::fused_ff_post(",
+    ),
+    (
+        "runner_processBuilder", "celox-sir-opt/src/optimizer/pipeline/runner.rs",
+        "pipeline_builder.process(", "pipeline_builder.function(",
+        sir_runner_rules.RUN,
+        r"::process\(", r"::function(",
+    ),
+    (
+        "runner_functionBuilder", "celox-sir-opt/src/optimizer/pipeline/runner.rs",
+        "pipeline_builder.function(", "pipeline_builder.process(",
+        sir_runner_rules.RUN,
+        r"::function\(", r"::process(",
+    ),
+    (
+        "runner_first", "celox-sir-opt/src/optimizer/pipeline/runner.rs",
+        "UpdateEntry::Transition, &ff_passes", "UpdateEntry::Sample, &ff_passes",
+        sir_runner_rules.RUN,
+        r"= Transition;(?=\s+_\d+ = &_\d+;)", r"= Sample;",
+    ),
+    (
+        "runner_second", "celox-sir-opt/src/optimizer/pipeline/runner.rs",
+        "UpdateEntry::FromInputs, &comb_ff_passes", "UpdateEntry::Publish, &comb_ff_passes",
+        sir_runner_rules.RUN,
+        r"= FromInputs;(?=\s+_\d+ = &_\d+;)", r"= Publish;",
+    ),
+    (
+        "runner_readEntry", "celox-sir-opt/src/optimizer/pipeline/runner.rs",
+        "groups_mut(celox_sir::UpdateEntry::Sample)", "groups_mut(celox_sir::UpdateEntry::Publish)",
+        sir_runner_rules.RUN,
+        r"= Sample;(?=\s+_\d+ = StateUpdates::<[^;]+>::groups_mut\()", r"= Publish;",
+    ),
+    (
+        "runner_writeEntry", "celox-sir-opt/src/optimizer/pipeline/runner.rs",
+        "groups_mut(celox_sir::UpdateEntry::Publish)", "groups_mut(celox_sir::UpdateEntry::Transition)",
+        sir_runner_rules.RUN,
+        r"= Publish;(?=\s+_\d+ = StateUpdates::<[^;]+>::groups_mut\()", r"= Transition;",
+    ),
+    (
+        "runner_sinking", "celox-sir-opt/src/optimizer/pipeline/runner.rs",
+        "on(SirPass::CommitSinking)", "on(SirPass::InlineCommitForwarding)",
+        sir_runner_rules.RUN,
+        r"SirPass::CommitSinking;", r"SirPass::InlineCommitForwarding;",
+    ),
+    (
+        "runner_forwarding", "celox-sir-opt/src/optimizer/pipeline/runner.rs",
+        "on(SirPass::InlineCommitForwarding)", "on(SirPass::CommitSinking)",
+        sir_runner_rules.RUN,
+        r"SirPass::InlineCommitForwarding;", r"SirPass::CommitSinking;",
+    ),
+    (
+        "runner_compare", "celox-sir-opt/src/optimizer/pipeline/runner.rs",
+        "if index < count {", "if index <= count {",
+        sir_runner_rules.SELECT,
+        r"\bLt\(copy _2,", r"Le(copy _2,",
+    ),
+    (
+        "runner_op", "celox-sir-opt/src/optimizer/pipeline/runner.rs",
+        "if at == celox_sir::UpdateEntry::FromInputs {", "if at != celox_sir::UpdateEntry::FromInputs {",
+        sir_runner_rules.RUN,
+        r"<UpdateEntry as PartialEq>::eq", r"<UpdateEntry as PartialEq>::ne",
+    ),
+    (
+        "runner_lateEntry", "celox-sir-opt/src/optimizer/pipeline/runner.rs",
+        "if at == celox_sir::UpdateEntry::FromInputs {", "if at == celox_sir::UpdateEntry::Transition {",
+        sir_runner_rules.promoted,
+        r"= FromInputs;", r"= Transition;",
+    ),
     (
         "sparse_single", "celox-sir-opt/src/optimizer/pipeline/runner.rs",
         "if units.len() <= 1", "if units.len() < 1",
