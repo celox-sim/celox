@@ -83,7 +83,7 @@ Celox は未使用のコード内でも未実装の呼び出しを名前で報�
 | 観点 | 未対応 |
 | --- | --- |
 | **宣言・パラメータ・アクセス** | 型パラメータや整数定数以外の値パラメータを持つ interface の virtual interface。virtual interface 越しに到達する入れ子インスタンス。 |
-| **イベント制御と `wait`** | 自動変数・サブルーチン引数・自動変数に保持されたオブジェクトのプロパティが持つ virtual interface 越しの `wait` |
+| **イベント制御と `wait`** | `ref` 引数の virtual interface、または `wait` 条件内でサブルーチンを呼び出して得る virtual interface |
 
 ### program {#programs}
 
