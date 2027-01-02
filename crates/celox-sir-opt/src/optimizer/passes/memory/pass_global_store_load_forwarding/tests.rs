@@ -750,6 +750,24 @@ fn writeback_keeps_an_unchanged_stable_value_when_it_has_triggers() {
 }
 
 #[test]
+fn writeback_cannot_pass_a_read_of_the_last_representable_bit() {
+    let stable = address(0);
+    let load = SIRInstruction::Load(RegisterId(0), stable, SIROffset::Static(usize::MAX), 1);
+    assert!(instruction_blocks_writeback_motion(
+        &load,
+        stable,
+        usize::MAX,
+        1
+    ));
+    assert!(!instruction_blocks_writeback_motion(
+        &load,
+        stable,
+        usize::MAX - 1,
+        1
+    ));
+}
+
+#[test]
 fn writeback_motion_preserves_a_phi_used_as_a_dynamic_load_offset() {
     let writeback = address_in_instance(0);
     let indexed = address_in_instance(1);
