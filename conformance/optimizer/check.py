@@ -18,6 +18,8 @@ import process_rules
 import builder_rules
 import cofactor_rules
 import x86_bound_rules
+import sir_working_rules
+import sir_undefined_rules
 import sir_parallel_edit_rules
 import sir_call_rules
 import sir_parallel_rules
@@ -171,6 +173,13 @@ MODULES = {
         "window_same", "window_last", "window_once", "window_number", "window_unique", "window_pairs",
         "window_remaining", "window_evaluation", "window_application", "lane_call", "lane_kernel",
         "lane_fatal", "edit_dense", "edit_sparse", "edit_same", "edit_region", "edit_keep", "edit_other",
+        "undef_inputs", "undef_span", "undef_initial", "undef_reads", "undef_whole", "undef_limit",
+        "undef_store", "undef_source", "undef_destination", "undef_same", "undef_defined", "undef_visit",
+        "undef_empty", "undef_merge", "undef_combine", "undef_changed", "working_full", "working_call",
+        "working_allowed", "working_foreign", "working_seed", "working_publish", "working_flush",
+        "working_start", "working_read", "working_sparse_read", "working_public", "working_write",
+        "working_sparse_write", "working_eligible", "working_keep_seed", "working_keep_publish",
+        "working_remove", "working_redirect", "working_retain",
     ],
     "SirEquivalence": [
         "projected_parity", "valid_optimize", "bypass_empty_jump", "optimizer_correct", "divergence",
@@ -994,6 +1003,27 @@ MODULES = {
         "visible_step", "visible_body", "stationary", "other_pairs", "clear_of_unused", "surrounding",
         "kernel", "ext", "no_edit", "one_edit", "inactive_steps", "compare", "all_inputs",
     ],
+    "SirUndefined": [
+        "full", "start", "monotone", "entry", "fixed", "unroll", "record_read", "change", "flags",
+        "contains", "covered", "lift", "observation", "common", "requeue", "contains_iff", "defined_read",
+        "includes", "input_defined", "partial_bit",
+    ],
+    "SirDefinitionSites": [
+        "dense_eq", "stable", "seed_iff", "publishes_iff", "hit", "overflow", "trigger", "load", "write",
+        "copy", "commit", "stable_load", "publication", "allocated", "pending", "undefined", "follows",
+        "no_edges", "untouched", "bound_change", "no_definition", "no_publication",
+    ],
+    "SirLaneChecks": [
+        "bound", "staged", "hit", "stable_hit", "missing_step", "store_events", "seed_events",
+        "pending_step", "filters", "covered", "update", "observation", "read", "ready_of_no_conflict",
+        "step", "block", "done", "start", "local_actions", "source_events", "transfer", "in_rows",
+        "next_seen", "reachable", "accepted", "check_pair", "compare", "all_inputs",
+    ],
+    "SirWorkingTargets": [
+        "occurs", "append", "collected", "dense_iff", "sparse_iff", "exclusive", "dense_mem", "sparse_mem",
+        "dense_target", "sparse_target", "one_map", "remains", "stable_region", "dropped", "removed",
+        "classified", "rewritten", "subtraction", "dense_iff_absent", "sparse_iff_absent",
+    ],
 }
 ALLOWED = {"propext", "Classical.choice", "Quot.sound"}
 
@@ -1065,6 +1095,198 @@ CIRCULAR_APPLY = "celox-sir-opt/src/optimizer/passes/dataflow/pass_circular_prio
 X86_DEDUP = "constants::constant_dedup"
 REGION_ROOT = "celox-sir-opt/src/optimizer/passes/control_flow/pass_guarded_region_sinking.rs"
 MUTATIONS = [
+    (
+        "working_full", "celox-sir-opt/src/optimizer/passes/memory/pass_eliminate_working_round_trip.rs",
+        "eliminate_working_round_trip_impl(eu, false);", "eliminate_working_round_trip_impl(eu, true);",
+        sir_working_rules.FULL,
+        r"const false", r"const true",
+    ),
+    (
+        "working_call", "celox-sir-opt/src/optimizer/passes/memory/pass_eliminate_working_round_trip.rs",
+        "addr.region != celox_design::STABLE_REGION", "addr.region == celox_design::STABLE_REGION",
+        sir_working_rules.ADDRESS,
+        r"= Ne\(", r"= Eq(",
+    ),
+    (
+        "working_allowed", "celox-sir-opt/src/optimizer/passes/memory/pass_eliminate_working_round_trip.rs",
+        "addr.region != celox_design::STABLE_REGION", "addr.region != celox_design::WORKING_REGION",
+        sir_working_rules.ADDRESS,
+        r"celox_design::STABLE_REGION", r"celox_design::WORKING_REGION",
+    ),
+    (
+        "working_foreign", "celox-sir-opt/src/optimizer/passes/memory/pass_eliminate_working_round_trip.rs",
+        "abs != dst.absolute_addr()", "abs == dst.absolute_addr()",
+        sir_working_rules.RUN,
+        r"as PartialEq>::ne\(", r"as PartialEq>::eq(",
+    ),
+    (
+        "working_seed", "celox-sir-opt/src/optimizer/passes/memory/pass_eliminate_working_round_trip.rs",
+        "(STABLE_REGION, WORKING_REGION) =>", "(STABLE_REGION, SPARSE_WORKING_REGION) =>",
+        sir_working_rules.RUN,
+        r"(\.1: u32\)\) -> \[)1: bb", r"\g<1>2: bb",
+    ),
+    (
+        "working_publish", "celox-sir-opt/src/optimizer/passes/memory/pass_eliminate_working_round_trip.rs",
+        "(WORKING_REGION, STABLE_REGION) =>", "(WORKING_REGION, WORKING_REGION) =>",
+        sir_working_rules.RUN,
+        r"(\.1: u32\)\) -> \[)0: bb(?=[\s\S]*\.1: u32\)\) -> \[0: bb)", r"\g<1>1: bb",
+    ),
+    (
+        "working_flush", "celox-sir-opt/src/optimizer/passes/memory/pass_eliminate_working_round_trip.rs",
+        "(SPARSE_WORKING_REGION, STABLE_REGION)\n                        if !partial", "(SPARSE_WORKING_REGION, WORKING_REGION)\n                        if !partial",
+        sir_working_rules.RUN,
+        r"(\.1: u32\)\) -> \[)0: bb(?![\s\S]*\.1: u32\)\) -> \[0: bb)", r"\g<1>1: bb",
+    ),
+    (
+        "working_start", "celox-sir-opt/src/optimizer/passes/memory/pass_eliminate_working_round_trip.rs",
+        "!partial && matches!(offset, SIROffset::Static(0))", "!partial && matches!(offset, SIROffset::Static(1))",
+        sir_working_rules.RUN,
+        r"(as Static\)\.0: usize\)\) -> \[)0: bb", r"\g<1>1: bb",
+    ),
+    (
+        "working_read", "celox-sir-opt/src/optimizer/passes/memory/pass_eliminate_working_round_trip.rs",
+        "SIRInstruction::Load(_, addr, ..) if addr.region == WORKING_REGION =>", "SIRInstruction::Load(_, addr, ..) if addr.region == STABLE_REGION =>",
+        sir_working_rules.RUN,
+        r"celox_design::WORKING_REGION(?=[\s\S]*celox_design::WORKING_REGION)", r"celox_design::STABLE_REGION",
+    ),
+    (
+        "working_sparse_read", "celox-sir-opt/src/optimizer/passes/memory/pass_eliminate_working_round_trip.rs",
+        "SIRInstruction::Load(_, addr, ..) if addr.region == SPARSE_WORKING_REGION =>", "SIRInstruction::Load(_, addr, ..) if addr.region == WORKING_REGION =>",
+        sir_working_rules.RUN,
+        r"celox_design::SPARSE_WORKING_REGION(?=[\s\S]*celox_design::SPARSE_WORKING_REGION)", r"celox_design::WORKING_REGION",
+    ),
+    (
+        "working_public", "celox-sir-opt/src/optimizer/passes/memory/pass_eliminate_working_round_trip.rs",
+        "if addr.region == STABLE_REGION || !triggers.is_empty() || !sites.is_empty()", "if addr.region == SPARSE_WORKING_REGION || !triggers.is_empty() || !sites.is_empty()",
+        sir_working_rules.RUN,
+        r"celox_design::STABLE_REGION", r"celox_design::SPARSE_WORKING_REGION",
+    ),
+    (
+        "working_write", "celox-sir-opt/src/optimizer/passes/memory/pass_eliminate_working_round_trip.rs",
+        "} else if addr.region == WORKING_REGION {", "} else if addr.region == STABLE_REGION {",
+        sir_working_rules.RUN,
+        r"celox_design::WORKING_REGION(?![\s\S]*celox_design::WORKING_REGION)", r"celox_design::STABLE_REGION",
+    ),
+    (
+        "working_sparse_write", "celox-sir-opt/src/optimizer/passes/memory/pass_eliminate_working_round_trip.rs",
+        "} else if addr.region == SPARSE_WORKING_REGION {", "} else if addr.region == WORKING_REGION {",
+        sir_working_rules.RUN,
+        r"celox_design::SPARSE_WORKING_REGION(?![\s\S]*celox_design::SPARSE_WORKING_REGION)", r"celox_design::WORKING_REGION",
+    ),
+    (
+        "working_remove", "celox-sir-opt/src/optimizer/passes/memory/pass_eliminate_working_round_trip.rs",
+        "if sparse_stable_addrs.contains_key(&abs) {\n                            return false;", "if sparse_stable_addrs.contains_key(&abs) {\n                            return true;",
+        sir_working_rules.EDIT,
+        r"_0 = const false;(?![\s\S]*_0 = const false;)", r"_0 = const true;",
+    ),
+    (
+        "working_redirect", "celox-sir-opt/src/optimizer/passes/memory/pass_eliminate_working_round_trip.rs",
+        "if addr.region == SPARSE_WORKING_REGION =>\n                {", "if addr.region == STABLE_REGION =>\n                {",
+        sir_working_rules.EDIT,
+        r"celox_design::SPARSE_WORKING_REGION(?![\s\S]*celox_design::SPARSE_WORKING_REGION)", r"celox_design::STABLE_REGION",
+    ),
+    (
+        "working_retain", "celox-sir-opt/src/optimizer/passes/memory/pass_eliminate_working_round_trip.rs",
+        "true\n                }\n                _ => true,\n            }", "false\n                }\n                _ => true,\n            }",
+        sir_working_rules.EDIT,
+        r"_0 = const true;(?![\s\S]*_0 = const true;)", r"_0 = const false;",
+    ),
+    (
+        "undef_inputs", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "let segments = PendingSegments::build_with_working_inputs(eu, true);", "let segments = PendingSegments::build_with_working_inputs(eu, false);",
+        sir_undefined_rules.RUN,
+        r"(build_with_working_inputs\(copy _1, const )true", r"\1false",
+    ),
+    (
+        "undef_span", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "let words = segments.count.div_ceil(64);", "let words = segments.count.div_ceil(32);",
+        sir_undefined_rules.RUN,
+        r"64_usize", r"32_usize",
+    ),
+    (
+        "undef_initial", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "incoming.insert(eu.entry_block_id, vec![u64::MAX; words]);", "incoming.insert(eu.entry_block_id, vec![u64::MIN; words]);",
+        sir_undefined_rules.RUN,
+        r"u64>::MAX", r"u64>::MIN",
+    ),
+    (
+        "undef_reads", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "StateAccess::Access(access) if access.addr.region == WORKING_REGION => {\n                    let (start, end) =\n                        instruction_range(&eu.register_map, access.offset, access.width);\n                    segments.record_observation(\n                        &mut hazards,\n                        &undefined,", "StateAccess::Access(access) if access.addr.region == STABLE_REGION => {\n                    let (start, end) =\n                        instruction_range(&eu.register_map, access.offset, access.width);\n                    segments.record_observation(\n                        &mut hazards,\n                        &undefined,",
+        sir_undefined_rules.RUN,
+        r"celox_design::WORKING_REGION(?=[\s\S]*celox_design::STABLE_REGION)", r"celox_design::STABLE_REGION",
+    ),
+    (
+        "undef_whole", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "objects.iter().filter(|a| a.region == WORKING_REGION) {\n                        segments.record_observation(\n                            &mut hazards,\n                            &undefined,", "objects.iter().filter(|a| a.region == STABLE_REGION) {\n                        segments.record_observation(\n                            &mut hazards,\n                            &undefined,",
+        sir_undefined_rules.FILTER,
+        r"celox_design::WORKING_REGION", r"celox_design::STABLE_REGION",
+    ),
+    (
+        "undef_limit", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "object.absolute_addr(),\n                            0,\n                            usize::MAX,\n                        );\n                    }\n                }\n                StateAccess::Everything => segments.record_pending(&mut hazards, &undefined),", "object.absolute_addr(),\n                            0,\n                            usize::MIN,\n                        );\n                    }\n                }\n                StateAccess::Everything => segments.record_pending(&mut hazards, &undefined),",
+        sir_undefined_rules.RUN,
+        r"usize>::MAX", r"usize>::MIN",
+    ),
+    (
+        "undef_store", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "SIRInstruction::Store(address, offset, width, ..)\n                    if address.region == WORKING_REGION =>", "SIRInstruction::Store(address, offset, width, ..)\n                    if address.region == STABLE_REGION =>",
+        sir_undefined_rules.RUN,
+        r"celox_design::WORKING_REGION(?=[\s\S]*celox_design::WORKING_REGION)(?!(?:[\s\S]*)celox_design::STABLE_REGION)", r"celox_design::STABLE_REGION",
+    ),
+    (
+        "undef_source", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "if source.region == STABLE_REGION\n                        && destination.region == WORKING_REGION\n                        && source.absolute_addr() == destination.absolute_addr()", "if source.region == WORKING_REGION\n                        && destination.region == WORKING_REGION\n                        && source.absolute_addr() == destination.absolute_addr()",
+        sir_undefined_rules.RUN,
+        r"celox_design::STABLE_REGION", r"celox_design::WORKING_REGION",
+    ),
+    (
+        "undef_destination", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "if source.region == STABLE_REGION\n                        && destination.region == WORKING_REGION\n                        && source.absolute_addr() == destination.absolute_addr()", "if source.region == STABLE_REGION\n                        && destination.region == STABLE_REGION\n                        && source.absolute_addr() == destination.absolute_addr()",
+        sir_undefined_rules.RUN,
+        r"celox_design::WORKING_REGION(?![\s\S]*celox_design::WORKING_REGION)", r"celox_design::STABLE_REGION",
+    ),
+    (
+        "undef_same", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "if source.region == STABLE_REGION\n                        && destination.region == WORKING_REGION\n                        && source.absolute_addr() == destination.absolute_addr()", "if source.region == STABLE_REGION\n                        && destination.region == WORKING_REGION\n                        && source.absolute_addr() != destination.absolute_addr()",
+        sir_undefined_rules.RUN,
+        r"as PartialEq>::eq\(", r"as PartialEq>::ne(",
+    ),
+    (
+        "undef_defined", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "update_segments(&mut undefined, range, false);", "update_segments(&mut undefined, range, true);",
+        sir_undefined_rules.RUN,
+        r"(update_segments\(copy _\d+, copy _\d+, const )false", r"\1true",
+    ),
+    (
+        "undef_visit", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "let is_new = !incoming.contains_key(&successor);", "let is_new = incoming.contains_key(&successor);",
+        sir_undefined_rules.RUN,
+        r"Not\((move _\d+)\)", r"\1",
+    ),
+    (
+        "undef_empty", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        ".entry(successor).or_insert_with(|| vec![0; words])", ".entry(successor).or_insert_with(|| vec![1; words])",
+        sir_undefined_rules.ZERO,
+        r"0_u64", r"1_u64",
+    ),
+    (
+        "undef_merge", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "for (destination, source) in entry.iter_mut().zip(&undefined) {\n                let merged = *destination | *source;\n                changed |= merged != *destination;", "for (destination, source) in entry.iter_mut().zip(&undefined) {\n                let merged = *destination & *source;\n                changed |= merged != *destination;",
+        sir_undefined_rules.RUN,
+        r"BitOr\(move", r"BitAnd(move",
+    ),
+    (
+        "undef_combine", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "for (destination, source) in entry.iter_mut().zip(&undefined) {\n                let merged = *destination | *source;\n                changed |= merged != *destination;", "for (destination, source) in entry.iter_mut().zip(&undefined) {\n                let merged = *destination | *source;\n                changed &= merged != *destination;",
+        sir_undefined_rules.RUN,
+        r"BitOr\(copy", r"BitAnd(copy",
+    ),
+    (
+        "undef_changed", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "for (destination, source) in entry.iter_mut().zip(&undefined) {\n                let merged = *destination | *source;\n                changed |= merged != *destination;", "for (destination, source) in entry.iter_mut().zip(&undefined) {\n                let merged = *destination | *source;\n                changed |= merged == *destination;",
+        sir_undefined_rules.RUN,
+        r"Ne\(copy", r"Eq(copy",
+    ),
     (
         "edit_dense", "celox-sir-opt/src/optimizer/pipeline/parallel.rs",
         "matches!(address.region, WORKING_REGION | SPARSE_WORKING_REGION)\n            && direct.contains", "matches!(address.region, STABLE_REGION | SPARSE_WORKING_REGION)\n            && direct.contains",
