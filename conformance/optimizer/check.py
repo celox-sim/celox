@@ -18,6 +18,8 @@ import process_rules
 import builder_rules
 import cofactor_rules
 import x86_bound_rules
+import sir_hazard_range_rules
+import sir_endpoint_rules
 import sir_hazard_rules
 import sir_unified_rules
 import sir_pending_rules
@@ -153,7 +155,10 @@ MODULES = {
         "unified_pending", "unified_count", "unified_sink", "unified_inline", "unified_first",
         "unified_last", "hazard_span", "hazard_initial", "hazard_staged", "hazard_sparse",
         "hazard_published", "hazard_called", "hazard_unknown", "hazard_missing", "hazard_union",
-        "hazard_accumulate", "hazard_changed",
+        "hazard_accumulate", "hazard_changed", "endpoint_inputs", "endpoint_staged", "endpoint_committed",
+        "endpoint_omit", "endpoint_count", "endpoint_empty", "endpoint_first", "endpoint_last",
+        "coalesce_discard", "coalesce_key", "coalesce_touch", "coalesce_combine", "coalesce_stop",
+        "coalesce_left", "coalesce_right",
     ],
     "SirEquivalence": [
         "projected_parity", "valid_optimize", "bypass_empty_jump", "optimizer_correct", "divergence",
@@ -907,6 +912,19 @@ MODULES = {
         "observed", "on_exit", "classified", "assigned", "full", "precise", "allocated", "initial",
         "path_bit", "all_paths", "terminal", "above_word", "backedge", "sparse_flush", "in_flight",
     ],
+    "SirEndpoints": [
+        "nodup", "ordered", "present", "selected_iff", "included", "width", "pair", "about", "found",
+        "membership", "allocated", "cell_object", "separated", "split_at", "limit", "span", "covers",
+        "exact_range", "proper", "exact_change", "covered", "all_cells", "exact_object",
+    ],
+    "SirObservations": [
+        "event", "events", "contains", "prefix", "lift", "watches", "observation", "exit_hazard",
+        "clean_read", "clean_exit",
+    ],
+    "SirHazardRanges": [
+        "cons", "join_iff", "scan_iff", "scan_valid", "sorted", "inserted", "aggregate", "coverage", "valid",
+        "query", "safe_iff", "arbitrary_order", "combined", "boundary",
+    ],
 }
 ALLOWED = {"propext", "Classical.choice", "Quot.sound"}
 
@@ -978,6 +996,96 @@ CIRCULAR_APPLY = "celox-sir-opt/src/optimizer/passes/dataflow/pass_circular_prio
 X86_DEDUP = "constants::constant_dedup"
 REGION_ROOT = "celox-sir-opt/src/optimizer/passes/control_flow/pass_guarded_region_sinking.rs"
 MUTATIONS = [
+    (
+        "coalesce_discard", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "fn insert(&mut self, addr: AbsoluteAddr, start: usize, end: usize) {\n        if start >= end {", "fn insert(&mut self, addr: AbsoluteAddr, start: usize, end: usize) {\n        if start < end {",
+        sir_hazard_range_rules.insert,
+        r"Ge\(copy _3", r"Lt(copy _3",
+    ),
+    (
+        "coalesce_key", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "ranges.sort_unstable_by_key(|range| range.0);", "ranges.sort_unstable_by_key(|range| range.1);",
+        sir_hazard_range_rules.key,
+        r"\)\.0: usize", r").1: usize",
+    ),
+    (
+        "coalesce_touch", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "&& start <= last.1", "&& start > last.1",
+        sir_hazard_range_rules.insert,
+        r"Le\(copy", r"Gt(copy",
+    ),
+    (
+        "coalesce_combine", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "last.1 = last.1.max(end);", "last.1 = last.1.min(end);",
+        sir_hazard_range_rules.insert,
+        r"::max\(", r"::min(",
+    ),
+    (
+        "coalesce_stop", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "let end = start.saturating_add(bits);\n        self.ranges.get(&addr)", "let end = start.saturating_sub(bits);\n        self.ranges.get(&addr)",
+        sir_hazard_range_rules.query,
+        r"::saturating_add", r"::saturating_sub",
+    ),
+    (
+        "coalesce_left", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "start < hazard_end && hazard_start < end", "start > hazard_end && hazard_start < end",
+        sir_hazard_range_rules.compare,
+        r"Lt\(move", r"Gt(move",
+    ),
+    (
+        "coalesce_right", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "start < hazard_end && hazard_start < end", "start < hazard_end && hazard_start > end",
+        sir_hazard_range_rules.compare,
+        r"Lt\(copy", r"Gt(copy",
+    ),
+    (
+        "endpoint_inputs", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "Self::build_with_working_inputs(eu, false)", "Self::build_with_working_inputs(eu, true)",
+        sir_endpoint_rules.default,
+        r"const false", r"const true",
+    ),
+    (
+        "endpoint_staged", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "if start < end {\n                            endpoints\n                                .entry(addr.absolute_addr())\n                                ", "if start > end {\n                            endpoints\n                                .entry(addr.absolute_addr())\n                                ",
+        sir_endpoint_rules.collect,
+        r"Lt(?=\(copy _\d+, copy _\d+\)[\s\S]*Lt\(copy _\d+, copy _\d+\))", r"Gt",
+    ),
+    (
+        "endpoint_committed", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "if start < end {\n                            endpoints\n                                .entry(src.absolute_addr())\n                                ", "if start > end {\n                            endpoints\n                                .entry(src.absolute_addr())\n                                ",
+        sir_endpoint_rules.collect,
+        r"Lt(?=\(copy _\d+, copy _\d+\))(?![\s\S]*?Lt\(copy _\d+, copy _\d+\))", r"Gt",
+    ),
+    (
+        "endpoint_omit", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "if points.len() < 2 {", "if points.len() < 3 {",
+        sir_endpoint_rules.collect,
+        r"(Lt\(move _\d+, const )2_usize", r"\g<1>3_usize",
+    ),
+    (
+        "endpoint_count", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "count += points.len() - 1;", "count += points.len() - 2;",
+        sir_endpoint_rules.collect,
+        r"(SubWithOverflow\(copy _\d+, const )1_usize(\);[^;]+const )1_usize", r"\g<1>2_usize\g<2>2_usize",
+    ),
+    (
+        "endpoint_empty", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "if start >= end {\n            return None;", "if start > end {\n            return None;",
+        sir_endpoint_rules.locate,
+        r"Ge\(copy _3, copy _4\)", r"Gt(copy _3, copy _4)",
+    ),
+    (
+        "endpoint_first", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "let first = endpoints.binary_search(&start).ok()?;", "let first = endpoints.binary_search(&end).ok()?;",
+        sir_endpoint_rules.locate,
+        r"= &_3;", r"= &_4;",
+    ),
+    (
+        "endpoint_last", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
+        "let limit = endpoints.binary_search(&end).ok()?;", "let limit = endpoints.binary_search(&start).ok()?;",
+        sir_endpoint_rules.locate,
+        r"= &_4;", r"= &_3;",
+    ),
     (
         "hazard_span", "celox-sir-opt/src/optimizer/passes/memory/commit_ops.rs",
         "let word_count = segments.count.div_ceil(64);", "let word_count = segments.count.div_ceil(32);",
