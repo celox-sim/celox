@@ -1441,6 +1441,65 @@ fn final_alias_removal_names_the_reproved_identity_store_site() {
 }
 
 #[test]
+fn final_alias_checks_both_homes_in_each_projection() {
+    let a = address(0);
+    let b = address(1);
+    let metadata = metadata(&[(a, 8), (b, 8)]);
+    let accepts = |units: &[ExecutionUnit<RegionedAbsoluteAddr>], settle: Option<&Settle>| {
+        let facts = collect_global_facts(units, &metadata, false, settle);
+        proven_alias_store(
+            &facts,
+            b.absolute_addr(),
+            a.absolute_addr(),
+            &metadata,
+            false,
+        )
+        .is_some()
+    };
+    let value = SIRInstruction::Imm(RegisterId(0), SIRValue::new(5u8));
+    // Removing B's store from an independent projection cannot make a
+    // write to A become a write to B.
+    assert!(accepts(&[], None));
+    let one = single_block_unit(vec![value.clone(), store(a, 0, 8)], &[(0, 8)]);
+    assert!(!accepts(&[one], None));
+    let reader = single_block_unit(vec![load(0, b, 8)], &[(0, 8)]);
+    assert!(!accepts(&[reader], None));
+    // A duplicate store still has an independent read restriction.
+    let duplicate = single_block_unit(
+        vec![value, store(a, 0, 8), load(1, b, 8), store(b, 0, 8)],
+        &[(0, 8), (1, 8)],
+    );
+    assert!(!accepts(&[duplicate], None));
+}
+
+#[test]
+fn final_alias_rechecks_settle_read_order() {
+    let a = address(0);
+    let b = address(1);
+    let metadata = metadata(&[(a, 8), (b, 8)]);
+    let settle = Settle {
+        flags: address(2).absolute_addr(),
+        copies: [(b.absolute_addr(), a.absolute_addr())]
+            .into_iter()
+            .collect(),
+    };
+    for before in [true, false] {
+        let mut body = vec![load(0, a, 8), store(b, 0, 8)];
+        body.insert(if before { 1 } else { 2 }, load(1, b, 8));
+        let unit = single_block_unit(body, &[(0, 8), (1, 8)]);
+        let facts = collect_global_facts(&[unit], &metadata, false, Some(&settle));
+        let ok = proven_alias_store(
+            &facts,
+            b.absolute_addr(),
+            a.absolute_addr(),
+            &metadata,
+            false,
+        );
+        assert_eq!(ok.is_some(), !before);
+    }
+}
+
+#[test]
 fn final_alias_revalidation_preserves_a_copy_before_ff_publication() {
     let source = address(0);
     let destination = address(1);

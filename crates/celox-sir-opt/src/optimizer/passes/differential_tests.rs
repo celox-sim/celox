@@ -16,6 +16,8 @@ type Addr = RegionedAbsoluteAddr;
 type Unit = ExecutionUnit<Addr>;
 type Result<T> = std::result::Result<T, InterpError>;
 
+mod identity;
+
 #[derive(Debug, PartialEq, Eq)]
 enum Event {
     Runtime(u32, Vec<SIRValue>),
